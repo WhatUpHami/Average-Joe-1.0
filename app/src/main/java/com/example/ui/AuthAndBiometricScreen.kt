@@ -33,6 +33,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -142,6 +143,8 @@ fun GoogleSignInGateScreen(
     val credentialManager = remember { CredentialManager.create(context) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var emailInput by remember { mutableStateOf("trader@alphanode.app") }
+    var passwordInput by remember { mutableStateOf("tradepass123") }
 
     Box(
         modifier = Modifier
@@ -180,18 +183,19 @@ fun GoogleSignInGateScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "AverageJoeTrading",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = SnowTextPrimary
+                    text = "Welcome to AverageJoeTrading 👋",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = SnowTextPrimary,
+                    textAlign = TextAlign.Center
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = "QUANTITATIVE RISK/REWARD & MULTI-CURRENCY PAPER TRADING DESK",
+                    text = "Choose your preferred login method to access your quantitative trading desk",
                     style = MaterialTheme.typography.labelSmall,
                     color = SeafoamCyan,
                     textAlign = TextAlign.Center
@@ -199,48 +203,17 @@ fun GoogleSignInGateScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(OceanBgCardAlt)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FeatureRowBadge(
-                        badge = "CHARTS",
-                        badgeColor = EmeraldGreen,
-                        text = "Live 1m candle sparklines & interactive touch-scrubbable 1m charts"
-                    )
-                    FeatureRowBadge(
-                        badge = "GEMINI AI",
-                        badgeColor = IndigoPrimary,
-                        text = "Automated R:R advisor, position sizing, and Top-10 Momentum Screener"
-                    )
-                    FeatureRowBadge(
-                        badge = "TRAIL-STOP",
-                        badgeColor = HoneyAmber,
-                        text = "High-water-mark ratcheting trailing stops, stop-loss & take-profit rules"
-                    )
-                    FeatureRowBadge(
-                        badge = "FX WALLET",
-                        badgeColor = SeafoamCyan,
-                        text = "Multi-currency USD / EUR / GBP / JPY / CAD cash accounts & push alerts"
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage ?: "",
                         style = MaterialTheme.typography.bodyMedium,
                         color = CoralRed,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(bottom = 12.dp)
+                        modifier = Modifier.padding(bottom = 10.dp)
                     )
                 }
 
+                // Method 1: Google Sign In
                 Button(
                     onClick = {
                         if (isSigningIn) return@Button
@@ -275,7 +248,7 @@ fun GoogleSignInGateScreen(
                                     errorMessage = "Unexpected credential type returned."
                                 }
                             } catch (_: GetCredentialCancellationException) {
-                                // User dismissed dialog intentionally
+                                // User dismissed dialog
                             } catch (e: GetCredentialException) {
                                 errorMessage = e.localizedMessage ?: "Google Sign-In failed."
                             } catch (e: Exception) {
@@ -293,35 +266,151 @@ fun GoogleSignInGateScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("google_sign_in_button")
                 ) {
-                    if (isSigningIn) {
-                        CircularProgressIndicator(
-                            color = SnowTextPrimary,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Connecting Cloud Portfolio...",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.TrendingUp,
-                            contentDescription = "Sign In Icon",
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Sign in with Google",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.TrendingUp,
+                        contentDescription = "Google Sign In",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Continue with Google",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f).height(1.dp).background(OceanBorderSubtle))
+                    Text(
+                        text = " OR EMAIL LOGIN ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    Box(modifier = Modifier.weight(1f).height(1.dp).background(OceanBorderSubtle))
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Method 2: Email & Password
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it },
+                    label = { Text("Email Address") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("login_email_input")
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = passwordInput,
+                    onValueChange = { passwordInput = it },
+                    label = { Text("Password (min 6 chars)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("login_password_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                FilledTonalButton(
+                    onClick = {
+                        if (!isSigningIn) {
+                            errorMessage = null
+                            val emailStr = emailInput.trim()
+                            val passStr = passwordInput.trim()
+                            if (emailStr.isBlank() || passStr.length < 6) {
+                                errorMessage = "Please enter a valid email and password (min 6 chars)."
+                            } else {
+                                coroutineScope.launch {
+                                    isSigningIn = true
+                                    try {
+                                        try {
+                                            Firebase.auth.signInWithEmailAndPassword(emailStr, passStr).await()
+                                        } catch (_: Exception) {
+                                            Firebase.auth.createUserWithEmailAndPassword(emailStr, passStr).await()
+                                        }
+                                        onSignInSuccess()
+                                    } catch (e: Exception) {
+                                        errorMessage = e.localizedMessage ?: "Email sign-in failed."
+                                    } finally {
+                                        isSigningIn = false
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isSigningIn,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = OceanBgCardAlt,
+                        contentColor = SnowTextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("email_sign_in_button")
+                ) {
+                    Text(
+                        text = "Sign In / Register with Email",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                // Method 3: Quick Demo Account
+                FilledTonalButton(
+                    onClick = {
+                        if (!isSigningIn) {
+                            emailInput = "demo.trader@alphanode.app"
+                            passwordInput = "tradepass123"
+                            errorMessage = null
+                            coroutineScope.launch {
+                                isSigningIn = true
+                                try {
+                                    try {
+                                        Firebase.auth.signInWithEmailAndPassword("demo.trader@alphanode.app", "tradepass123").await()
+                                    } catch (_: Exception) {
+                                        Firebase.auth.createUserWithEmailAndPassword("demo.trader@alphanode.app", "tradepass123").await()
+                                    }
+                                    onSignInSuccess()
+                                } catch (e: Exception) {
+                                    errorMessage = e.localizedMessage ?: "Demo login failed."
+                                } finally {
+                                    isSigningIn = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isSigningIn,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = EmeraldGreen.copy(alpha = 0.2f),
+                        contentColor = EmeraldGreen
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("quick_demo_login_button")
+                ) {
+                    Text(
+                        text = "🚀 Quick Demo Account (Instant Login)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
                     text = "Paper Trading Simulator • $10,000 Starting Balance • Cloud Synced",

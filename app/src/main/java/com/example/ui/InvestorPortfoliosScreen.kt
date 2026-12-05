@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BotAggressionLevel
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
+import com.example.data.EquityPoint
 import com.example.data.ExpertBotPresetCatalog
 import com.example.data.FormatUtils
 import com.example.data.GrowthHorizonOption
@@ -85,6 +86,8 @@ fun InvestorPortfoliosScreen(
     pnlSummary: LivePnlSummary,
     expertBotPnlSummary: LiveBotPnlSummary,
     trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint> = emptyList(),
+    totalEquityUsd: Double = 0.0,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     availableCashUsd: Double,
@@ -107,6 +110,7 @@ fun InvestorPortfoliosScreen(
     var cloneBudgetText by remember { mutableStateOf("250") }
     var pnlTradeFilter by remember { mutableStateOf("ALL") }
     var showFullDeskPnl by remember { mutableStateOf(false) }
+    var selectedPnlInterval by remember { mutableStateOf(PnlViewInterval.LIVE) }
 
     val activeProfile = remember(activeInvestorId) {
         InvestorPortfoliosCatalog.findProfile(activeInvestorId)
@@ -664,6 +668,10 @@ fun InvestorPortfoliosScreen(
                     livePnlSummaryItems(
                         summary = pnlSummary,
                         trades = trades,
+                        equityHistory = equityHistory,
+                        totalEquityUsd = totalEquityUsd,
+                        selectedInterval = selectedPnlInterval,
+                        onSelectInterval = { selectedPnlInterval = it },
                         selectedFilter = pnlTradeFilter,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,

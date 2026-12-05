@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AssetPnlBreakdown
+import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
@@ -44,21 +47,121 @@ import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
 import kotlin.math.abs
+import kotlin.math.max
 
+enum class PnlViewInterval(val label: String, val durationMs: Long?) {
+    LIVE("LIVE", null),
+    MIN_5("5M", 5 * 60 * 1000L),
+    MIN_30("30M", 30 * 60 * 1000L),
+    HR_4("4H", 4 * 60 * 60 * 1000L),
+    HR_12("12H", 12 * 60 * 60 * 1000L),
+    DAY_1("1D", 24 * 60 * 60 * 1000L),
+    WEEK_1("1W", 7 * 24 * 60 * 60 * 1000L),
+    MONTH_1("1M", 30 * 24 * 60 * 60 * 1000L),
+    YEAR_1("1Y", 365 * 24 * 60 * 60 * 1000L)
+}
+
+fun filterSummaryForInterval(
+    baseSummary: LivePnlSummary,
+    trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint>,
+    interval: PnlViewInterval,
+    totalEquityUsd: Double
+): LivePnlSummary {
+    if (interval == PnlViewInterval.LIVE || interval.durationMs == null) {
+        return baseSummary
+    }
+    val now = System.currentTimeMillis()
+    val cutoff = now - interval.durationMs
+
+    val filteredTrades = trades.filter { t ->
+        val tMs = t.createdAt?.toDate()?.time ?: (now - 1000L)
+        tMs >= cutoff
+    }
+
+    val closedSells = filteredTrades.filter { it.action == "SELL" }
+    var realizedSum = 0.0
+    var grossWins = 0.0
+    var grossLosses = 0.0
+    var winCount = 0
+    var lossCount = 0
+    var bestSym = "—"
+    var bestPnl = 0.0
+    var worstSym = "—"
+    var worstPnl = 0.0
+
+    for (t in closedSells) {
+        val pnl = t.realizedPnlUsd
+        realizedSum += pnl
+        if (pnl >= 0.0) {
+            grossWins += pnl
+            winCount++
+        } else {
+            grossLosses += abs(pnl)
+            lossCount++
+        }
+        if (bestSym == "—" || pnl > bestPnl) {
+            bestSym = t.symbol
+            bestPnl = pnl
+        }
+        if (worstSym == "—" || pnl < worstPnl) {
+            worstSym = t.symbol
+            worstPnl = pnl
+        }
+    }
+
+    val totalClosed = winCount + lossCount
+    val winRatePct = if (totalClosed > 0) (winCount.toDouble() / totalClosed.toDouble()) * 100.0 else 0.0
+    val profitFactor = when {
+        grossLosses > 0.001 -> grossWins / grossLosses
+        grossWins > 0.0 -> 9.99
+        else -> 1.0
+    }
+
+    val matchingEq = equityHistory.minByOrNull { abs((it.createdAt?.toDate()?.time ?: 0L) - cutoff) }
+    val startEq = matchingEq?.equityUsd ?: (totalEquityUsd - realizedSum)
+    val netPnl = totalEquityUsd - startEq
+    val netPct = if (startEq > 0.0) (netPnl / startEq) * 100.0 else 0.0
+
+    return baseSummary.copy(
+        netTotalPnlUsd = netPnl,
+        netTotalPnlPct = netPct,
+        realizedPnlUsd = realizedSum,
+        unrealizedPnlUsd = baseSummary.unrealizedPnlUsd,
+        grossGainsUsd = grossWins + max(0.0, baseSummary.unrealizedPnlUsd),
+        grossLossesUsd = grossLosses + max(0.0, -baseSummary.unrealizedPnlUsd),
+        winCount = winCount,
+        lossCount = lossCount,
+        winRatePct = winRatePct,
+        profitFactor = profitFactor,
+        bestTradeSymbol = bestSym,
+        bestTradePnlUsd = bestPnl,
+        worstTradeSymbol = worstSym,
+        worstTradePnlUsd = worstPnl,
+        updatedTimeLabel = "Interval: ${interval.label}"
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.livePnlSummaryItems(
     summary: LivePnlSummary,
     trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint> = emptyList(),
+    totalEquityUsd: Double = 0.0,
+    selectedInterval: PnlViewInterval = PnlViewInterval.LIVE,
+    onSelectInterval: (PnlViewInterval) -> Unit = {},
     selectedFilter: String,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     onSelectFilter: (String) -> Unit,
     onOpenTickerWindow: (String) -> Unit
 ) {
+    val activeSummary = filterSummaryForInterval(summary, trades, equityHistory, selectedInterval, totalEquityUsd)
     // 1. Live Net P&L Hero Summary Card
     item {
-        val netColor = if (summary.netTotalPnlUsd >= 0.0) EmeraldGreen else CoralRed
-        val totalMagnitude = (summary.grossGainsUsd + summary.grossLossesUsd).coerceAtLeast(0.01)
-        val gainFraction = (summary.grossGainsUsd / totalMagnitude).toFloat().coerceIn(0.04f, 0.96f)
+        val netColor = if (activeSummary.netTotalPnlUsd >= 0.0) EmeraldGreen else CoralRed
+        val totalMagnitude = (activeSummary.grossGainsUsd + activeSummary.grossLossesUsd).coerceAtLeast(0.01)
+        val gainFraction = (activeSummary.grossGainsUsd / totalMagnitude).toFloat().coerceIn(0.04f, 0.96f)
 
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -83,13 +186,13 @@ fun LazyListScope.livePnlSummaryItems(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "LIVE GAINS & LOSSES SUMMARY",
+                        text = "GAINS & LOSSES SUMMARY",
                         style = MaterialTheme.typography.labelLarge,
                         color = SeafoamCyan,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Live 1m • ${summary.updatedTimeLabel}",
+                        text = activeSummary.updatedTimeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = SlateTextSecondary
                     )
@@ -97,8 +200,34 @@ fun LazyListScope.livePnlSummaryItems(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
+                // Interval Selection Pills
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 6.dp)
+                ) {
+                    for (interval in PnlViewInterval.entries) {
+                        val selected = selectedInterval == interval
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) IndigoPrimary else OceanBgCardAlt)
+                                .clickable { onSelectInterval(interval) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("pnl_interval_${interval.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = interval.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) SnowTextPrimary else SlateTextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Text(
-                    text = "${FormatUtils.formatSignedCurrency(summary.netTotalPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(summary.netTotalPnlPct)}%)",
+                    text = "${FormatUtils.formatSignedCurrency(activeSummary.netTotalPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(activeSummary.netTotalPnlPct)}%)",
                     style = MaterialTheme.typography.headlineSmall,
                     color = netColor,
                     fontWeight = FontWeight.Bold
@@ -113,17 +242,17 @@ fun LazyListScope.livePnlSummaryItems(
                 ) {
                     PnlMiniMetric(
                         label = "REALIZED P&L",
-                        value = FormatUtils.formatSignedCurrency(summary.realizedPnlUsd, displayCurrency, fxRates),
-                        color = if (summary.realizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        value = FormatUtils.formatSignedCurrency(activeSummary.realizedPnlUsd, displayCurrency, fxRates),
+                        color = if (activeSummary.realizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                     PnlMiniMetric(
                         label = "UNREALIZED OPEN",
-                        value = FormatUtils.formatSignedCurrency(summary.unrealizedPnlUsd, displayCurrency, fxRates),
-                        color = if (summary.unrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        value = FormatUtils.formatSignedCurrency(activeSummary.unrealizedPnlUsd, displayCurrency, fxRates),
+                        color = if (activeSummary.unrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                     PnlMiniMetric(
                         label = "FEES PAID",
-                        value = "-$${"%.2f".format(summary.totalFeesUsd)}",
+                        value = "-$${"%.2f".format(activeSummary.totalFeesUsd)}",
                         color = HoneyAmber
                     )
                 }
@@ -136,13 +265,13 @@ fun LazyListScope.livePnlSummaryItems(
                 ) {
                     PnlMiniMetric(
                         label = "STOCKS NET P&L",
-                        value = "${FormatUtils.formatSignedCurrency(summary.stockNetPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(summary.stockNetPnlPct)}%)",
-                        color = if (summary.stockNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        value = "${FormatUtils.formatSignedCurrency(activeSummary.stockNetPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(activeSummary.stockNetPnlPct)}%)",
+                        color = if (activeSummary.stockNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                     PnlMiniMetric(
                         label = "CRYPTO NET P&L",
-                        value = "${FormatUtils.formatSignedCurrency(summary.cryptoNetPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(summary.cryptoNetPnlPct)}%)",
-                        color = if (summary.cryptoNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        value = "${FormatUtils.formatSignedCurrency(activeSummary.cryptoNetPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(activeSummary.cryptoNetPnlPct)}%)",
+                        color = if (activeSummary.cryptoNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                 }
 
@@ -154,13 +283,13 @@ fun LazyListScope.livePnlSummaryItems(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "GROSS GAINS +$${"%,.2f".format(summary.grossGainsUsd)}",
+                        text = "GROSS GAINS +$${"%,.2f".format(activeSummary.grossGainsUsd)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "GROSS LOSSES -$${"%,.2f".format(summary.grossLossesUsd)}",
+                        text = "GROSS LOSSES -$${"%,.2f".format(activeSummary.grossLossesUsd)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CoralRed,
                         fontWeight = FontWeight.Bold

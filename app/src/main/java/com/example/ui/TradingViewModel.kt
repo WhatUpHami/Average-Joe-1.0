@@ -1695,6 +1695,25 @@ class TradingViewModel(
     fun transferWalletToBotAccount(target: String, amountUsd: Double) {
         viewModelScope.launch {
             val acc = accountState.value
+            if (target.equals("RECLAIM_EXPERT", ignoreCase = true)) {
+                val reclaim = BotAccountLedger.round2(acc.expertBotCashUsd)
+                if (reclaim < 0.01) {
+                    _statusBanner.value = "Expert / Senate Bot cash is already in Main Wallet."
+                    return@launch
+                }
+                val newMain = BotAccountLedger.round2(acc.cashUsd + reclaim)
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to newMain,
+                        "expertBotCashUsd" to 0.0
+                    )
+                )
+                val msg = "Reclaimed \$${"%.2f".format(reclaim)} from Expert / Senate Bot pool back into Main Wallet (\$${"%.2f".format(newMain)})."
+                _statusBanner.value = msg
+                showActionToast("Expert Bot Cash Reclaimed", msg, "SUCCESS")
+                return@launch
+            }
+
             if (target.equals("RECLAIM_TO_WALLET", ignoreCase = true)) {
                 val reclaim = BotAccountLedger.round2(
                     acc.cryptoBotCashUsd + acc.expertBotCashUsd + acc.jointBotCashUsd
@@ -3234,7 +3253,8 @@ class TradingViewModel(
                     totalEquityUsd = equityUsd,
                     availableCashUsd = account.cashUsd,
                     dlTelemetryOverride = dlTelemetry,
-                    growthHorizon = horizon
+                    growthHorizon = horizon,
+                    context = appContext
                 )
 
                 saveAiDecisionToPosition(sym, decision)
@@ -3433,7 +3453,8 @@ class TradingViewModel(
                             account = latestAcc,
                             totalEquityUsd = equityUsd,
                             availableCashUsd = latestAcc.cashUsd,
-                            growthHorizon = _deskGrowthHorizon.value
+                            growthHorizon = _deskGrowthHorizon.value,
+                            context = appContext
                         )
                         saveAiDecisionToPosition(pos.symbol, decision)
                         analysisLines.add(
@@ -3567,7 +3588,7 @@ class TradingViewModel(
             )
             try {
                 val items = buildScreenerItems()
-                val text = aiRepo.analyzeMarketScreener(items, growthHorizon = _deskGrowthHorizon.value)
+                val text = aiRepo.analyzeMarketScreener(items, growthHorizon = _deskGrowthHorizon.value, context = appContext)
                 val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
                 _screenerAiSummary.value = "GEMINI TOP 10 PICKS ($stamp)\n$text"
                 _statusBanner.value = "Gemini Top 10 Momentum Screener completed."

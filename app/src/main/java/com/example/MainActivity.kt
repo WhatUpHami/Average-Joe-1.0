@@ -863,6 +863,8 @@ private fun AlphaNodeAuthenticatedTerminal(
                         positions = positions,
                         quotesMap = quotesMap,
                         trades = trades,
+                        equityHistory = equityHistory,
+                        totalEquityUsd = totalEquityUsd,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
                         assetTotals = assetTotals,

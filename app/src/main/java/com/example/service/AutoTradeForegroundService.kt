@@ -71,6 +71,8 @@ object AutoTradeCoordinator {
     val tradeMutex = Mutex()
     @Volatile
     var lastAutoCycleEpochMs: Long = 0L
+    @Volatile
+    var lastRecordedEquityUsd: Double = 0.0
 
     private val _isAlwaysOnEnabled = MutableStateFlow(true)
     val isAlwaysOnEnabled: StateFlow<Boolean> = _isAlwaysOnEnabled.asStateFlow()
@@ -287,6 +289,17 @@ class AutoTradeForegroundService : Service() {
             val totalCash = computeCashUsd(account, fxRates)
             val totalHoldings = computeHoldingsUsd(positions, quotesMap)
             val equityUsd = totalCash + account.lockedGainsVaultUsd + totalHoldings
+
+            if (AutoTradeCoordinator.lastRecordedEquityUsd <= 0.0) {
+                AutoTradeCoordinator.lastRecordedEquityUsd = equityUsd
+            } else {
+                val eqChangePct = abs(equityUsd - AutoTradeCoordinator.lastRecordedEquityUsd) / AutoTradeCoordinator.lastRecordedEquityUsd
+                if (eqChangePct >= 0.20) {
+                    Log.i(SERVICE_TAG, "Account equity changed by ${"%.1f".format(eqChangePct * 100)}% (>20%). Forcing immediate portfolio cycle!")
+                    AutoTradeCoordinator.lastRecordedEquityUsd = equityUsd
+                    AutoTradeCoordinator.lastAutoCycleEpochMs = 0L
+                }
+            }
 
             // Check daily loss guardrail
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -590,7 +603,8 @@ class AutoTradeForegroundService : Service() {
                             totalEquityUsd = refreshedEquity,
                             availableCashUsd = expertPoolUsd,
                             dlTelemetryOverride = dl,
-                            growthHorizon = deskHorizon
+                            growthHorizon = deskHorizon,
+                            context = applicationContext
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -1024,7 +1038,7 @@ class AutoTradeForegroundService : Service() {
     companion object {
         private const val SERVICE_CHANNEL_ID = "averagejoetrading_247_bots"
         private const val SERVICE_NOTIFICATION_ID = 24701
-        private const val CYCLE_INTERVAL_MS = 60_000L
+        private const val CYCLE_INTERVAL_MS = 30 * 60_000L
         private const val MIN_CYCLE_COOLDOWN_MS = 45_000L
     }
 }

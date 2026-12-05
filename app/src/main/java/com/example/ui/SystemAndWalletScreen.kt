@@ -222,628 +222,634 @@ fun SystemAndWalletScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selectedSubTab == WalletSubTab.BOTS_RISK) {
-        // 0A. 24/7 Always-On Auto-Trade Bots Service Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = OceanBgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (alwaysOnServiceEnabled) EmeraldGreen else OceanBorderSubtle,
-                        RoundedCornerShape(16.dp)
-                    )
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                item {
+                    CustomApiKeysCard()
+                }
+                // 0A. 24/7 Always-On Auto-Trade Bots Service Card
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (alwaysOnServiceEnabled) EmeraldGreen else OceanBorderSubtle,
+                                RoundedCornerShape(16.dp)
+                            )
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "24/7 ALWAYS-ON AUTO-TRADE BOTS",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SeafoamCyan
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (isBackgroundServiceRunning) {
+                                            "LIVE BACKGROUND ENGINE • Running continuously via persistent Android notification"
+                                        } else if (alwaysOnServiceEnabled) {
+                                            "ENABLED • Starting persistent background cycle"
+                                        } else {
+                                            "PAUSED • Bots run only while app is open"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isBackgroundServiceRunning || alwaysOnServiceEnabled) EmeraldGreen else HoneyAmber
+                                    )
+                                }
+                                Switch(
+                                    checked = alwaysOnServiceEnabled,
+                                    onCheckedChange = { onToggleAlwaysOnService() },
+                                    modifier = Modifier.testTag("always_on_247_switch")
+                                )
+                            }
+                            if (serviceStatusText.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = serviceStatusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 0. Kraken Exchange Integration Card
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (krakenLiveMode) EmeraldGreen else IndigoPrimary.copy(alpha = 0.65f),
+                                RoundedCornerShape(16.dp)
+                            )
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "KRAKEN EXCHANGE INTEGRATION (REST + OHLC)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SeafoamCyan
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (isKrakenConfigured) EmeraldGreen.copy(alpha = 0.2f)
+                                            else HoneyAmber.copy(alpha = 0.2f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isKrakenConfigured) EmeraldGreen else HoneyAmber,
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (isKrakenConfigured) "KEYS READY" else "PUBLIC OHLC ONLY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isKrakenConfigured) EmeraldGreen else HoneyAmber,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
                             Text(
-                                text = "24/7 ALWAYS-ON AUTO-TRADE BOTS",
+                                text = if (isKrakenConfigured) {
+                                    "Kraken API credentials detected from AI Studio Secrets panel (BuildConfig.KRAKEN_API_KEY & KRAKEN_API_SECRET). You can execute live signed Kraken market & trailing-stop orders or sync live Kraken balances."
+                                } else {
+                                    "Live 1m Kraken OHLC candle feeds are active for all 20 crypto pairs (BTC, ETH, SOL, etc.). To enable live Kraken order execution and balance sync, set KRAKEN_API_KEY and KRAKEN_API_SECRET in the Secrets panel in AI Studio."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SlateTextSecondary
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DeskActionButton(
+                                    label = if (krakenLiveMode) "MODE: KRAKEN LIVE" else "MODE: KRAKEN PAPER",
+                                    bgColor = if (krakenLiveMode) EmeraldGreen else IndigoPrimary,
+                                    onClick = onToggleKrakenLiveMode,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("toggle_kraken_live_button")
+                                )
+                                DeskActionButton(
+                                    label = "SYNC KRAKEN BALANCES",
+                                    bgColor = SeafoamCyan,
+                                    textColor = Color(0xFF04141C),
+                                    onClick = onSyncKrakenBalances,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sync_kraken_balances_button")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Gemini AI Risk & Execution Guardrails Card
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "GEMINI AI RISK & EXECUTION GUARDRAILS",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = SeafoamCyan
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (isBackgroundServiceRunning) {
-                                    "LIVE BACKGROUND ENGINE • Running continuously via persistent Android notification"
-                                } else if (alwaysOnServiceEnabled) {
-                                    "ENABLED • Starting persistent background cycle"
-                                } else {
-                                    "PAUSED • Bots run only while app is open"
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CompactDeskInput(
+                                    value = minConfText,
+                                    onValueChange = { minConfText = it },
+                                    label = "Min AI Conf (0-1)",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactDeskInput(
+                                    value = minRrText,
+                                    onValueChange = { minRrText = it },
+                                    label = "Min R:R Ratio",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactDeskInput(
+                                    value = riskPctText,
+                                    onValueChange = { riskPctText = it },
+                                    label = "Risk/Trade %",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CompactDeskInput(
+                                    value = maxBuyText,
+                                    onValueChange = { maxBuyText = it },
+                                    label = "Max Buy $",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactDeskInput(
+                                    value = maxSellText,
+                                    onValueChange = { maxSellText = it },
+                                    label = "Max Sell $",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactDeskInput(
+                                    value = dailyLossText,
+                                    onValueChange = { dailyLossText = it },
+                                    label = "Daily Loss Cap $",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Push Notifications for Order Fills & Alerts",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = SnowTextPrimary
+                                    )
+                                    Text(
+                                        text = "Dispatches instant Android alerts on trailing stops and price crossings",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = pushAlertsEnabled,
+                                    onCheckedChange = { pushAlertsEnabled = it }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Require Biometric / PIN Lock on Launch",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = SnowTextPrimary
+                                    )
+                                    Text(
+                                        text = "Protects portfolio & trading desk behind biometric sensor or PIN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = biometricLockEnabled,
+                                    onCheckedChange = { biometricLockEnabled = it }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            DeskActionButton(
+                                label = "SAVE RISK GUARDRAILS & PREFERENCES",
+                                bgColor = EmeraldGreen,
+                                onClick = {
+                                    onSaveRiskSettings(
+                                        minConfText.toDoubleOrNull() ?: account.minConfidence,
+                                        minRrText.toDoubleOrNull() ?: account.minRrRatio,
+                                        riskPctText.toDoubleOrNull() ?: account.riskPerTradePct,
+                                        feePctText.toDoubleOrNull() ?: account.feePercent,
+                                        maxBuyText.toDoubleOrNull() ?: account.maxBuyTrade,
+                                        maxSellText.toDoubleOrNull() ?: account.maxSellTrade,
+                                        dailyLossText.toDoubleOrNull() ?: account.dailyLossLimit,
+                                        pushAlertsEnabled,
+                                        biometricLockEnabled
+                                    )
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isBackgroundServiceRunning || alwaysOnServiceEnabled) EmeraldGreen else HoneyAmber
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("save_risk_settings_button")
                             )
-                        }
-                        Switch(
-                            checked = alwaysOnServiceEnabled,
-                            onCheckedChange = { onToggleAlwaysOnService() },
-                            modifier = Modifier.testTag("always_on_247_switch")
-                        )
-                    }
-                    if (serviceStatusText.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = serviceStatusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SlateTextSecondary
-                        )
-                    }
-                }
-            }
-        }
 
-        // 0. Kraken Exchange Integration Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = OceanBgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (krakenLiveMode) EmeraldGreen else IndigoPrimary.copy(alpha = 0.65f),
-                        RoundedCornerShape(16.dp)
-                    )
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "KRAKEN EXCHANGE INTEGRATION (REST + OHLC)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = SeafoamCyan
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (isKrakenConfigured) EmeraldGreen.copy(alpha = 0.2f)
-                                    else HoneyAmber.copy(alpha = 0.2f)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isKrakenConfigured) EmeraldGreen else HoneyAmber,
-                                    RoundedCornerShape(6.dp)
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = if (isKrakenConfigured) "KEYS READY" else "PUBLIC OHLC ONLY",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isKrakenConfigured) EmeraldGreen else HoneyAmber,
-                                fontWeight = FontWeight.Bold
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            DeskActionButton(
+                                label = "RESET PAPER ACCOUNT (\$1,000 • \$250 CAPS • \$50 LOSS LIMIT)",
+                                bgColor = HoneyAmber,
+                                textColor = Color(0xFF140E02),
+                                onClick = onResetPaperAccount,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reset_paper_1000_button")
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = if (isKrakenConfigured) {
-                            "Kraken API credentials detected from AI Studio Secrets panel (BuildConfig.KRAKEN_API_KEY & KRAKEN_API_SECRET). You can execute live signed Kraken market & trailing-stop orders or sync live Kraken balances."
-                        } else {
-                            "Live 1m Kraken OHLC candle feeds are active for all 20 crypto pairs (BTC, ETH, SOL, etc.). To enable live Kraken order execution and balance sync, set KRAKEN_API_KEY and KRAKEN_API_SECRET in the Secrets panel in AI Studio."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SlateTextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DeskActionButton(
-                            label = if (krakenLiveMode) "MODE: KRAKEN LIVE" else "MODE: KRAKEN PAPER",
-                            bgColor = if (krakenLiveMode) EmeraldGreen else IndigoPrimary,
-                            onClick = onToggleKrakenLiveMode,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("toggle_kraken_live_button")
-                        )
-                        DeskActionButton(
-                            label = "SYNC KRAKEN BALANCES",
-                            bgColor = SeafoamCyan,
-                            textColor = Color(0xFF04141C),
-                            onClick = onSyncKrakenBalances,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sync_kraken_balances_button")
-                        )
-                    }
                 }
-            }
-        }
             }
 
             if (selectedSubTab == WalletSubTab.ACCOUNTS_FX) {
-        // 1A. Live Account Totals Split (Crypto vs Normal Stocks vs Cash + Locked Vault)
-        if (assetTotals != null) {
-            item {
-                AccountAssetSplitBanner(
-                    assetTotals = assetTotals,
-                    displayCurrency = activeCurrency,
-                    fxRates = fxRates
-                )
-            }
-        }
-
-        // 1A-1. Bot Accounts Ledger (Separate Incomes, Separate vs Joint Account Switch & >80% Shield)
-        item {
-            BotAccountsLedgerCard(
-                account = account,
-                cryptoBotPnlSummary = cryptoBotPnlSummary,
-                expertBotPnlSummary = expertBotPnlSummary,
-                displayCurrency = activeCurrency,
-                fxRates = fxRates,
-                onToggleJointBotAccount = onToggleJointBotAccount,
-                onTransferBotFunds = onTransferBotFunds
-            )
-        }
-
-        // 1A-2. Dedicated 10% Locked Gains Reserve Vault Card (Bots Blocked; Owner-Only Manual Transfer)
-        item {
-            GainsVaultReserveCard(
-                lockedGainsVaultUsd = account.lockedGainsVaultUsd,
-                tradableCashUsd = totalCashUsd,
-                activeCurrency = activeCurrency,
-                fxRates = fxRates,
-                biometricLockEnabled = account.biometricLockEnabled,
-                onTransferFromVault = onTransferFromVault
-            )
-        }
-
-        // 1B. Direct Exchange Money -> Crypto Card
-        item {
-            ExchangeCashToCryptoCard(
-                account = account,
-                quotesMap = quotesMap,
-                fxRates = fxRates,
-                onExecuteExchange = onExchangeCashToCrypto
-            )
-        }
-
-        // 1. Multi-Currency Account & FX Conversion Desk
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = OceanBgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "MULTI-CURRENCY FX WALLET & DISPLAY CURRENCY",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SeafoamCyan
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = "Total Cash Value: ${FormatUtils.formatCurrency(totalCashUsd, activeCurrency, fxRates)} (Active Display: ${activeCurrency.code})",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SnowTextPrimary
-                    )
-                    Text(
-                        text = "Includes Main Wallet ${FormatUtils.formatCurrency(account.cashUsd, activeCurrency, fxRates)} + Bot Pools ${FormatUtils.formatCurrency(account.cryptoBotCashUsd + account.expertBotCashUsd + account.jointBotCashUsd, activeCurrency, fxRates)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SlateTextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Display Currency Selector Pills
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        for (curr in SupportedCurrency.entries) {
-                            val selected = curr == activeCurrency
-                            val rate = fxRates[curr.code] ?: curr.defaultRatePerUsd
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) IndigoPrimary else OceanBgCardAlt)
-                                    .clickable { onSelectDisplayCurrency(curr) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    .testTag("display_currency_${curr.code}")
-                            ) {
-                                Text(
-                                    text = "${curr.symbol} ${curr.code} (${"%.2f".format(rate)})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SnowTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Individual Currency Balances Grid
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        CurrencyBalancePill("USD", "$", account.cashUsd)
-                        CurrencyBalancePill("EUR", "€", account.cashEur)
-                        CurrencyBalancePill("GBP", "£", account.cashGbp)
-                        CurrencyBalancePill("JPY", "¥", account.cashJpy)
-                        CurrencyBalancePill("CAD", "C$", account.cashCad)
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Instant FX Cash Conversion (From -> To)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SlateTextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // From Currency Pills
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "FROM:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary,
-                            modifier = Modifier.width(42.dp)
-                        )
-                        for (c in SupportedCurrency.entries) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (fromCurrency == c) EmeraldGreen else OceanBgCardAlt)
-                                    .clickable { fromCurrency = c }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = c.code,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SnowTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // To Currency Pills
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "TO:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary,
-                            modifier = Modifier.width(42.dp)
-                        )
-                        for (c in SupportedCurrency.entries) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (toCurrency == c) SeafoamCyan else OceanBgCardAlt)
-                                    .clickable { toCurrency = c }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = c.code,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (toCurrency == c) Color(0xFF04141C) else SnowTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactDeskInput(
-                            value = convertAmountInput,
-                            onValueChange = { convertAmountInput = it },
-                            label = "Amount (${fromCurrency.code})",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DeskActionButton(
-                            label = "CONVERT ${fromCurrency.code} -> ${toCurrency.code}",
-                            bgColor = IndigoPrimary,
-                            onClick = {
-                                val amt = convertAmountInput.toDoubleOrNull() ?: 0.0
-                                onConvertCurrency(fromCurrency, toCurrency, amt)
-                            },
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .testTag("convert_fx_button")
+                // 1A. Live Account Totals Split (Crypto vs Normal Stocks vs Cash + Locked Vault)
+                if (assetTotals != null) {
+                    item {
+                        AccountAssetSplitBanner(
+                            assetTotals = assetTotals,
+                            displayCurrency = activeCurrency,
+                            fxRates = fxRates
                         )
                     }
                 }
-            }
-        }
-            }
 
-            if (selectedSubTab == WalletSubTab.BOTS_RISK) {
-        // 2. Gemini AI Risk & Execution Guardrails Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = OceanBgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "GEMINI AI RISK & EXECUTION GUARDRAILS",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SeafoamCyan
+                // 1A-1. Bot Accounts Ledger (Separate Incomes, Separate vs Joint Account Switch & >80% Shield)
+                item {
+                    BotAccountsLedgerCard(
+                        account = account,
+                        cryptoBotPnlSummary = cryptoBotPnlSummary,
+                        expertBotPnlSummary = expertBotPnlSummary,
+                        displayCurrency = activeCurrency,
+                        fxRates = fxRates,
+                        onToggleJointBotAccount = onToggleJointBotAccount,
+                        onTransferBotFunds = onTransferBotFunds
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                // 1A-2. Dedicated 10% Locked Gains Reserve Vault Card (Bots Blocked; Owner-Only Manual Transfer)
+                item {
+                    GainsVaultReserveCard(
+                        lockedGainsVaultUsd = account.lockedGainsVaultUsd,
+                        tradableCashUsd = totalCashUsd,
+                        activeCurrency = activeCurrency,
+                        fxRates = fxRates,
+                        biometricLockEnabled = account.biometricLockEnabled,
+                        onTransferFromVault = onTransferFromVault
+                    )
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 1B. Direct Exchange Money -> Crypto Card
+                item {
+                    ExchangeCashToCryptoCard(
+                        account = account,
+                        quotesMap = quotesMap,
+                        fxRates = fxRates,
+                        onExecuteExchange = onExchangeCashToCrypto
+                    )
+                }
+
+                // 0. App APK Download Card
+                item {
+                    AppApkDownloadCard()
+                }
+
+                // 1. Multi-Currency Account & FX Conversion Desk
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
                     ) {
-                        CompactDeskInput(
-                            value = minConfText,
-                            onValueChange = { minConfText = it },
-                            label = "Min AI Conf (0-1)",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactDeskInput(
-                            value = minRrText,
-                            onValueChange = { minRrText = it },
-                            label = "Min R:R Ratio",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactDeskInput(
-                            value = riskPctText,
-                            onValueChange = { riskPctText = it },
-                            label = "Risk/Trade %",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CompactDeskInput(
-                            value = maxBuyText,
-                            onValueChange = { maxBuyText = it },
-                            label = "Max Buy $",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactDeskInput(
-                            value = maxSellText,
-                            onValueChange = { maxSellText = it },
-                            label = "Max Sell $",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactDeskInput(
-                            value = dailyLossText,
-                            onValueChange = { dailyLossText = it },
-                            label = "Daily Loss Cap $",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = "Push Notifications for Order Fills & Alerts",
+                                text = "MULTI-CURRENCY FX WALLET & DISPLAY CURRENCY",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SeafoamCyan
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Text(
+                                text = "Total Cash Value: ${FormatUtils.formatCurrency(totalCashUsd, activeCurrency, fxRates)} (Active Display: ${activeCurrency.code})",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SnowTextPrimary
                             )
                             Text(
-                                text = "Dispatches instant Android alerts on trailing stops and price crossings",
+                                text = "Includes Main Wallet ${FormatUtils.formatCurrency(account.cashUsd, activeCurrency, fxRates)} + Bot Pools ${FormatUtils.formatCurrency(account.cryptoBotCashUsd + account.expertBotCashUsd + account.jointBotCashUsd, activeCurrency, fxRates)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
-                        }
-                        Switch(
-                            checked = pushAlertsEnabled,
-                            onCheckedChange = { pushAlertsEnabled = it }
-                        )
-                    }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                            // Display Currency Selector Pills
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                for (curr in SupportedCurrency.entries) {
+                                    val selected = curr == activeCurrency
+                                    val rate = fxRates[curr.code] ?: curr.defaultRatePerUsd
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) IndigoPrimary else OceanBgCardAlt)
+                                            .clickable { onSelectDisplayCurrency(curr) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("display_currency_${curr.code}")
+                                    ) {
+                                        Text(
+                                            text = "${curr.symbol} ${curr.code} (${"%.2f".format(rate)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Individual Currency Balances Grid
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                CurrencyBalancePill("USD", "$", account.cashUsd)
+                                CurrencyBalancePill("EUR", "€", account.cashEur)
+                                CurrencyBalancePill("GBP", "£", account.cashGbp)
+                                CurrencyBalancePill("JPY", "¥", account.cashJpy)
+                                CurrencyBalancePill("CAD", "C$", account.cashCad)
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
                             Text(
-                                text = "Require Biometric / PIN Lock on Launch",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SnowTextPrimary
-                            )
-                            Text(
-                                text = "Protects portfolio & trading desk behind biometric sensor or PIN",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Instant FX Cash Conversion (From -> To)",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = SlateTextSecondary
                             )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // From Currency Pills
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "FROM:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary,
+                                    modifier = Modifier.width(42.dp)
+                                )
+                                for (c in SupportedCurrency.entries) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (fromCurrency == c) EmeraldGreen else OceanBgCardAlt)
+                                            .clickable { fromCurrency = c }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = c.code,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // To Currency Pills
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "TO:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary,
+                                    modifier = Modifier.width(42.dp)
+                                )
+                                for (c in SupportedCurrency.entries) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (toCurrency == c) SeafoamCyan else OceanBgCardAlt)
+                                            .clickable { toCurrency = c }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = c.code,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (toCurrency == c) Color(0xFF04141C) else SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactDeskInput(
+                                    value = convertAmountInput,
+                                    onValueChange = { convertAmountInput = it },
+                                    label = "Amount (${fromCurrency.code})",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DeskActionButton(
+                                    label = "CONVERT ${fromCurrency.code} -> ${toCurrency.code}",
+                                    bgColor = IndigoPrimary,
+                                    onClick = {
+                                        val amt = convertAmountInput.toDoubleOrNull() ?: 0.0
+                                        onConvertCurrency(fromCurrency, toCurrency, amt)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .testTag("convert_fx_button")
+                                )
+                            }
                         }
-                        Switch(
-                            checked = biometricLockEnabled,
-                            onCheckedChange = { biometricLockEnabled = it }
-                        )
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    DeskActionButton(
-                        label = "SAVE RISK GUARDRAILS & PREFERENCES",
-                        bgColor = EmeraldGreen,
-                        onClick = {
-                            onSaveRiskSettings(
-                                minConfText.toDoubleOrNull() ?: account.minConfidence,
-                                minRrText.toDoubleOrNull() ?: account.minRrRatio,
-                                riskPctText.toDoubleOrNull() ?: account.riskPerTradePct,
-                                feePctText.toDoubleOrNull() ?: account.feePercent,
-                                maxBuyText.toDoubleOrNull() ?: account.maxBuyTrade,
-                                maxSellText.toDoubleOrNull() ?: account.maxSellTrade,
-                                dailyLossText.toDoubleOrNull() ?: account.dailyLossLimit,
-                                pushAlertsEnabled,
-                                biometricLockEnabled
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("save_risk_settings_button")
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    DeskActionButton(
-                        label = "RESET PAPER ACCOUNT (\$1,000 • \$250 CAPS • \$50 LOSS LIMIT)",
-                        bgColor = HoneyAmber,
-                        textColor = Color(0xFF140E02),
-                        onClick = onResetPaperAccount,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reset_paper_1000_button")
-                    )
                 }
-            }
-        }
             }
 
             if (selectedSubTab == WalletSubTab.ALERTS_SECURITY) {
-        // 2B. Granular In-App & System Push Notification Controls
-        item {
-            NotificationSettingsCard(
-                prefs = notificationPrefs,
-                onUpdatePrefs = onUpdateNotificationPrefs,
-                onSetAllInApp = onSetAllInAppNotifications
-            )
-        }
-
-        // 3. Security PIN & Session Controls Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = OceanBgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "SECURITY PIN & CLOUD ACCOUNT",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SeafoamCyan
+                // 2B. Granular In-App & System Push Notification Controls
+                item {
+                    NotificationSettingsCard(
+                        prefs = notificationPrefs,
+                        onUpdatePrefs = onUpdateNotificationPrefs,
+                        onSetAllInApp = onSetAllInAppNotifications
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = "Signed in as: ${userEmail.ifBlank { "Google Cloud Trader" }}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SlateTextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // 3. Security PIN & Session Controls Card
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
                     ) {
-                        CompactDeskInput(
-                            value = customPinInput,
-                            onValueChange = { customPinInput = it.filter { ch -> ch.isDigit() }.take(6) },
-                            label = "Trading Desk PIN (4-6 digits)",
-                            isNumber = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DeskActionButton(
-                            label = "UPDATE PIN",
-                            bgColor = IndigoPrimary,
-                            onClick = {
-                                BiometricSecurityHelper.savePin(context, customPinInput)
-                                pinFeedback = "PIN updated to ${BiometricSecurityHelper.getSavedPin(context)}."
-                            },
-                            modifier = Modifier.width(110.dp)
-                        )
-                    }
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "SECURITY PIN & CLOUD ACCOUNT",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SeafoamCyan
+                            )
 
-                    if (pinFeedback != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = pinFeedback ?: "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldGreen
-                        )
-                    }
+                            Spacer(modifier = Modifier.height(4.dp))
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Signed in as: ${userEmail.ifBlank { "Google Cloud Trader" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SlateTextSecondary
+                            )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DeskActionButton(
-                            label = "LOCK DESK NOW",
-                            bgColor = HoneyAmber,
-                            textColor = Color(0xFF140E02),
-                            onClick = onLockDeskNow,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("lock_desk_now_button")
-                        )
-                        DeskActionButton(
-                            label = "SIGN OUT GOOGLE",
-                            bgColor = CoralRed,
-                            onClick = onSignOut,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sign_out_button")
-                        )
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactDeskInput(
+                                    value = customPinInput,
+                                    onValueChange = { customPinInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                    label = "Trading Desk PIN (4-6 digits)",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DeskActionButton(
+                                    label = "UPDATE PIN",
+                                    bgColor = IndigoPrimary,
+                                    onClick = {
+                                        BiometricSecurityHelper.savePin(context, customPinInput)
+                                        pinFeedback = "PIN updated to ${BiometricSecurityHelper.getSavedPin(context)}."
+                                    },
+                                    modifier = Modifier.width(110.dp)
+                                )
+                            }
+
+                            if (pinFeedback != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = pinFeedback ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldGreen
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DeskActionButton(
+                                    label = "LOCK DESK NOW",
+                                    bgColor = HoneyAmber,
+                                    textColor = Color(0xFF140E02),
+                                    onClick = onLockDeskNow,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("lock_desk_now_button")
+                                )
+                                DeskActionButton(
+                                    label = "SIGN OUT GOOGLE",
+                                    bgColor = CoralRed,
+                                    onClick = onSignOut,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sign_out_button")
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        }
             }
         }
     }

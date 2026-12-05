@@ -43,6 +43,7 @@ import com.example.data.CryptoBotPreset
 import com.example.data.CryptoBotStrategy
 import com.example.data.CryptoFastBotConfig
 import com.example.data.CryptoFastSignal
+import com.example.data.EquityPoint
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
 import com.example.data.FormatUtils
@@ -81,6 +82,8 @@ fun BotsHubScreen(
     positions: List<PortfolioPosition>,
     quotesMap: Map<String, MarketQuoteSummary>,
     trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint> = emptyList(),
+    totalEquityUsd: Double = 0.0,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     assetTotals: AccountAssetTotals,
@@ -305,6 +308,8 @@ fun BotsHubScreen(
                         pnlSummary = livePnlSummary,
                         expertBotPnlSummary = expertBotPnlSummary,
                         trades = trades,
+                        equityHistory = equityHistory,
+                        totalEquityUsd = totalEquityUsd,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
                         availableCashUsd = expertPoolUsd,
@@ -386,6 +391,15 @@ private fun PortfolioAutoAiOverviewSection(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Plain English AI Advisory Card
+        item {
+            PlainEnglishAiAdvisoryCard(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap
+            )
+        }
+
         // Dedicated Bot Accounts, Separate Incomes & >80% Crypto-to-Stock Shield Card
         item {
             BotAccountsLedgerCard(
@@ -630,5 +644,91 @@ private fun BotMiniTile(
             color = if (active) EmeraldGreen else HoneyAmber,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@Composable
+private fun PlainEnglishAiAdvisoryCard(
+    account: UserAccount,
+    positions: List<PortfolioPosition>,
+    quotesMap: Map<String, MarketQuoteSummary>
+) {
+    val totalEquity = account.cashUsd + positions.sumOf { p ->
+        val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
+        p.quantity * px
+    }
+    val profitLoss = totalEquity - account.startingBalanceUsd
+    val isProfitable = profitLoss >= 0.0
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = OceanBgCard,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, if (isProfitable) EmeraldGreen.copy(alpha = 0.7f) else HoneyAmber.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .testTag("plain_english_ai_advisory_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Bolt,
+                    contentDescription = "AI Assistant",
+                    tint = if (isProfitable) EmeraldGreen else HoneyAmber,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "🤖 YOUR AI TRADING ASSISTANT (PLAIN ENGLISH)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Everything explained simply—no trading terms needed!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = OceanBgInput,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = if (isProfitable) {
+                            "✨ Great news! Your portfolio is performing well with an overall profit of +$${"%.2f".format(profitLoss)}. The AI automated assistant is actively protecting your gains using automatic stop-signs and buying high-potential assets every 30 minutes."
+                        } else {
+                            "🛡️ Your AI assistant is actively managing risk. Even during market dips, your portfolio is protected by built-in loss limits and safe cash reserves so you never risk more than planned."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SnowTextPrimary
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "What our simple trading terms mean for you:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "• Automatic Stop-Sign (Trailing Stop): Locks in your profits as prices go up and protects your money if prices drop.\n• Smart Spreading (Diversification): Spreads your money across top technology companies and crypto so you're never relying on just one investment.\n• 30-Minute Check-ins: Your portfolio is automatically scanned and optimized every 30 minutes (or instantly if your account balance swings by 20%!).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateTextSecondary
+                    )
+                }
+            }
+        }
     }
 }

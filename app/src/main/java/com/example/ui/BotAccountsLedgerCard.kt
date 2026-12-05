@@ -285,6 +285,16 @@ fun BotAccountsLedgerCard(
                     onClick = { onTransferBotFunds("JOINT", 100.0) },
                     modifier = Modifier.testTag("fund_joint_bot_100")
                 )
+                if (account.expertBotCashUsd > 0.01) {
+                    LedgerTransferChip(
+                        label = "RECLAIM EXPERT CASH",
+                        bgColor = EmeraldGreen.copy(alpha = 0.18f),
+                        borderColor = EmeraldGreen,
+                        textColor = EmeraldGreen,
+                        onClick = { onTransferBotFunds("RECLAIM_EXPERT", 0.0) },
+                        modifier = Modifier.testTag("reclaim_expert_cash_button")
+                    )
+                }
                 if (totalBotCash > 0.01) {
                     LedgerTransferChip(
                         label = "RECLAIM TO WALLET",

@@ -1,6 +1,8 @@
 package com.example.data
 
+import android.content.Context
 import android.util.Log
+import com.example.ui.CustomApiPreferences
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -17,6 +19,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -145,6 +151,203 @@ class AiTradingRepository {
         createScreenerTextModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.LOW, maxTokens = 2048)
     }
 
+    private suspend fun callSpecificAiProvider(
+        context: Context?,
+        provider: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): String? {
+        if (context == null) return null
+        if (provider == "gemini") {
+            val buffer = StringBuilder()
+            try {
+                primaryDecisionModel.generateContentStream(userPrompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                return buffer.toString().takeIf { it.isNotBlank() }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini call failed", e)
+                return null
+            }
+        }
+
+        val client = OkHttpClient()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+
+        try {
+            when (provider) {
+                "openai" -> {
+                    val apiKey = CustomApiPreferences.getOpenAiKey(context)
+                    if (apiKey.isBlank()) return null
+                    val jsonBody = JSONObject().apply {
+                        put("model", "gpt-4o")
+                        put(
+                            "messages",
+                            JSONArray().apply {
+                                put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                                put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                            }
+                        )
+                        put("response_format", JSONObject().apply { put("type", "json_object") })
+                        put("temperature", 0.35)
+                    }
+                    val request = Request.Builder()
+                        .url("https://api.openai.com/v1/chat/completions")
+                        .addHeader("Authorization", "Bearer $apiKey")
+                        .post(jsonBody.toString().toRequestBody(mediaType))
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return null
+                        val bodyStr = response.body?.string().orEmpty()
+                        val root = JSONObject(bodyStr)
+                        return root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    }
+                }
+                "anthropic" -> {
+                    val apiKey = CustomApiPreferences.getAnthropicKey(context)
+                    if (apiKey.isBlank()) return null
+                    val jsonBody = JSONObject().apply {
+                        put("model", "claude-3-5-sonnet-20241022")
+                        put("system", systemPrompt)
+                        put(
+                            "messages",
+                            JSONArray().apply {
+                                put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                            }
+                        )
+                        put("max_tokens", 4096)
+                    }
+                    val request = Request.Builder()
+                        .url("https://api.anthropic.com/v1/messages")
+                        .addHeader("x-api-key", apiKey)
+                        .addHeader("anthropic-version", "2023-06-01")
+                        .post(jsonBody.toString().toRequestBody(mediaType))
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return null
+                        val bodyStr = response.body?.string().orEmpty()
+                        val root = JSONObject(bodyStr)
+                        return root.getJSONArray("content").getJSONObject(0).getString("text")
+                    }
+                }
+                "deepseek" -> {
+                    val apiKey = CustomApiPreferences.getDeepSeekKey(context)
+                    if (apiKey.isBlank()) return null
+                    val jsonBody = JSONObject().apply {
+                        put("model", "deepseek-chat")
+                        put(
+                            "messages",
+                            JSONArray().apply {
+                                put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                                put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                            }
+                        )
+                        put("response_format", JSONObject().apply { put("type", "json_object") })
+                        put("temperature", 0.35)
+                    }
+                    val request = Request.Builder()
+                        .url("https://api.deepseek.com/v1/chat/completions")
+                        .addHeader("Authorization", "Bearer $apiKey")
+                        .post(jsonBody.toString().toRequestBody(mediaType))
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return null
+                        val bodyStr = response.body?.string().orEmpty()
+                        val root = JSONObject(bodyStr)
+                        return root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    }
+                }
+                "custom" -> {
+                    val url = CustomApiPreferences.getCustomAiUrl(context)
+                    val apiKey = CustomApiPreferences.getCustomAiKey(context)
+                    val modelName = CustomApiPreferences.getCustomAiModel(context)
+                    if (url.isBlank()) return null
+                    val jsonBody = JSONObject().apply {
+                        put("model", modelName.ifBlank { "gpt-4o" })
+                        put(
+                            "messages",
+                            JSONArray().apply {
+                                put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                                put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                            }
+                        )
+                        put("temperature", 0.35)
+                    }
+                    val reqBuilder = Request.Builder().url(url)
+                    if (apiKey.isNotBlank()) {
+                        reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+                    }
+                    val request = reqBuilder.post(jsonBody.toString().toRequestBody(mediaType)).build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return null
+                        val bodyStr = response.body?.string().orEmpty()
+                        val root = JSONObject(bodyStr)
+                        return root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Provider $provider call failed", e)
+        }
+        return null
+    }
+
+    private suspend fun callThirdPartyOrDualModel(
+        context: Context?,
+        systemPrompt: String,
+        userPrompt: String
+    ): String? {
+        if (context == null) return null
+        val primaryProvider = CustomApiPreferences.getActiveAiProvider(context)
+        val dualEnabled = CustomApiPreferences.isDualModelEnabled(context)
+        val secondaryProvider = CustomApiPreferences.getSecondaryAiProvider(context)
+
+        val jsonA = callSpecificAiProvider(context, primaryProvider, systemPrompt, userPrompt) ?: run {
+            if (primaryProvider == "gemini") {
+                try {
+                    runWithFallback(primaryDecisionModel, fallbackDecisionModel) { model ->
+                        val buffer = StringBuilder()
+                        model.generateContentStream(userPrompt).collect { buffer.append(it.text.orEmpty()) }
+                        buffer.toString()
+                    }
+                } catch (_: Exception) { null }
+            } else null
+        } ?: return null
+
+        if (!dualEnabled || secondaryProvider == primaryProvider) {
+            return jsonA
+        }
+
+        val critiquePrompt = "You are Model B (Challenger & Risk Critic AI). Model A ($primaryProvider) proposed this trade decision:\n$jsonA\n\nReview this proposal against market indicators, challenge assumptions, and provide your expert feedback and consensus adjustment. Return strict JSON matching the exact same schema (action, confidence, risk_pct, reward_pct, plan, risk, reason, short_term_outlook, long_term_outlook, deep_thesis_steps)."
+
+        val jsonB = callSpecificAiProvider(context, secondaryProvider, "You are an adversarial risk-management trading co-strategist.", critiquePrompt)
+            ?: jsonA
+
+        try {
+            val rootA = JSONObject(jsonA)
+            val rootB = JSONObject(jsonB)
+
+            val actionA = rootA.optString("action", "HOLD").uppercase()
+            val actionB = rootB.optString("action", "HOLD").uppercase()
+            val confA = rootA.optDouble("confidence", 0.5)
+            val confB = rootB.optDouble("confidence", 0.5)
+
+            val finalAction = if (actionA == actionB) actionA else "HOLD"
+            val blendedConf = ((confA + confB) / 2.0).coerceIn(0.0, 1.0)
+
+            val reasonA = rootA.optString("reason", "")
+            val reasonB = rootB.optString("reason", "")
+            val blendedReason = "[Dual-Model Debate: Model A ($primaryProvider) $actionA (${(confA * 100).roundToInt()}%) vs Model B ($secondaryProvider) $actionB (${(confB * 100).roundToInt()}%)] Synthesis: $reasonA | Critic: $reasonB"
+
+            rootA.put("action", finalAction)
+            rootA.put("confidence", blendedConf)
+            rootA.put("reason", blendedReason)
+            return rootA.toString()
+        } catch (_: Exception) {
+            return jsonA
+        }
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
@@ -216,7 +419,8 @@ class AiTradingRepository {
         totalEquityUsd: Double,
         availableCashUsd: Double,
         dlTelemetryOverride: DeepLearningTelemetry? = null,
-        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE
+        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE,
+        context: Context? = null
     ): AiDecisionResult {
         val dlTelemetry = dlTelemetryOverride ?: DeepLearningTradingAgent.runOnlineTrainingAndInference(
             quote = quote,
@@ -334,7 +538,7 @@ class AiTradingRepository {
         val fallbackShortOutlook = "Short-Term Score ${dlTelemetry.shortTermScorePct}/100 (est. ${"%+.2f".format(dlTelemetry.projectedShortTermPct)}%). RSI=${"%.1f".format(quote.rsi14 ?: 50.0)}, Vol=${"%.2fx".format(quote.volumeRatio)}."
         val fallbackLongOutlook = "Long-Term Score ${dlTelemetry.longTermScorePct}/100 (est. ${"%+.1f".format(dlTelemetry.projectedLongTermPct)}%). Regime: ${dlTelemetry.volatilityRegime}."
 
-        val jsonString = try {
+        val jsonString = callThirdPartyOrDualModel(context, systemPromptText, prompt) ?: try {
             runWithFallback(
                 primary = primaryDecisionModel,
                 fallback = fallbackDecisionModel
@@ -368,7 +572,7 @@ class AiTradingRepository {
         }
 
         if (jsonString.isBlank()) {
-            throw IllegalStateException("Gemini returned an empty response.")
+            throw IllegalStateException("AI returned an empty response.")
         }
 
         val parsed = JSONObject(jsonString)
@@ -378,7 +582,6 @@ class AiTradingRepository {
         }
 
         val geminiConf = parsed.optDouble("confidence", dlTelemetry.confidence).coerceIn(0.0, 1.0)
-        // Ensemble blend: 55% Gemini deep-thinking confidence + 45% Momentum MLP Softmax confidence
         val blendedConfidence = ((geminiConf * 0.55 + dlTelemetry.confidence * 0.45) * 100.0).roundToInt() / 100.0
         val riskPct = parsed.optDouble("risk_pct", dlTelemetry.optimalTrailStopPct).coerceIn(0.25, 50.0)
         val rewardPct = parsed.optDouble("reward_pct", dlTelemetry.optimalTakeProfitPct).coerceIn(0.0, 100.0)
@@ -389,7 +592,7 @@ class AiTradingRepository {
             "risk",
             "Vol Regime: ${dlTelemetry.volatilityRegime} • Half-Kelly ${"%.1f".format(dlTelemetry.kellyAllocationPct)}%"
         ).trim().take(240)
-        var reason = parsed.optString("reason", "Evaluated Momentum DL MLP + technical indicators.").trim().take(320)
+        var reason = parsed.optString("reason", "Evaluated Momentum DL MLP + technical indicators.").trim().take(380)
         val shortOutlook = parsed.optString("short_term_outlook", "").trim().ifBlank { fallbackShortOutlook }.take(260)
         val longOutlook = parsed.optString("long_term_outlook", "").trim().ifBlank { fallbackLongOutlook }.take(260)
 
@@ -437,7 +640,7 @@ class AiTradingRepository {
             suggestedUsd = suggestedUsd,
             plan = plan,
             riskNote = riskNote,
-            reason = "[${growthHorizon.shortBadge} • DL ${(dlTelemetry.bullishProb * 100).roundToInt()}%B/${(dlTelemetry.bearishProb * 100).roundToInt()}%S] $reason".take(360),
+            reason = "[${growthHorizon.shortBadge} • DL ${(dlTelemetry.bullishProb * 100).roundToInt()}%B] $reason".take(400),
             timeLabel = timeStamp,
             shortTermOutlook = shortOutlook,
             longTermOutlook = longOutlook,
@@ -448,7 +651,8 @@ class AiTradingRepository {
 
     suspend fun analyzeMarketScreener(
         screenerList: List<ScreenerItem>,
-        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE
+        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE,
+        context: Context? = null
     ): String {
         val root = JSONObject().apply {
             put("selected_growth_horizon", growthHorizon.label)
@@ -472,19 +676,22 @@ class AiTradingRepository {
             put("candidates", array)
         }
 
-        val text = runWithFallback(
+        val rootStr = root.toString()
+        val screenerSystemPrompt = "You are a quantitative multi-horizon growth screener. Given ranked stocks, ETFs, and crypto pairs plus the user's selected growth horizon, analyze deeply and output: (1) TOP SHORT-TERM GROWTH PICKS (1m-5d breakout/scalp leaders) and (2) TOP LONG-TERM GROWTH PICKS (weeks-years structural trend/compounders), each with setup, R:R outlook, and key risk. Plain text under 900 chars."
+
+        val text = callThirdPartyOrDualModel(context, screenerSystemPrompt, rootStr) ?: runWithFallback(
             primary = primaryScreenerModel,
             fallback = fallbackScreenerModel
         ) { model ->
             val buffer = StringBuilder()
-            model.generateContentStream(root.toString()).collect { chunk ->
+            model.generateContentStream(rootStr).collect { chunk ->
                 buffer.append(chunk.text.orEmpty())
             }
             buffer.toString()
         }
 
         if (text.isBlank()) {
-            throw IllegalStateException("Gemini screener returned an empty response.")
+            throw IllegalStateException("AI screener returned an empty response.")
         }
         return text.trim().take(1000)
     }

@@ -1,0 +1,6 @@
+{
+  "name": "AverageJoeTrading",
+  "description": "Quantitative paper stock and ETF trading desk with real-time 1m/5m charts, multi-currency accounts, price alerts, market news, and Gemini AI risk-reward trading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

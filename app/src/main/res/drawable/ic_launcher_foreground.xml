@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Candlestick bars -->
+    <path
+        android:fillColor="#5B7CFA"
+        android:pathData="M30,56h7v20h-7z" />
+    <path
+        android:fillColor="#2CC8D8"
+        android:pathData="M43,46h7v30h-7z" />
+    <path
+        android:fillColor="#12B981"
+        android:pathData="M56,38h7v38h-7z" />
+    <path
+        android:fillColor="#F5A623"
+        android:pathData="M69,28h7v48h-7z" />
+    <!-- Rising trend arrow and node -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,60 L46,44 L59,50 L77,26 L70,26 L70,22 L83,22 L83,35 L79,35 L79,29 L60,55 L46,49 L31,63 Z" />
+</vector>

@@ -1,0 +1,372 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayCurrency is string && data.displayCurrency in ['USD', 'EUR', 'GBP', 'JPY', 'CAD'] &&
+             data.cashUsd is number && data.cashUsd >= 0 && data.cashUsd <= 1000000000 &&
+             data.cashEur is number && data.cashEur >= 0 && data.cashEur <= 1000000000 &&
+             data.cashGbp is number && data.cashGbp >= 0 && data.cashGbp <= 1000000000 &&
+             data.cashJpy is number && data.cashJpy >= 0 && data.cashJpy <= 100000000000 &&
+             data.cashCad is number && data.cashCad >= 0 && data.cashCad <= 1000000000 &&
+             (!('lockedGainsVaultUsd' in data) || (data.lockedGainsVaultUsd is number && data.lockedGainsVaultUsd >= 0 && data.lockedGainsVaultUsd <= 1000000000)) &&
+             data.startingBalanceUsd is number && data.startingBalanceUsd > 0 && data.startingBalanceUsd <= 1000000000 &&
+             data.dailyStartEquityUsd is number && data.dailyStartEquityUsd >= 0 && data.dailyStartEquityUsd <= 1000000000 &&
+             data.dailyDate is string && data.dailyDate.size() >= 8 && data.dailyDate.size() <= 20 &&
+             data.minConfidence is number && data.minConfidence >= 0 && data.minConfidence <= 1 &&
+             data.minRrRatio is number && data.minRrRatio > 0 && data.minRrRatio <= 50 &&
+             data.riskPerTradePct is number && data.riskPerTradePct > 0 && data.riskPerTradePct <= 25 &&
+             data.stopLossPct is number && data.stopLossPct >= 0.05 && data.stopLossPct <= 95 &&
+             data.trailingStopEnabled is bool &&
+             data.trailingStopPct is number && data.trailingStopPct >= 0.05 && data.trailingStopPct <= 95 &&
+             data.autoSellEnabled is bool &&
+             data.autoSellTargetPct is number && data.autoSellTargetPct >= 0 && data.autoSellTargetPct <= 500 &&
+             data.feePercent is number && data.feePercent >= 0 && data.feePercent < 100 &&
+             data.maxBuyTrade is number && data.maxBuyTrade > 0 && data.maxBuyTrade <= 10000000 &&
+             data.maxSellTrade is number && data.maxSellTrade > 0 && data.maxSellTrade <= 10000000 &&
+             data.dailyLossLimit is number && data.dailyLossLimit > 0 && data.dailyLossLimit <= 10000000 &&
+             data.autoTradeEnabled is bool &&
+             data.killSwitchActive is bool &&
+             data.pushAlertsEnabled is bool &&
+             data.biometricLockEnabled is bool &&
+             (!('jointBotAccountEnabled' in data) || data.jointBotAccountEnabled is bool) &&
+             (!('cryptoBotCashUsd' in data) || (data.cryptoBotCashUsd is number && data.cryptoBotCashUsd >= 0 && data.cryptoBotCashUsd <= 1000000000)) &&
+             (!('expertBotCashUsd' in data) || (data.expertBotCashUsd is number && data.expertBotCashUsd >= 0 && data.expertBotCashUsd <= 1000000000)) &&
+             (!('jointBotCashUsd' in data) || (data.jointBotCashUsd is number && data.jointBotCashUsd >= 0 && data.jointBotCashUsd <= 1000000000)) &&
+             (!('cryptoBotIncomeUsd' in data) || (data.cryptoBotIncomeUsd is number && data.cryptoBotIncomeUsd >= -1000000000 && data.cryptoBotIncomeUsd <= 1000000000)) &&
+             (!('expertBotIncomeUsd' in data) || (data.expertBotIncomeUsd is number && data.expertBotIncomeUsd >= -1000000000 && data.expertBotIncomeUsd <= 1000000000)) &&
+             (!('cryptoProceedsPoolUsd' in data) || (data.cryptoProceedsPoolUsd is number && data.cryptoProceedsPoolUsd >= 0 && data.cryptoProceedsPoolUsd <= 1000000000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPortfolioPosition(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 14 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000000 &&
+             data.entryPriceUsd is number && data.entryPriceUsd >= 0 && data.entryPriceUsd <= 100000000 &&
+             data.customStopLossPct is number && data.customStopLossPct >= 0 && data.customStopLossPct <= 95 &&
+             data.customTrailingStopPct is number && data.customTrailingStopPct >= 0 && data.customTrailingStopPct <= 95 &&
+             data.trailingArmed is bool &&
+             data.trailingPct is number && data.trailingPct >= 0 && data.trailingPct <= 95 &&
+             data.trailingHwmUsd is number && data.trailingHwmUsd >= 0 && data.trailingHwmUsd <= 100000000 &&
+             data.trailingTriggerUsd is number && data.trailingTriggerUsd >= 0 && data.trailingTriggerUsd <= 100000000 &&
+             data.aiAction is string && data.aiAction in ['WAIT', 'BUY', 'SELL', 'HOLD'] &&
+             data.aiConfidence is number && data.aiConfidence >= 0 && data.aiConfidence <= 1 &&
+             data.aiRiskPct is number && data.aiRiskPct >= 0 && data.aiRiskPct <= 100 &&
+             data.aiRewardPct is number && data.aiRewardPct >= 0 && data.aiRewardPct <= 500 &&
+             data.aiRewardToRisk is number && data.aiRewardToRisk >= 0 && data.aiRewardToRisk <= 100 &&
+             data.aiSuggestedUsd is number && data.aiSuggestedUsd >= 0 && data.aiSuggestedUsd <= 100000000 &&
+             data.aiPlan is string && data.aiPlan.size() <= 400 &&
+             data.aiRiskNote is string && data.aiRiskNote.size() <= 400 &&
+             data.aiReason is string && data.aiReason.size() <= 500 &&
+             data.aiTime is string && data.aiTime.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTradeRecord(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 14 &&
+             data.action is string && data.action in ['BUY', 'SELL', 'TRAIL-STOP'] &&
+             data.orderType is string && data.orderType in ['MARKET', 'MARKET+TRAIL', 'LIMIT_BUY', 'LIMIT_SELL', 'TRAILING_STOP_SELL', 'TRAILING_STOP', 'STOP_LOSS', 'TAKE_PROFIT'] &&
+             data.mode is string && data.mode in ['PAPER', 'KRAKEN_LIVE'] &&
+             data.priceUsd is number && data.priceUsd > 0 && data.priceUsd <= 100000000 &&
+             data.quantity is number && data.quantity > 0 && data.quantity <= 1000000000 &&
+             data.valueUsd is number && data.valueUsd >= 0 && data.valueUsd <= 1000000000 &&
+             data.feeUsd is number && data.feeUsd >= 0 && data.feeUsd <= 10000000 &&
+             data.realizedPnlUsd is number && data.realizedPnlUsd >= -1000000000 && data.realizedPnlUsd <= 1000000000 &&
+             data.trailPct is number && data.trailPct >= 0 && data.trailPct <= 95 &&
+             data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPriceAlert(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 14 &&
+             data.conditionType is string && data.conditionType in ['PRICE_ABOVE', 'PRICE_BELOW', 'RSI_BELOW', 'RSI_ABOVE'] &&
+             data.threshold is number && data.threshold > 0 && data.threshold <= 100000000 &&
+             data.active is bool &&
+             data.triggeredCount is int && data.triggeredCount >= 0 && data.triggeredCount <= 100000 &&
+             data.lastTriggeredLabel is string && data.lastTriggeredLabel.size() <= 60 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEquityPoint(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.equityUsd is number && data.equityUsd >= 0 && data.equityUsd <= 10000000000 &&
+             data.cashUsd is number && data.cashUsd >= 0 && data.cashUsd <= 10000000000 &&
+             data.holdingsUsd is number && data.holdingsUsd >= 0 && data.holdingsUsd <= 10000000000 &&
+             data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLimitOrder(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 14 &&
+             data.side is string && data.side in ['BUY', 'SELL'] &&
+             data.triggerCondition is string && data.triggerCondition in ['AT_OR_BELOW', 'AT_OR_ABOVE'] &&
+             data.targetPriceUsd is number && data.targetPriceUsd > 0 && data.targetPriceUsd <= 100000000 &&
+             data.orderUsdAmount is number && data.orderUsdAmount >= 0 && data.orderUsdAmount <= 1000000000 &&
+             data.orderUnits is number && data.orderUnits >= 0 && data.orderUnits <= 1000000000 &&
+             data.sellAll is bool &&
+             data.trailingStopPct is number && data.trailingStopPct >= 0 && data.trailingStopPct <= 95 &&
+             data.status is string && data.status in ['ACTIVE', 'FILLED', 'CANCELLED'] &&
+             data.note is string && data.note.size() <= 240 &&
+             data.executedPriceUsd is number && data.executedPriceUsd >= 0 && data.executedPriceUsd <= 100000000 &&
+             data.executedTimeLabel is string && data.executedTimeLabel.size() >= 1 && data.executedTimeLabel.size() <= 60 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayCurrency', 'cashUsd', 'cashEur', 'cashGbp', 'cashJpy', 'cashCad',
+                         'lockedGainsVaultUsd', 'startingBalanceUsd', 'dailyStartEquityUsd', 'dailyDate', 'minConfidence', 'minRrRatio',
+                         'riskPerTradePct', 'stopLossPct', 'trailingStopEnabled', 'trailingStopPct', 'autoSellEnabled',
+                         'autoSellTargetPct', 'feePercent', 'maxBuyTrade', 'maxSellTrade', 'dailyLossLimit',
+                         'autoTradeEnabled', 'killSwitchActive', 'pushAlertsEnabled', 'biometricLockEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayCurrency', 'cashUsd', 'cashEur', 'cashGbp', 'cashJpy', 'cashCad',
+                         'lockedGainsVaultUsd', 'startingBalanceUsd', 'dailyStartEquityUsd', 'dailyDate', 'minConfidence', 'minRrRatio',
+                         'riskPerTradePct', 'stopLossPct', 'trailingStopEnabled', 'trailingStopPct', 'autoSellEnabled',
+                         'autoSellTargetPct', 'feePercent', 'maxBuyTrade', 'maxSellTrade', 'dailyLossLimit',
+                         'autoTradeEnabled', 'killSwitchActive', 'pushAlertsEnabled', 'biometricLockEnabled',
+                         'jointBotAccountEnabled', 'cryptoBotCashUsd', 'expertBotCashUsd', 'jointBotCashUsd',
+                         'cryptoBotIncomeUsd', 'expertBotIncomeUsd', 'cryptoProceedsPoolUsd',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserAccount(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayCurrency', 'cashUsd', 'cashEur', 'cashGbp', 'cashJpy', 'cashCad',
+                         'lockedGainsVaultUsd', 'startingBalanceUsd', 'dailyStartEquityUsd', 'dailyDate', 'minConfidence', 'minRrRatio',
+                         'riskPerTradePct', 'stopLossPct', 'trailingStopEnabled', 'trailingStopPct', 'autoSellEnabled',
+                         'autoSellTargetPct', 'feePercent', 'maxBuyTrade', 'maxSellTrade', 'dailyLossLimit',
+                         'autoTradeEnabled', 'killSwitchActive', 'pushAlertsEnabled', 'biometricLockEnabled',
+                         'jointBotAccountEnabled', 'cryptoBotCashUsd', 'expertBotCashUsd', 'jointBotCashUsd',
+                         'cryptoBotIncomeUsd', 'expertBotIncomeUsd', 'cryptoProceedsPoolUsd',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /positions/{symbolId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(symbolId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(symbolId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'symbol', 'name', 'category', 'quantity', 'entryPriceUsd',
+                           'customStopLossPct', 'customTrailingStopPct', 'trailingArmed', 'trailingPct',
+                           'trailingHwmUsd', 'trailingTriggerUsd', 'aiAction', 'aiConfidence',
+                           'aiRiskPct', 'aiRewardPct', 'aiRewardToRisk', 'aiSuggestedUsd',
+                           'aiPlan', 'aiRiskNote', 'aiReason', 'aiTime', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'symbol', 'name', 'category', 'quantity', 'entryPriceUsd',
+                           'customStopLossPct', 'customTrailingStopPct', 'trailingArmed', 'trailingPct',
+                           'trailingHwmUsd', 'trailingTriggerUsd', 'aiAction', 'aiConfidence',
+                           'aiRiskPct', 'aiRewardPct', 'aiRewardToRisk', 'aiSuggestedUsd',
+                           'aiPlan', 'aiRiskNote', 'aiReason', 'aiTime', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPortfolioPosition(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(symbolId) &&
+                         isValidPortfolioPosition(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'category', 'quantity', 'entryPriceUsd',
+                           'customStopLossPct', 'customTrailingStopPct', 'trailingArmed', 'trailingPct',
+                           'trailingHwmUsd', 'trailingTriggerUsd', 'aiAction', 'aiConfidence',
+                           'aiRiskPct', 'aiRewardPct', 'aiRewardToRisk', 'aiSuggestedUsd',
+                           'aiPlan', 'aiRiskNote', 'aiReason', 'aiTime', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(symbolId);
+      }
+
+      match /trades/{tradeId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(tradeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(tradeId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'symbol', 'action', 'orderType', 'mode', 'priceUsd', 'quantity',
+                           'valueUsd', 'feeUsd', 'realizedPnlUsd', 'trailPct', 'confidence', 'reason',
+                           'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'symbol', 'action', 'orderType', 'mode', 'priceUsd', 'quantity',
+                           'valueUsd', 'feeUsd', 'realizedPnlUsd', 'trailPct', 'confidence', 'reason',
+                           'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTradeRecord(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(tradeId) &&
+                         isValidTradeRecord(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'reason', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tradeId);
+      }
+
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(alertId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'symbol', 'conditionType', 'threshold', 'active',
+                           'triggeredCount', 'lastTriggeredLabel', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'symbol', 'conditionType', 'threshold', 'active',
+                           'triggeredCount', 'lastTriggeredLabel', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPriceAlert(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(alertId) &&
+                         isValidPriceAlert(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'conditionType', 'threshold', 'active', 'triggeredCount',
+                           'lastTriggeredLabel', 'note', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+      }
+
+      match /equity/{pointId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(pointId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pointId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'equityUsd', 'cashUsd', 'holdingsUsd', 'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'equityUsd', 'cashUsd', 'holdingsUsd', 'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidEquityPoint(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pointId) &&
+                         isValidEquityPoint(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'equityUsd', 'cashUsd', 'holdingsUsd', 'timeLabel', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(pointId);
+      }
+
+      match /limitOrders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(orderId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'symbol', 'side', 'triggerCondition', 'targetPriceUsd',
+                           'orderUsdAmount', 'orderUnits', 'sellAll', 'trailingStopPct',
+                           'status', 'note', 'executedPriceUsd', 'executedTimeLabel',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'symbol', 'side', 'triggerCondition', 'targetPriceUsd',
+                           'orderUsdAmount', 'orderUnits', 'sellAll', 'trailingStopPct',
+                           'status', 'note', 'executedPriceUsd', 'executedTimeLabel',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidLimitOrder(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(orderId) &&
+                         isValidLimitOrder(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().side == existing().side &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().status != 'FILLED' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'triggerCondition', 'targetPriceUsd', 'orderUsdAmount', 'orderUnits',
+                           'sellAll', 'trailingStopPct', 'status', 'note', 'executedPriceUsd',
+                           'executedTimeLabel', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(orderId);
+      }
+    }
+  }
+}

@@ -1,0 +1,704 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class OperationType(val value: String) {
+    CREATE("create"),
+    UPDATE("update"),
+    DELETE("delete"),
+    LIST("list"),
+    GET("get"),
+    WRITE("write"),
+}
+
+fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+
+    val auth = FirebaseAuth.getInstance()
+    val currentUser = auth.currentUser
+
+    val providerInfoList = currentUser?.providerData?.map { provider ->
+        JSONObject().apply {
+            put("providerId", provider.providerId)
+            put("email", provider.email)
+        }
+    } ?: emptyList()
+
+    val authInfoJson = JSONObject().apply {
+        put("userId", currentUser?.uid)
+        put("email", currentUser?.email)
+        put("emailVerified", currentUser?.isEmailVerified)
+        put("tenantId", currentUser?.tenantId)
+        put("providerInfo", JSONArray(providerInfoList))
+    }
+
+    val errorInfoJson = JSONObject().apply {
+        put("error", rootError.message ?: rootError.toString())
+        put("operationType", operationType.value)
+        put("path", path)
+        put("authInfo", authInfoJson)
+    }
+
+    val jsonString = errorInfoJson.toString()
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    return jsonString
+}
+
+class FirestoreRepository(private val db: FirebaseFirestore) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun sanitizeId(raw: String): String {
+        val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+        return cleaned.ifBlank { "item_${System.currentTimeMillis()}" }
+    }
+
+    fun observeAccount(): Flow<UserAccount?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observePositions(): Flow<List<PortfolioPosition>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/positions"
+        emitAll(
+            db.collection("users").document(uid).collection("positions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(PortfolioPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeTrades(): Flow<List<TradeRecord>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/trades"
+        emitAll(
+            db.collection("users").document(uid).collection("trades")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeAlerts(): Flow<List<PriceAlert>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/alerts"
+        emitAll(
+            db.collection("users").document(uid).collection("alerts")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeEquityHistory(): Flow<List<EquityPoint>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/equity"
+        emitAll(
+            db.collection("users").document(uid).collection("equity")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limitToLast(360)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(EquityPoint::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeLimitOrders(): Flow<List<LimitOrder>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/limitOrders"
+        emitAll(
+            db.collection("users").document(uid).collection("limitOrders")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureDefaultAccountAndPositions(todayDate: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            val snap = userRef.get().await()
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayCurrency" to "USD",
+                    "cashUsd" to 600.0,
+                    "cashEur" to 0.0,
+                    "cashGbp" to 0.0,
+                    "cashJpy" to 0.0,
+                    "cashCad" to 0.0,
+                    "lockedGainsVaultUsd" to 0.0,
+                    "startingBalanceUsd" to 1000.0,
+                    "dailyStartEquityUsd" to 1000.0,
+                    "dailyDate" to todayDate.take(20).padEnd(8, '0'),
+                    "minConfidence" to 0.62,
+                    "minRrRatio" to 1.35,
+                    "riskPerTradePct" to 2.0,
+                    "stopLossPct" to 2.5,
+                    "trailingStopEnabled" to true,
+                    "trailingStopPct" to 2.0,
+                    "autoSellEnabled" to true,
+                    "autoSellTargetPct" to 4.0,
+                    "feePercent" to 0.10,
+                    "maxBuyTrade" to 250.0,
+                    "maxSellTrade" to 250.0,
+                    "dailyLossLimit" to 50.0,
+                    "autoTradeEnabled" to true,
+                    "killSwitchActive" to false,
+                    "pushAlertsEnabled" to true,
+                    "biometricLockEnabled" to false,
+                    "jointBotAccountEnabled" to false,
+                    "cryptoBotCashUsd" to 200.0,
+                    "expertBotCashUsd" to 200.0,
+                    "jointBotCashUsd" to 0.0,
+                    "cryptoBotIncomeUsd" to 0.0,
+                    "expertBotIncomeUsd" to 0.0,
+                    "cryptoProceedsPoolUsd" to 0.0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                userRef.set(payload).await()
+
+                val defaultWatch = listOf(
+                    Triple("BTC", "Bitcoin", "LAYER 1"),
+                    Triple("ETH", "Ethereum", "LAYER 1"),
+                    Triple("AAPL", "Apple Inc.", "TECH & AI"),
+                    Triple("NVDA", "NVIDIA Corp.", "TECH & AI"),
+                    Triple("SPY", "SPDR S&P 500 ETF", "ETFS")
+                )
+                for ((sym, name, cat) in defaultWatch) {
+                    upsertPositionIfAbsent(sym, name, cat)
+                }
+
+                logEquityPoint(
+                    equityUsd = 1000.0,
+                    cashUsd = 1000.0,
+                    holdingsUsd = 0.0,
+                    timeLabel = "Initial"
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAccountFields(fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            val updateMap = fields.toMutableMap()
+            updateMap["updatedAt"] = FieldValue.serverTimestamp()
+            userRef.update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertPositionIfAbsent(
+        symbol: String,
+        name: String,
+        category: String
+    ): Result<Unit> {
+        val symId = sanitizeId(symbol.uppercase())
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        return try {
+            val uid = requireUserId()
+            val posRef = db.collection("users").document(uid).collection("positions").document(symId)
+            docPath = posRef.path
+            val snap = posRef.get().await()
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "symbol" to symbol.uppercase().take(14),
+                    "name" to name.ifBlank { symbol.uppercase() }.take(80),
+                    "category" to category.ifBlank { "TECH & AI" }.take(40),
+                    "quantity" to 0.0,
+                    "entryPriceUsd" to 0.0,
+                    "customStopLossPct" to 0.0,
+                    "customTrailingStopPct" to 0.0,
+                    "trailingArmed" to false,
+                    "trailingPct" to 2.0,
+                    "trailingHwmUsd" to 0.0,
+                    "trailingTriggerUsd" to 0.0,
+                    "aiAction" to "WAIT",
+                    "aiConfidence" to 0.0,
+                    "aiRiskPct" to 2.5,
+                    "aiRewardPct" to 3.5,
+                    "aiRewardToRisk" to 1.4,
+                    "aiSuggestedUsd" to 0.0,
+                    "aiPlan" to "Tap ASK AI for a deep risk/reward trade plan.",
+                    "aiRiskNote" to "Not analyzed yet.",
+                    "aiReason" to "Waiting for first Gemini evaluation.",
+                    "aiTime" to "Never",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                posRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePositionFields(symbol: String, fields: Map<String, Any>): Result<Unit> {
+        val symId = sanitizeId(symbol.uppercase())
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        return try {
+            val uid = requireUserId()
+            val posRef = db.collection("users").document(uid).collection("positions").document(symId)
+            docPath = posRef.path
+            val updateMap = fields.toMutableMap()
+            updateMap["updatedAt"] = FieldValue.serverTimestamp()
+            posRef.update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePosition(symbol: String): Result<Unit> {
+        val symId = sanitizeId(symbol.uppercase())
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        return try {
+            val uid = requireUserId()
+            val posRef = db.collection("users").document(uid).collection("positions").document(symId)
+            docPath = posRef.path
+            posRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordTrade(
+        symbol: String,
+        action: String,
+        orderType: String,
+        priceUsd: Double,
+        quantity: Double,
+        valueUsd: Double,
+        feeUsd: Double,
+        realizedPnlUsd: Double,
+        trailPct: Double,
+        confidence: Double,
+        reason: String,
+        timeLabel: String,
+        mode: String = "PAPER"
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trades"
+        return try {
+            val uid = requireUserId()
+            val tradeRef = db.collection("users").document(uid).collection("trades").document()
+            docPath = tradeRef.path
+            val validMode = if (mode in listOf("PAPER", "KRAKEN_LIVE")) mode else "PAPER"
+            val payload = mapOf(
+                "userId" to uid,
+                "symbol" to symbol.uppercase().take(14),
+                "action" to if (action in listOf("BUY", "SELL", "TRAIL-STOP")) action else "BUY",
+                "orderType" to if (orderType in listOf("MARKET", "MARKET+TRAIL", "LIMIT_BUY", "LIMIT_SELL", "TRAILING_STOP_SELL", "TRAILING_STOP", "STOP_LOSS", "TAKE_PROFIT")) orderType else "MARKET",
+                "mode" to validMode,
+                "priceUsd" to priceUsd.coerceIn(0.000001, 100000000.0),
+                "quantity" to quantity.coerceIn(0.000001, 1000000000.0),
+                "valueUsd" to valueUsd.coerceIn(0.0, 1000000000.0),
+                "feeUsd" to feeUsd.coerceIn(0.0, 10000000.0),
+                "realizedPnlUsd" to realizedPnlUsd.coerceIn(-1000000000.0, 1000000000.0),
+                "trailPct" to trailPct.coerceIn(0.0, 95.0),
+                "confidence" to confidence.coerceIn(0.0, 1.0),
+                "reason" to reason.take(500),
+                "timeLabel" to timeLabel.ifBlank { "Now" }.take(40),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            tradeRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addPriceAlert(
+        symbol: String,
+        conditionType: String,
+        threshold: Double,
+        note: String
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts"
+        return try {
+            val uid = requireUserId()
+            val alertRef = db.collection("users").document(uid).collection("alerts").document()
+            docPath = alertRef.path
+            val validCond = if (conditionType in listOf("PRICE_ABOVE", "PRICE_BELOW", "RSI_BELOW", "RSI_ABOVE")) {
+                conditionType
+            } else {
+                "PRICE_ABOVE"
+            }
+            val payload = mapOf(
+                "userId" to uid,
+                "symbol" to symbol.uppercase().take(14),
+                "conditionType" to validCond,
+                "threshold" to threshold.coerceIn(0.01, 100000000.0),
+                "active" to true,
+                "triggeredCount" to 0,
+                "lastTriggeredLabel" to "Never",
+                "note" to note.take(200),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            alertRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePriceAlert(alertId: String, fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts/$alertId"
+        return try {
+            val uid = requireUserId()
+            require(alertId.isNotBlank()) { "Alert ID cannot be blank" }
+            val alertRef = db.collection("users").document(uid).collection("alerts").document(alertId)
+            docPath = alertRef.path
+            val updateMap = fields.toMutableMap()
+            updateMap["updatedAt"] = FieldValue.serverTimestamp()
+            alertRef.update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePriceAlert(alertId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts/$alertId"
+        return try {
+            val uid = requireUserId()
+            require(alertId.isNotBlank()) { "Alert ID cannot be blank" }
+            val alertRef = db.collection("users").document(uid).collection("alerts").document(alertId)
+            docPath = alertRef.path
+            alertRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logEquityPoint(
+        equityUsd: Double,
+        cashUsd: Double,
+        holdingsUsd: Double,
+        timeLabel: String
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/equity"
+        return try {
+            val uid = requireUserId()
+            val eqRef = db.collection("users").document(uid).collection("equity").document()
+            docPath = eqRef.path
+            val payload = mapOf(
+                "userId" to uid,
+                "equityUsd" to equityUsd.coerceIn(0.0, 10000000000.0),
+                "cashUsd" to cashUsd.coerceIn(0.0, 10000000000.0),
+                "holdingsUsd" to holdingsUsd.coerceIn(0.0, 10000000000.0),
+                "timeLabel" to timeLabel.ifBlank { "Now" }.take(40),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            eqRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAccountOnce(): UserAccount? {
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("users").document(uid).get().await()
+            if (snap.exists()) {
+                snap.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchPositionsOnce(): List<PortfolioPosition> {
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("users").document(uid).collection("positions").get().await()
+            snap.toObjects(PortfolioPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun fetchAlertsOnce(): List<PriceAlert> {
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("users").document(uid).collection("alerts").get().await()
+            snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun addLimitOrder(
+        symbol: String,
+        side: String,
+        triggerCondition: String,
+        targetPriceUsd: Double,
+        orderUsdAmount: Double,
+        orderUnits: Double,
+        sellAll: Boolean,
+        trailingStopPct: Double,
+        note: String
+    ): Result<String> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders"
+        return try {
+            val uid = requireUserId()
+            val orderRef = db.collection("users").document(uid).collection("limitOrders").document()
+            docPath = orderRef.path
+            val validSide = if (side.uppercase() == "SELL") "SELL" else "BUY"
+            val validCond = if (triggerCondition.uppercase() == "AT_OR_ABOVE") "AT_OR_ABOVE" else "AT_OR_BELOW"
+            val payload = mapOf(
+                "userId" to uid,
+                "symbol" to symbol.uppercase().take(14),
+                "side" to validSide,
+                "triggerCondition" to validCond,
+                "targetPriceUsd" to targetPriceUsd.coerceIn(0.000001, 100000000.0),
+                "orderUsdAmount" to orderUsdAmount.coerceIn(0.0, 1000000000.0),
+                "orderUnits" to orderUnits.coerceIn(0.0, 1000000000.0),
+                "sellAll" to sellAll,
+                "trailingStopPct" to trailingStopPct.coerceIn(0.0, 95.0),
+                "status" to "ACTIVE",
+                "note" to note.take(240),
+                "executedPriceUsd" to 0.0,
+                "executedTimeLabel" to "Pending",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            orderRef.set(payload).await()
+            Result.success(orderRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLimitOrder(orderId: String, fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders/$orderId"
+        return try {
+            val uid = requireUserId()
+            require(orderId.isNotBlank()) { "Limit order ID cannot be blank" }
+            val orderRef = db.collection("users").document(uid).collection("limitOrders").document(orderId)
+            docPath = orderRef.path
+            val updateMap = fields.toMutableMap()
+            updateMap["updatedAt"] = FieldValue.serverTimestamp()
+            orderRef.update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLimitOrder(orderId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders/$orderId"
+        return try {
+            val uid = requireUserId()
+            require(orderId.isNotBlank()) { "Limit order ID cannot be blank" }
+            val orderRef = db.collection("users").document(uid).collection("limitOrders").document(orderId)
+            docPath = orderRef.path
+            orderRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchActiveLimitOrdersOnce(): List<LimitOrder> {
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("users").document(uid)
+                .collection("limitOrders")
+                .whereEqualTo("status", "ACTIVE")
+                .get()
+                .await()
+            snap.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+}

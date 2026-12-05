@@ -1,0 +1,3668 @@
+package com.example.ui
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.AccountAssetTotals
+import com.example.data.ActionToastNotification
+import com.example.data.AiDecisionResult
+import com.example.data.AiTradingRepository
+import com.example.data.AlertNotificationHelper
+import com.example.data.BiometricSecurityHelper
+import com.example.data.BotAccountLedger
+import com.example.data.BotAggressionLevel
+import com.example.data.BotFundingSource
+import com.example.data.CryptoBotPreset
+import com.example.data.CryptoBotStrategy
+import com.example.data.CryptoFastBotConfig
+import com.example.data.CryptoFastBotEngine
+import com.example.data.CryptoFastBotPreferences
+import com.example.data.CryptoFastSignal
+import com.example.data.DeepLearningTelemetry
+import com.example.data.DeepLearningTradingAgent
+import com.example.data.EquityPoint
+import com.example.data.ExpertBotMode
+import com.example.data.ExpertBotPreset
+import com.example.data.ExportReportHelper
+import com.example.data.FirestoreRepository
+import com.example.data.FormatUtils
+import com.example.data.GrowthHorizonOption
+import com.example.data.GrowthHorizonPreferences
+import com.example.data.InAppNotificationChannel
+import com.example.data.InvestorPortfoliosCatalog
+import com.example.data.KrakenExchangeClient
+import com.example.data.LimitOrder
+import com.example.data.LiveBotPnlSummary
+import com.example.data.LivePnlSummary
+import com.example.data.MarketCatalog
+import com.example.data.MarketDataRepository
+import com.example.data.MarketNewsItem
+import com.example.data.MarketQuoteSummary
+import com.example.data.NotificationPreferences
+import com.example.data.NotificationPreferencesStore
+import com.example.data.PortfolioAnalyticsEngine
+import com.example.data.PortfolioPosition
+import com.example.data.PriceAlert
+import com.example.data.ProfitBotReport
+import com.example.data.ProfitFirstBotPreferences
+import com.example.data.ProfitFirstDlBotEngine
+import com.example.data.ScreenerItem
+import com.example.data.SupportedCurrency
+import com.example.data.SystemNoticePopup
+import com.example.data.TradeRecord
+import com.example.data.UserAccount
+import com.example.service.AutoTradeCoordinator
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private const val TAG = "TradingViewModel"
+
+enum class PortfolioSortMode(val label: String) {
+    DEFAULT("DEFAULT"),
+    VALUE_USD("VALUE $"),
+    UNITS("SHARES/UNITS"),
+    CHANGE_1M("1M %")
+}
+
+class TradingViewModel(
+    private val appContext: Context,
+    private val firestoreRepo: FirestoreRepository,
+    private val marketRepo: MarketDataRepository = MarketDataRepository(),
+    private val aiRepo: AiTradingRepository = AiTradingRepository(),
+    private val krakenClient: KrakenExchangeClient = KrakenExchangeClient()
+) : ViewModel() {
+
+    val accountState: StateFlow<UserAccount> = firestoreRepo.observeAccount()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing account", firestoreError ?: error)
+            emit(UserAccount())
+        }
+        .let { flow ->
+            kotlinx.coroutines.flow.flow {
+                flow.collect { acc ->
+                    emit(acc ?: UserAccount())
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UserAccount()
+        )
+
+    val positionsState: StateFlow<List<PortfolioPosition>> = firestoreRepo.observePositions()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing positions", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val tradesState: StateFlow<List<TradeRecord>> = firestoreRepo.observeTrades()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing trades", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val alertsState: StateFlow<List<PriceAlert>> = firestoreRepo.observeAlerts()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing alerts", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val equityHistoryState: StateFlow<List<EquityPoint>> = firestoreRepo.observeEquityHistory()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing equity history", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val limitOrdersState: StateFlow<List<LimitOrder>> = firestoreRepo.observeLimitOrders()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing limit orders", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    private val limitOrderMutex = Mutex()
+    private val inFlightLimitOrderIds = mutableSetOf<String>()
+
+    private val _quotesMap = MutableStateFlow<Map<String, MarketQuoteSummary>>(emptyMap())
+    val quotesMap: StateFlow<Map<String, MarketQuoteSummary>> = _quotesMap.asStateFlow()
+
+    private val _fxRates = MutableStateFlow(
+        SupportedCurrency.entries.associate { it.code to it.defaultRatePerUsd }
+    )
+    val fxRates: StateFlow<Map<String, Double>> = _fxRates.asStateFlow()
+
+    private val _newsFeed = MutableStateFlow<List<MarketNewsItem>>(emptyList())
+    val newsFeed: StateFlow<List<MarketNewsItem>> = _newsFeed.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow("Paper Trading Desk Ready • Connecting to live 1m candle feeds...")
+    val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
+
+    private val _advisorHeadline = MutableStateFlow(
+        "GEMINI R:R ADVISOR\nSelect or enter any stock/ETF ticker (e.g. AAPL, NVDA, SPY) and tap ASK AI to inspect stop distance, upside target, R:R ratio, and position sizing."
+    )
+    val advisorHeadline: StateFlow<String> = _advisorHeadline.asStateFlow()
+
+    private val _screenerAiSummary = MutableStateFlow(
+        "GEMINI MOMENTUM SCREENER\nTap 'AI SCAN TOP 10' to have Gemini rank the strongest momentum and risk-reward setups across the market."
+    )
+    val screenerAiSummary: StateFlow<String> = _screenerAiSummary.asStateFlow()
+
+    private val _isAiBusy = MutableStateFlow(false)
+    val isAiBusy: StateFlow<Boolean> = _isAiBusy.asStateFlow()
+
+    private val _isRefreshingMarket = MutableStateFlow(false)
+    val isRefreshingMarket: StateFlow<Boolean> = _isRefreshingMarket.asStateFlow()
+
+    private val _sortMode = MutableStateFlow(PortfolioSortMode.DEFAULT)
+    val sortMode: StateFlow<PortfolioSortMode> = _sortMode.asStateFlow()
+
+    private val _sessionUnlocked = MutableStateFlow(false)
+    val sessionUnlocked: StateFlow<Boolean> = _sessionUnlocked.asStateFlow()
+
+    private val _last5mSyncEpochSec = MutableStateFlow(System.currentTimeMillis() / 1000L)
+    val last5mSyncEpochSec: StateFlow<Long> = _last5mSyncEpochSec.asStateFlow()
+
+    private val _krakenLiveMode = MutableStateFlow(KrakenExchangeClient.isLiveModeEnabled(appContext))
+    val krakenLiveMode: StateFlow<Boolean> = _krakenLiveMode.asStateFlow()
+
+    val isKrakenCredentialsConfigured: Boolean
+        get() = KrakenExchangeClient.isCredentialsConfigured()
+
+    private val _dlTelemetryMap = MutableStateFlow<Map<String, DeepLearningTelemetry>>(emptyMap())
+    val dlTelemetryMap: StateFlow<Map<String, DeepLearningTelemetry>> = _dlTelemetryMap.asStateFlow()
+
+    private val _selectedDlSymbol = MutableStateFlow("BTC")
+    val selectedDlSymbol: StateFlow<String> = _selectedDlSymbol.asStateFlow()
+
+    private val _next1mRefreshSec = MutableStateFlow(60)
+    val next1mRefreshSec: StateFlow<Int> = _next1mRefreshSec.asStateFlow()
+
+    private val _last1mSyncLabel = MutableStateFlow("Live")
+    val last1mSyncLabel: StateFlow<String> = _last1mSyncLabel.asStateFlow()
+
+    private val _detailWindowSymbol = MutableStateFlow<String?>(null)
+    val detailWindowSymbol: StateFlow<String?> = _detailWindowSymbol.asStateFlow()
+
+    private val _profitBotEnabled = MutableStateFlow(ProfitFirstBotPreferences.isBotEnabled(appContext))
+    val profitBotEnabled: StateFlow<Boolean> = _profitBotEnabled.asStateFlow()
+
+    private val _activeInvestorId = MutableStateFlow(ProfitFirstBotPreferences.getActiveInvestorId(appContext))
+    val activeInvestorId: StateFlow<String> = _activeInvestorId.asStateFlow()
+
+    private val _profitBotUnconstrained = MutableStateFlow(ProfitFirstBotPreferences.isUnconstrainedMode(appContext))
+    val profitBotUnconstrained: StateFlow<Boolean> = _profitBotUnconstrained.asStateFlow()
+
+    private val _profitBotAggression = MutableStateFlow(ProfitFirstBotPreferences.getAggression(appContext))
+    val profitBotAggression: StateFlow<BotAggressionLevel> = _profitBotAggression.asStateFlow()
+
+    private val _profitBotMode = MutableStateFlow(ProfitFirstBotPreferences.getBotMode(appContext))
+    val profitBotMode: StateFlow<ExpertBotMode> = _profitBotMode.asStateFlow()
+
+    private val _profitBotReport = MutableStateFlow<ProfitBotReport?>(null)
+    val profitBotReport: StateFlow<ProfitBotReport?> = _profitBotReport.asStateFlow()
+
+    private val _profitBotLogs = MutableStateFlow<List<String>>(emptyList())
+    val profitBotLogs: StateFlow<List<String>> = _profitBotLogs.asStateFlow()
+
+    val notificationPrefs: StateFlow<NotificationPreferences> = NotificationPreferencesStore.state
+
+    private val _activeNoticePopup = MutableStateFlow<SystemNoticePopup?>(null)
+    val activeNoticePopup: StateFlow<SystemNoticePopup?> = _activeNoticePopup.asStateFlow()
+
+    private val _actionToast = MutableStateFlow<ActionToastNotification?>(null)
+    val actionToast: StateFlow<ActionToastNotification?> = _actionToast.asStateFlow()
+
+    val alwaysOnServiceEnabled: StateFlow<Boolean> = AutoTradeCoordinator.isAlwaysOnEnabled
+    val isBackgroundServiceRunning: StateFlow<Boolean> = AutoTradeCoordinator.isServiceRunning
+    val serviceStatusText: StateFlow<String> = AutoTradeCoordinator.serviceStatusText
+
+    private val _cryptoBotConfig = MutableStateFlow(CryptoFastBotPreferences.load(appContext))
+    val cryptoBotConfig: StateFlow<CryptoFastBotConfig> = _cryptoBotConfig.asStateFlow()
+
+    private val _cryptoSignals = MutableStateFlow<List<CryptoFastSignal>>(emptyList())
+    val cryptoSignals: StateFlow<List<CryptoFastSignal>> = _cryptoSignals.asStateFlow()
+
+    private val _cryptoBotLogs = MutableStateFlow<List<String>>(emptyList())
+    val cryptoBotLogs: StateFlow<List<String>> = _cryptoBotLogs.asStateFlow()
+
+    private val _cryptoNextTickSec = MutableStateFlow(_cryptoBotConfig.value.cadenceSec)
+    val cryptoNextTickSec: StateFlow<Int> = _cryptoNextTickSec.asStateFlow()
+
+    private val _deskGrowthHorizon = MutableStateFlow(GrowthHorizonPreferences.getDeskHorizon(appContext))
+    val deskGrowthHorizon: StateFlow<GrowthHorizonOption> = _deskGrowthHorizon.asStateFlow()
+
+    private val _expertGrowthHorizon = MutableStateFlow(GrowthHorizonPreferences.getExpertBotHorizon(appContext))
+    val expertGrowthHorizon: StateFlow<GrowthHorizonOption> = _expertGrowthHorizon.asStateFlow()
+
+    private val _cryptoGrowthHorizon = MutableStateFlow(GrowthHorizonPreferences.getCryptoBotHorizon(appContext))
+    val cryptoGrowthHorizon: StateFlow<GrowthHorizonOption> = _cryptoGrowthHorizon.asStateFlow()
+
+    fun setDeskGrowthHorizon(option: GrowthHorizonOption) {
+        _deskGrowthHorizon.value = option
+        GrowthHorizonPreferences.setDeskHorizon(appContext, option)
+        _statusBanner.value = "AI Horizon tuned to ${option.label} (${option.category.label})."
+        runDeepLearningAgentForSymbol(_selectedDlSymbol.value, fuseWithGemini = false)
+    }
+
+    fun setExpertGrowthHorizon(option: GrowthHorizonOption) {
+        _expertGrowthHorizon.value = option
+        GrowthHorizonPreferences.setExpertBotHorizon(appContext, option)
+        val profile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+        val account = accountState.value
+        val equity = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+        _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+            profile = profile,
+            allowCrossMarketAlpha = _profitBotUnconstrained.value,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = account,
+            totalEquityUsd = equity,
+            availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+            aggression = _profitBotAggression.value,
+            botMode = _profitBotMode.value,
+            growthHorizon = option
+        )
+        _statusBanner.value = "Expert Bot horizon set to ${option.label} (${option.shortBadge})."
+    }
+
+    fun setCryptoGrowthHorizon(option: GrowthHorizonOption) {
+        _cryptoGrowthHorizon.value = option
+        GrowthHorizonPreferences.setCryptoBotHorizon(appContext, option)
+        recomputeCryptoSignalsNow()
+        _statusBanner.value = "Crypto Bot horizon set to ${option.label} (${option.shortBadge})."
+    }
+
+    fun showNoticePopup(
+        title: String,
+        categoryTag: String,
+        body: String,
+        accentType: String = "INFO",
+        symbol: String? = null,
+        aiAction: String? = null,
+        confidencePct: Int? = null,
+        rewardPct: Double? = null,
+        riskPct: Double? = null,
+        rewardToRisk: Double? = null,
+        suggestedUsd: Double? = null,
+        isLoading: Boolean = false,
+        bypassFilter: Boolean = false,
+        shortTermOutlook: String? = null,
+        longTermOutlook: String? = null,
+        deepReasoningSteps: List<String> = emptyList(),
+        growthHorizonLabel: String? = null
+    ) {
+        if (!bypassFilter && !NotificationPreferencesStore.shouldShowPopup(notificationPrefs.value, categoryTag)) {
+            return
+        }
+        _activeNoticePopup.value = SystemNoticePopup(
+            id = System.currentTimeMillis(),
+            title = title,
+            categoryTag = categoryTag,
+            body = body,
+            accentType = accentType,
+            symbol = symbol,
+            aiAction = aiAction,
+            confidencePct = confidencePct,
+            rewardPct = rewardPct,
+            riskPct = riskPct,
+            rewardToRisk = rewardToRisk,
+            suggestedUsd = suggestedUsd,
+            isLoading = isLoading,
+            shortTermOutlook = shortTermOutlook,
+            longTermOutlook = longTermOutlook,
+            deepReasoningSteps = deepReasoningSteps,
+            growthHorizonLabel = growthHorizonLabel
+        )
+    }
+
+    fun dismissNoticePopup() {
+        _activeNoticePopup.value = null
+    }
+
+    fun showActionToast(
+        title: String,
+        message: String,
+        accentType: String = "SUCCESS",
+        linkedPopup: SystemNoticePopup? = null
+    ) {
+        _actionToast.value = ActionToastNotification(
+            id = System.currentTimeMillis(),
+            title = title,
+            message = message,
+            accentType = accentType,
+            linkedPopup = linkedPopup
+        )
+    }
+
+    fun dismissActionToast() {
+        _actionToast.value = null
+    }
+
+    fun openToastLinkedPopup() {
+        val toast = _actionToast.value
+        val linked = toast?.linkedPopup
+        if (linked != null) {
+            _activeNoticePopup.value = linked
+        }
+        _actionToast.value = null
+    }
+
+    fun openCurrentBannerAsPopup() {
+        val banner = _statusBanner.value
+        val dlSym = _selectedDlSymbol.value
+        showNoticePopup(
+            title = "System Notification & Desk Status",
+            categoryTag = "SYSTEM STATUS",
+            body = "$banner\n\nLatest Advisor Outlook:\n${_advisorHeadline.value}",
+            accentType = "INFO",
+            symbol = dlSym.takeIf { it.isNotBlank() },
+            bypassFilter = true
+        )
+    }
+
+    fun updateNotificationPreferences(transform: (NotificationPreferences) -> NotificationPreferences) {
+        NotificationPreferencesStore.update(appContext, transform)
+    }
+
+    fun setAllInAppNotificationsEnabled(enabled: Boolean) {
+        NotificationPreferencesStore.update(appContext) {
+            it.copy(
+                masterInAppPopups = enabled,
+                askAiPopups = enabled,
+                orderFillPopups = enabled,
+                cryptoBotPopups = enabled,
+                expertBotPopups = enabled,
+                priceAlertPopups = enabled,
+                riskAndErrorPopups = enabled,
+                systemAndSettingsPopups = enabled,
+                topNotificationBanner = enabled
+            )
+        }
+        _statusBanner.value = if (enabled) {
+            "All in-app notification popups and status banners enabled."
+        } else {
+            "All in-app notifications muted. Tap the Bell icon anytime to re-enable."
+        }
+    }
+
+    fun muteNotificationChannelForTag(categoryTag: String) {
+        val channel = NotificationPreferencesStore.resolveChannel(categoryTag)
+        NotificationPreferencesStore.update(appContext) { prefs ->
+            prefs.withChannel(channel, false)
+        }
+        _activeNoticePopup.value = null
+        _statusBanner.value = "Muted in-app popups for: ${channel.title}"
+    }
+
+    init {
+        NotificationPreferencesStore.init(appContext)
+        AutoTradeCoordinator.initFromContext(appContext)
+        viewModelScope.launch {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            firestoreRepo.ensureDefaultAccountAndPositions(today)
+            if (!AutoTradeCoordinator.hasMigratedDefaultBots(appContext)) {
+                val existingAcc = firestoreRepo.fetchAccountOnce()
+                if (existingAcc != null && !existingAcc.killSwitchActive && !existingAcc.autoTradeEnabled) {
+                    firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to true))
+                }
+                ProfitFirstBotPreferences.setBotEnabled(appContext, true)
+                _profitBotEnabled.value = true
+                AutoTradeCoordinator.markDefaultBotsMigrated(appContext)
+            }
+            // Ensure BTC and ETH are present for existing users upgrading to Kraken integration
+            firestoreRepo.upsertPositionIfAbsent("BTC", "Bitcoin", "LAYER 1")
+            firestoreRepo.upsertPositionIfAbsent("ETH", "Ethereum", "LAYER 1")
+            AutoTradeCoordinator.startIfEnabled(appContext)
+            refreshFxAndNews()
+            refreshAllMarketQuotes(logEquity = true)
+        }
+
+        // Background 1-second countdown triggering automatic 1-minute live chart updates
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val remaining = _next1mRefreshSec.value - 1
+                if (remaining <= 0) {
+                    _next1mRefreshSec.value = 60
+                    refreshAllMarketQuotes(logEquity = true)
+                } else {
+                    _next1mRefreshSec.value = remaining
+                }
+
+                // Fast Crypto Bot independent sub-minute tick countdown (10s/15s/30s/60s)
+                val cfg = _cryptoBotConfig.value
+                if (cfg.enabled) {
+                    val remCrypto = _cryptoNextTickSec.value - 1
+                    if (remCrypto <= 0) {
+                        _cryptoNextTickSec.value = cfg.cadenceSec
+                        runCryptoFastBotCycle(fromTimer = true)
+                    } else {
+                        _cryptoNextTickSec.value = remCrypto
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleKrakenLiveMode() {
+        val next = !_krakenLiveMode.value
+        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Set KRAKEN_API_KEY and KRAKEN_API_SECRET in AI Studio Secrets panel to enable Kraken Live order execution."
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "Kraken Live Keys Required",
+                categoryTag = "KRAKEN EXCHANGE",
+                body = msg,
+                accentType = "WARNING"
+            )
+            return
+        }
+        KrakenExchangeClient.setLiveModeEnabled(appContext, next)
+        _krakenLiveMode.value = next
+        val msg = if (next) {
+            "KRAKEN LIVE EXECUTION ENABLED • Crypto orders route to Kraken REST API."
+        } else {
+            "KRAKEN PAPER MODE ACTIVE • Orders simulated against live Kraken OHLC feeds."
+        }
+        _statusBanner.value = msg
+        showNoticePopup(
+            title = if (next) "Kraken Live Mode Active" else "Kraken Paper Mode Active",
+            categoryTag = "KRAKEN EXCHANGE",
+            body = msg,
+            accentType = if (next) "SUCCESS" else "INFO"
+        )
+    }
+
+    fun syncKrakenLiveBalances() {
+        if (!KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Set KRAKEN_API_KEY & KRAKEN_API_SECRET in the AI Studio Secrets panel before syncing Kraken balances."
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "Kraken API Keys Missing",
+                categoryTag = "KRAKEN SYNC",
+                body = msg,
+                accentType = "WARNING"
+            )
+            return
+        }
+        viewModelScope.launch {
+            _statusBanner.value = "Syncing live balances from Kraken (/0/private/Balance)..."
+            try {
+                val snapshot = krakenClient.fetchLiveBalances()
+                firestoreRepo.updateAccountFields(mapOf("cashUsd" to snapshot.usdFree))
+                for ((sym, qty) in snapshot.assetBalances) {
+                    val asset = MarketCatalog.findAsset(sym)
+                    firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                    firestoreRepo.updatePositionFields(sym, mapOf("quantity" to qty))
+                }
+                val msg = "Synced Kraken live balances (USD cash: \$${"%,.2f".format(snapshot.usdFree)}, ${snapshot.assetBalances.size} crypto assets)."
+                _statusBanner.value = msg
+                showNoticePopup(
+                    title = "Kraken Balance Sync Complete",
+                    categoryTag = "KRAKEN SYNC",
+                    body = msg,
+                    accentType = "SUCCESS"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Kraken balance sync failed", e)
+                val msg = "Kraken sync error: ${e.localizedMessage ?: "Check API key permissions"}"
+                _statusBanner.value = msg
+                showNoticePopup(
+                    title = "Kraken Balance Sync Error",
+                    categoryTag = "KRAKEN ERROR",
+                    body = msg,
+                    accentType = "ERROR"
+                )
+            }
+        }
+    }
+
+    fun unlockSession() {
+        _sessionUnlocked.value = true
+        _statusBanner.value = "Biometric / PIN session unlocked."
+    }
+
+    fun lockSession() {
+        _sessionUnlocked.value = false
+        _statusBanner.value = "Trading desk locked."
+    }
+
+    fun openStockDetailWindow(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) return
+        _detailWindowSymbol.value = sym
+        _selectedDlSymbol.value = sym
+        viewModelScope.launch {
+            if (_quotesMap.value[sym] == null) {
+                try {
+                    val quote = marketRepo.fetchQuoteAndCharts(sym)
+                    _quotesMap.value = _quotesMap.value + (sym to quote)
+                    val pos = positionsState.value.firstOrNull { it.symbol == sym }
+                    val acc = accountState.value
+                    val equity = totalEquityInUsd(acc, positionsState.value, _quotesMap.value)
+                    val dl = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                        quote = quote,
+                        position = pos,
+                        account = acc,
+                        totalEquityUsd = equity,
+                        availableCashUsd = acc.cashUsd,
+                        growthHorizon = _deskGrowthHorizon.value
+                    )
+                    _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to dl)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun closeStockDetailWindow() {
+        _detailWindowSymbol.value = null
+    }
+
+    fun cycleSortMode() {
+        val modes = PortfolioSortMode.entries
+        val nextIdx = (modes.indexOf(_sortMode.value) + 1) % modes.size
+        _sortMode.value = modes[nextIdx]
+        _statusBanner.value = "Sorted portfolio cards by ${_sortMode.value.label}."
+    }
+
+    fun totalCashInUsd(account: UserAccount, rates: Map<String, Double> = _fxRates.value): Double {
+        val eurRate = rates["EUR"]?.takeIf { it > 0.0 } ?: SupportedCurrency.EUR.defaultRatePerUsd
+        val gbpRate = rates["GBP"]?.takeIf { it > 0.0 } ?: SupportedCurrency.GBP.defaultRatePerUsd
+        val jpyRate = rates["JPY"]?.takeIf { it > 0.0 } ?: SupportedCurrency.JPY.defaultRatePerUsd
+        val cadRate = rates["CAD"]?.takeIf { it > 0.0 } ?: SupportedCurrency.CAD.defaultRatePerUsd
+        return BotAccountLedger.totalTradableUsdIncludingBots(account) +
+            (account.cashEur / eurRate) +
+            (account.cashGbp / gbpRate) +
+            (account.cashJpy / jpyRate) +
+            (account.cashCad / cadRate)
+    }
+
+    fun totalHoldingsInUsd(
+        positions: List<PortfolioPosition> = positionsState.value,
+        quotes: Map<String, MarketQuoteSummary> = _quotesMap.value
+    ): Double {
+        return positions.sumOf { pos ->
+            val px = quotes[pos.symbol]?.priceUsd ?: pos.entryPriceUsd.takeIf { it > 0.0 }
+                ?: MarketCatalog.getBaselinePrice(pos.symbol)
+            pos.quantity * px
+        }
+    }
+
+    fun totalEquityInUsd(
+        account: UserAccount = accountState.value,
+        positions: List<PortfolioPosition> = positionsState.value,
+        quotes: Map<String, MarketQuoteSummary> = _quotesMap.value
+    ): Double {
+        return totalCashInUsd(account) + account.lockedGainsVaultUsd + totalHoldingsInUsd(positions, quotes)
+    }
+
+    fun refreshFxAndNews() {
+        viewModelScope.launch {
+            val rates = marketRepo.fetchFxRates()
+            _fxRates.value = rates
+            val tracked = positionsState.value.map { it.symbol }.ifEmpty { listOf("AAPL", "NVDA", "SPY") }
+            _newsFeed.value = marketRepo.fetchMarketNews(tracked)
+        }
+    }
+
+    fun refreshAllMarketQuotes(logEquity: Boolean = false) {
+        if (_isRefreshingMarket.value) return
+        viewModelScope.launch {
+            _isRefreshingMarket.value = true
+            try {
+                val trackedSymbols = positionsState.value.map { it.symbol }
+                val limitOrderSymbols = limitOrdersState.value
+                    .filter { it.status == "ACTIVE" }
+                    .map { it.symbol }
+                val activePortfolioSymbols = InvestorPortfoliosCatalog
+                    .findProfile(_activeInvestorId.value)
+                    .holdings
+                    .map { it.symbol }
+                val krakenDefaults = MarketCatalog.KRAKEN_CRYPTO_CATALOG.take(8).map { it.symbol }
+                val cryptoRadar = _cryptoBotConfig.value.selectedPairs.toList()
+                val stockDefaults = MarketCatalog.STOCKS_AND_ETFS.take(8).map { it.symbol }
+                val allSymbols = (trackedSymbols + limitOrderSymbols + activePortfolioSymbols + cryptoRadar + krakenDefaults + stockDefaults).distinct()
+
+                val updatedMap = _quotesMap.value.toMutableMap()
+                for (sym in allSymbols) {
+                    val summary = marketRepo.fetchQuoteAndCharts(sym)
+                    updatedMap[sym] = summary
+                }
+                _quotesMap.value = updatedMap
+                _last5mSyncEpochSec.value = System.currentTimeMillis() / 1000L
+                _last1mSyncLabel.value = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                _next1mRefreshSec.value = 60
+
+                evaluateLimitOrders(updatedMap)
+                evaluateTrailingStopsAndExits(updatedMap)
+                evaluatePriceAndRsiAlerts(updatedMap)
+
+                val account = accountState.value
+                val equityUsd = totalEquityInUsd(account, positionsState.value, updatedMap)
+                val holdingsUsd = totalHoldingsInUsd(positionsState.value, updatedMap)
+                val cashUsd = totalCashInUsd(account)
+
+                // Run on-device Deep Learning MLP online training & inference across active quotes
+                val updatedDlMap = _dlTelemetryMap.value.toMutableMap()
+                for ((sym, quote) in updatedMap) {
+                    val pos = positionsState.value.firstOrNull { it.symbol == sym }
+                    updatedDlMap[sym] = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                        quote = quote,
+                        position = pos,
+                        account = account,
+                        totalEquityUsd = equityUsd,
+                        availableCashUsd = account.cashUsd,
+                        growthHorizon = _deskGrowthHorizon.value
+                    )
+                }
+                _dlTelemetryMap.value = updatedDlMap
+
+                // Refresh preview report for active investor portfolio
+                val activeProfile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+                val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
+                _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+                    profile = activeProfile,
+                    allowCrossMarketAlpha = _profitBotUnconstrained.value,
+                    quotesMap = updatedMap,
+                    positions = positionsState.value,
+                    account = account,
+                    totalEquityUsd = equityUsd,
+                    availableCashUsd = expertPoolUsd,
+                    aggression = _profitBotAggression.value,
+                    botMode = _profitBotMode.value,
+                    growthHorizon = _expertGrowthHorizon.value
+                )
+
+                // Refresh Fast Crypto Bot live signal matrix
+                _cryptoSignals.value = CryptoFastBotEngine.evaluatePairs(
+                    config = _cryptoBotConfig.value,
+                    quotesMap = updatedMap,
+                    positions = positionsState.value,
+                    account = account,
+                    totalEquityUsd = equityUsd,
+                    growthHorizon = _cryptoGrowthHorizon.value
+                )
+
+                checkDailyBaselineAndLossGuardrail(account, equityUsd)
+
+                if (logEquity && positionsState.value.isNotEmpty()) {
+                    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    firestoreRepo.logEquityPoint(
+                        equityUsd = equityUsd,
+                        cashUsd = cashUsd,
+                        holdingsUsd = holdingsUsd,
+                        timeLabel = stamp
+                    )
+                }
+
+                if (!_isAiBusy.value) {
+                    val activeTrails = positionsState.value.count { it.trailingArmed && it.quantity > 0.0 }
+                    val modeTag = if (_krakenLiveMode.value) "KRAKEN LIVE" else "KRAKEN + EQUITY PAPER"
+                    val botTag = if (_profitBotEnabled.value) " • PROFIT BOT ON" else ""
+                    _statusBanner.value =
+                        "$modeTag$botTag • ${positionsState.value.size} tracked • $activeTrails trailing stops armed"
+                }
+
+                if (!account.killSwitchActive && !_isAiBusy.value && !AutoTradeCoordinator.tradeMutex.isLocked) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - AutoTradeCoordinator.lastAutoCycleEpochMs >= 55_000L) {
+                        AutoTradeCoordinator.lastAutoCycleEpochMs = nowMs
+                        if (_profitBotEnabled.value) {
+                            runProfitFirstBotCycle(_activeInvestorId.value, executeTrades = true, fromBackgroundTimer = true)
+                        } else if (account.autoTradeEnabled) {
+                            runPortfolioAiCycle(executeTrades = true, fromBackgroundTimer = true)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Market refresh error", e)
+                _statusBanner.value = "Market sync note: ${e.localizedMessage ?: "Retry shortly"}"
+            } finally {
+                _isRefreshingMarket.value = false
+            }
+        }
+    }
+
+    private suspend fun checkDailyBaselineAndLossGuardrail(account: UserAccount, currentEquityUsd: Double) {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (account.dailyDate != today) {
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "dailyDate" to today,
+                    "dailyStartEquityUsd" to currentEquityUsd
+                )
+            )
+            return
+        }
+        val lossUsd = max(0.0, account.dailyStartEquityUsd - currentEquityUsd)
+        if (account.autoTradeEnabled && lossUsd >= account.dailyLossLimit) {
+            firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to false))
+            val msg = "DAILY LOSS LIMIT REACHED (-\$${"%.2f".format(lossUsd)}): Auto-trading paused."
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "Daily Loss Guardrail Triggered",
+                categoryTag = "RISK GUARD",
+                body = "$msg\n\nDaily Start Equity: \$${"%.2f".format(account.dailyStartEquityUsd)}\nCurrent Equity: \$${"%.2f".format(currentEquityUsd)}\nConfigured Daily Loss Limit: \$${"%.2f".format(account.dailyLossLimit)}",
+                accentType = "WARNING"
+            )
+            if (account.pushAlertsEnabled && notificationPrefs.value.androidPushRiskGuards) {
+                AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Risk Guard", msg)
+            }
+        }
+    }
+
+    private suspend fun evaluateTrailingStopsAndExits(quotes: Map<String, MarketQuoteSummary>) {
+        val account = accountState.value
+        if (account.killSwitchActive) return
+
+        for (pos in positionsState.value) {
+            if (pos.quantity <= 0.0) continue
+            val quote = quotes[pos.symbol] ?: continue
+            val curPrice = quote.priceUsd
+            if (curPrice <= 0.0) continue
+
+            // 1. High-water-mark Trailing Stop ratchet & trigger
+            if (pos.trailingArmed && pos.trailingPct > 0.0) {
+                var hwm = pos.trailingHwmUsd.takeIf { it > 0.0 } ?: curPrice
+                var trigger = pos.trailingTriggerUsd
+                if (curPrice > hwm) {
+                    hwm = curPrice
+                    trigger = hwm * (1.0 - (pos.trailingPct / 100.0))
+                    firestoreRepo.updatePositionFields(
+                        pos.symbol,
+                        mapOf(
+                            "trailingHwmUsd" to hwm,
+                            "trailingTriggerUsd" to trigger
+                        )
+                    )
+                } else if (trigger <= 0.0) {
+                    trigger = hwm * (1.0 - (pos.trailingPct / 100.0))
+                }
+
+                if (trigger > 0.0 && curPrice <= trigger) {
+                    executeSellOrderInternal(
+                        symbol = pos.symbol,
+                        priceUsd = curPrice,
+                        sellAll = true,
+                        orderType = "TRAILING_STOP",
+                        confidence = pos.aiConfidence,
+                        reason = "Trailing Stop Triggered (-${"%.2f".format(pos.trailingPct)}% from HWM ${FormatUtils.formatPriceUsd(hwm)})"
+                    )
+                    continue
+                }
+            }
+
+            // 2. Fixed Stop-Loss and Take-Profit Auto-Sell
+            if (!account.autoSellEnabled || pos.entryPriceUsd <= 0.0) continue
+            val pnlPct = ((curPrice - pos.entryPriceUsd) / pos.entryPriceUsd) * 100.0
+            val effStopPct = if (pos.customStopLossPct > 0.0) pos.customStopLossPct else account.stopLossPct
+
+            if (pnlPct <= -abs(effStopPct)) {
+                executeSellOrderInternal(
+                    symbol = pos.symbol,
+                    priceUsd = curPrice,
+                    sellAll = true,
+                    orderType = "STOP_LOSS",
+                    confidence = pos.aiConfidence,
+                    reason = "Auto-Sell Stop-Loss (${"%+.2f".format(pnlPct)}% <= -${"%.2f".format(effStopPct)}%)"
+                )
+            } else if (account.autoSellTargetPct > 0.0 && pnlPct >= account.autoSellTargetPct) {
+                executeSellOrderInternal(
+                    symbol = pos.symbol,
+                    priceUsd = curPrice,
+                    sellAll = true,
+                    orderType = "TAKE_PROFIT",
+                    confidence = pos.aiConfidence,
+                    reason = "Auto-Sell Target (${"%+.2f".format(pnlPct)}% >= +${"%.2f".format(account.autoSellTargetPct)}%)"
+                )
+            }
+        }
+    }
+
+    private suspend fun evaluatePriceAndRsiAlerts(quotes: Map<String, MarketQuoteSummary>) {
+        val account = accountState.value
+        for (alert in alertsState.value) {
+            if (!alert.active) continue
+            val quote = quotes[alert.symbol] ?: continue
+            val price = quote.priceUsd
+            val rsi = quote.rsi14 ?: 50.0
+
+            val triggered = when (alert.conditionType) {
+                "PRICE_ABOVE" -> price >= alert.threshold
+                "PRICE_BELOW" -> price <= alert.threshold
+                "RSI_ABOVE" -> rsi >= alert.threshold
+                "RSI_BELOW" -> rsi <= alert.threshold
+                else -> false
+            }
+
+            if (triggered) {
+                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                firestoreRepo.updatePriceAlert(
+                    alert.id,
+                    mapOf(
+                        "active" to false,
+                        "triggeredCount" to (alert.triggeredCount + 1),
+                        "lastTriggeredLabel" to stamp
+                    )
+                )
+                val msg = "${alert.symbol} crossed ${alert.conditionType.replace('_', ' ')} ${alert.threshold} (Now ${FormatUtils.formatPriceUsd(price)}, RSI ${"%.1f".format(rsi)})"
+                _statusBanner.value = "ALERT FIRED: $msg"
+                showNoticePopup(
+                    title = "Price / RSI Alert Triggered (${alert.symbol})",
+                    categoryTag = "PRICE ALERT",
+                    body = "$msg\n\nNote: ${alert.note.ifBlank { "None" }}\nTriggered at: $stamp",
+                    accentType = "WARNING",
+                    symbol = alert.symbol
+                )
+                if (account.pushAlertsEnabled && notificationPrefs.value.androidPushPriceAlerts) {
+                    AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Alert: ${alert.symbol}", msg)
+                }
+            }
+        }
+    }
+
+    fun addSymbolToPortfolio(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) {
+            _statusBanner.value = "Enter a valid stock or ETF ticker (e.g. AAPL, NVDA, QQQ)."
+            return
+        }
+        viewModelScope.launch {
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+            val quote = marketRepo.fetchQuoteAndCharts(sym)
+            _quotesMap.value = _quotesMap.value + (sym to quote)
+            _statusBanner.value = "Added $sym (${FormatUtils.formatPriceUsd(quote.priceUsd)}) to portfolio."
+        }
+    }
+
+    fun removeSymbolFromPortfolio(symbol: String) {
+        val sym = MarketCatalog.cleanSymbol(symbol)
+        viewModelScope.launch {
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            if (pos != null && pos.quantity > 0.0) {
+                val px = _quotesMap.value[sym]?.priceUsd ?: pos.entryPriceUsd.takeIf { it > 0.0 }
+                    ?: MarketCatalog.getBaselinePrice(sym)
+                executeSellOrderInternal(
+                    symbol = sym,
+                    priceUsd = px,
+                    sellAll = true,
+                    orderType = "MARKET",
+                    confidence = 0.0,
+                    reason = "Liquidated position on symbol removal"
+                )
+            }
+            firestoreRepo.deletePosition(sym)
+            _statusBanner.value = "Removed $sym from portfolio."
+        }
+    }
+
+    fun executeBuyOrder(
+        rawSymbol: String,
+        customUsdAmount: Double? = null,
+        customUnits: Double? = null,
+        trailingStopPctOverride: Double? = null,
+        reason: String = "Manual paper market buy"
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) {
+            _statusBanner.value = "Enter a stock or ETF ticker to buy."
+            return
+        }
+        viewModelScope.launch {
+            val account = accountState.value
+            if (account.killSwitchActive) {
+                _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk before submitting orders."
+                return@launch
+            }
+
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+
+            val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                _quotesMap.value = _quotesMap.value + (sym to it)
+            }
+            val price = quote.priceUsd
+            if (price <= 0.0) {
+                _statusBanner.value = "Unable to resolve live quote for $sym."
+                return@launch
+            }
+
+            executeBuyOrderInternal(
+                symbol = sym,
+                priceUsd = price,
+                customUsdAmount = customUsdAmount,
+                customUnits = customUnits,
+                trailingStopPctOverride = trailingStopPctOverride,
+                confidence = 0.0,
+                reason = reason
+            )
+        }
+    }
+
+    private suspend fun executeBuyOrderInternal(
+        symbol: String,
+        priceUsd: Double,
+        customUsdAmount: Double? = null,
+        customUnits: Double? = null,
+        trailingStopPctOverride: Double? = null,
+        confidence: Double = 0.0,
+        reason: String = "Market buy",
+        orderTypeOverride: String? = null,
+        fundingSource: BotFundingSource = BotAccountLedger.resolveSourceBot(reason),
+        stockGainPotentialPct: Double? = null
+    ): Boolean {
+        val account = accountState.value
+        if (account.killSwitchActive) {
+            val msg = "KILL SWITCH ACTIVE: Order blocked."
+            _statusBanner.value = msg
+            showNoticePopup("Order Blocked", "SECURITY GUARD", msg, accentType = "WARNING", symbol = symbol)
+            return false
+        }
+
+        val feeRate = account.feePercent / 100.0
+        val isStock = !MarketCatalog.isCryptoSymbol(symbol)
+        val availInfo = BotAccountLedger.computeFundingAvailability(account, fundingSource)
+        val effPotential = if (isStock) {
+            stockGainPotentialPct
+                ?: _dlTelemetryMap.value[symbol]?.gainPotentialPct?.toDouble()
+                ?: (confidence * 100.0).takeIf { it > 0.0 }
+                ?: _quotesMap.value[symbol]?.let { q ->
+                    DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                        quote = q,
+                        position = positionsState.value.firstOrNull { it.symbol == symbol },
+                        account = account,
+                        totalEquityUsd = totalEquityInUsd(),
+                        availableCashUsd = availInfo.activePoolUsd,
+                        growthHorizon = _deskGrowthHorizon.value
+                    ).gainPotentialPct.toDouble()
+                }
+                ?: 50.0
+        } else {
+            100.0
+        }
+
+        val (allowedUsd, restrictedByCryptoShield) = BotAccountLedger.allowedUsdForBuy(
+            account = account,
+            source = fundingSource,
+            isStockPurchase = isStock,
+            stockGainPotentialPct = effPotential
+        )
+        val maxAffordable = max(0.0, allowedUsd / (1.0 + feeRate))
+
+        val desiredCostUsd = when {
+            customUnits != null && customUnits > 0.0 -> customUnits * priceUsd
+            customUsdAmount != null && customUsdAmount > 0.0 -> customUsdAmount
+            else -> min(account.maxBuyTrade, allowedUsd * (account.riskPerTradePct / 100.0) * 5.0)
+        }
+
+        val cappedByBuyLimit = desiredCostUsd > account.maxBuyTrade && account.maxBuyTrade <= maxAffordable
+        val allocationUsd = min(desiredCostUsd, min(account.maxBuyTrade, maxAffordable))
+        if (allocationUsd < 1.0) {
+            if (restrictedByCryptoShield) {
+                val msg = "Crypto-to-Stock Shield (${effPotential.roundToInt()}% <= 80%): Crypto proceeds/Crypto Bot funds in ${availInfo.sourceLabel} are held back from buying stock $symbol until gain potential exceeds 80%."
+                _statusBanner.value = msg
+                showNoticePopup("Crypto-to-Stock Shield ($symbol)", "80% GAIN SHIELD", msg, accentType = "WARNING", symbol = symbol)
+            } else {
+                val vaultNote = if (account.lockedGainsVaultUsd > 0.0) {
+                    " (Vault Reserve \$${"%.2f".format(account.lockedGainsVaultUsd)} is locked & non-tradable)"
+                } else {
+                    ""
+                }
+                val msg = "Insufficient tradable USD in ${availInfo.sourceLabel} (\$${"%.2f".format(allowedUsd)}) or order below \$1.00 minimum.$vaultNote"
+                _statusBanner.value = msg
+                showNoticePopup("Buy Order Rejected ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
+            }
+            return false
+        }
+
+        val feeUsd = allocationUsd * feeRate
+        val totalDebitUsd = allocationUsd + feeUsd
+        var filledUnits = allocationUsd / priceUsd
+        var execPrice = priceUsd
+        var tradeMode = "PAPER"
+        var krakenTxTag = ""
+
+        val isKrakenLiveCrypto = _krakenLiveMode.value && MarketCatalog.isCryptoSymbol(symbol)
+        if (isKrakenLiveCrypto) {
+            try {
+                val orderRes = krakenClient.submitMarketOrder(
+                    symbol = symbol,
+                    side = "buy",
+                    volume = filledUnits,
+                    referencePriceUsd = priceUsd
+                )
+                filledUnits = orderRes.filledUnits
+                execPrice = orderRes.executionPriceUsd
+                tradeMode = "KRAKEN_LIVE"
+                krakenTxTag = " [Kraken txid:${orderRes.txid}]"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = "KRAKEN LIVE BUY FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                _statusBanner.value = msg
+                showNoticePopup("Kraken Buy Failed ($symbol)", "KRAKEN ERROR", msg, accentType = "ERROR", symbol = symbol)
+                return false
+            }
+        }
+
+        val existingPos = positionsState.value.firstOrNull { it.symbol == symbol }
+        val prevQty = existingPos?.quantity ?: 0.0
+        val prevEntry = existingPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: execPrice
+        val newTotalQty = prevQty + filledUnits
+        val newAvgEntry = ((prevQty * prevEntry) + (filledUnits * execPrice)) / newTotalQty
+
+        val effTrailPct = when {
+            trailingStopPctOverride != null && trailingStopPctOverride > 0.0 -> trailingStopPctOverride
+            (existingPos?.customTrailingStopPct ?: 0.0) > 0.0 -> existingPos!!.customTrailingStopPct
+            account.trailingStopEnabled -> account.trailingStopPct
+            else -> 0.0
+        }
+
+        val trailArmed = effTrailPct > 0.0
+        val prevHwm = existingPos?.trailingHwmUsd ?: 0.0
+        val newHwm = if (trailArmed) max(prevHwm, execPrice) else 0.0
+        val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrailPct / 100.0)) else 0.0
+
+        if (isKrakenLiveCrypto && trailArmed && newTotalQty > 0.0) {
+            try {
+                val tsOrder = krakenClient.submitTrailingStopSellOrder(
+                    symbol = symbol,
+                    volume = newTotalQty,
+                    trailPercent = effTrailPct,
+                    referencePriceUsd = execPrice
+                )
+                krakenTxTag += " [TS:${tsOrder.txid}]"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Local high-water-mark trailing-stop engine remains armed
+            }
+        }
+
+        val (debitedAccount, accountUpdates) = BotAccountLedger.applyBuyDebit(
+            account = account,
+            source = fundingSource,
+            totalDebitUsd = totalDebitUsd,
+            isStockPurchase = isStock
+        )
+        firestoreRepo.updateAccountFields(accountUpdates)
+
+        firestoreRepo.updatePositionFields(
+            symbol,
+            mapOf(
+                "quantity" to newTotalQty,
+                "entryPriceUsd" to newAvgEntry,
+                "trailingArmed" to trailArmed,
+                "trailingPct" to effTrailPct,
+                "trailingHwmUsd" to newHwm,
+                "trailingTriggerUsd" to newTrigger
+            )
+        )
+
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val trailNote = if (trailArmed) " +TS -${"%.2f".format(effTrailPct)}% (trig ${FormatUtils.formatPriceUsd(newTrigger)})" else ""
+        firestoreRepo.recordTrade(
+            symbol = symbol,
+            action = "BUY",
+            orderType = orderTypeOverride ?: if (trailArmed) "MARKET+TRAIL" else "MARKET",
+            priceUsd = execPrice,
+            quantity = filledUnits,
+            valueUsd = allocationUsd,
+            feeUsd = feeUsd,
+            realizedPnlUsd = 0.0,
+            trailPct = effTrailPct,
+            confidence = confidence,
+            reason = (reason + trailNote + krakenTxTag).trim(),
+            timeLabel = stamp,
+            mode = tradeMode
+        )
+
+        val remainingBucketUsd = BotAccountLedger.computeFundingAvailability(debitedAccount, fundingSource).activePoolUsd
+        val limitTag = if (cappedByBuyLimit) " [Capped at Max Buy \$${"%.0f".format(account.maxBuyTrade)}]" else ""
+        val msg = "$tradeMode MKT BUY ${FormatUtils.formatUnits(filledUnits)} $symbol (\$${"%.2f".format(allocationUsd)}) @ ${FormatUtils.formatPriceUsd(execPrice)}$trailNote$limitTag"
+        _statusBanner.value = msg
+        showNoticePopup(
+            title = "Buy Filled: $symbol",
+            categoryTag = "$tradeMode ORDER",
+            body = "$msg\n\nFunding Source: ${availInfo.sourceLabel}\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining ${availInfo.sourceLabel} Cash: \$${"%.2f".format(remainingBucketUsd)}",
+            accentType = "SUCCESS",
+            symbol = symbol
+        )
+        if (account.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
+            AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Buy ($tradeMode)", msg)
+        }
+        return true
+    }
+
+    fun executeSellOrder(
+        rawSymbol: String,
+        customUsdAmount: Double? = null,
+        customUnits: Double? = null,
+        sellAll: Boolean = false,
+        reason: String = "Manual market sell"
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) {
+            _statusBanner.value = "Enter a held ticker to sell."
+            return
+        }
+        viewModelScope.launch {
+            val quote = _quotesMap.value[sym]
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            val price = quote?.priceUsd ?: pos?.entryPriceUsd ?: 0.0
+            if (price <= 0.0) {
+                _statusBanner.value = "Waiting for live price on $sym..."
+                return@launch
+            }
+            executeSellOrderInternal(
+                symbol = sym,
+                priceUsd = price,
+                customUsdAmount = customUsdAmount,
+                customUnits = customUnits,
+                sellAll = sellAll,
+                orderType = "MARKET",
+                confidence = 0.0,
+                reason = reason
+            )
+        }
+    }
+
+    private suspend fun executeSellOrderInternal(
+        symbol: String,
+        priceUsd: Double,
+        customUsdAmount: Double? = null,
+        customUnits: Double? = null,
+        sellAll: Boolean = false,
+        orderType: String = "MARKET",
+        confidence: Double = 0.0,
+        reason: String = "Market sell"
+    ): Boolean {
+        val account = accountState.value
+        if (account.killSwitchActive) {
+            val msg = "KILL SWITCH ACTIVE: Sell blocked."
+            _statusBanner.value = msg
+            showNoticePopup("Sell Blocked", "SECURITY GUARD", msg, accentType = "WARNING", symbol = symbol)
+            return false
+        }
+
+        val pos = positionsState.value.firstOrNull { it.symbol == symbol }
+        val heldQty = pos?.quantity ?: 0.0
+        if (heldQty <= 0.0 || priceUsd <= 0.0) {
+            val msg = "You hold 0 units of $symbol to sell."
+            _statusBanner.value = msg
+            showNoticePopup("No Shares Held ($symbol)", "ORDER NOTE", msg, accentType = "INFO", symbol = symbol)
+            return false
+        }
+
+        val heldValueUsd = heldQty * priceUsd
+        val requestedQty = when {
+            sellAll -> heldQty
+            customUnits != null && customUnits > 0.0 -> min(heldQty, customUnits)
+            customUsdAmount != null && customUsdAmount > 0.0 -> min(heldQty, customUsdAmount / priceUsd)
+            else -> min(heldQty, min(heldValueUsd, account.maxSellTrade) / priceUsd)
+        }
+        val shouldEnforceMaxSell = !sellAll && orderType == "MARKET" && account.maxSellTrade > 0.0
+        val maxSellQty = if (shouldEnforceMaxSell) account.maxSellTrade / priceUsd else Double.MAX_VALUE
+        val cappedBySellLimit = shouldEnforceMaxSell && requestedQty > maxSellQty
+        var qtyToSell = min(requestedQty, maxSellQty)
+
+        val grossUsd = qtyToSell * priceUsd
+        if (qtyToSell <= 0.0 || grossUsd < 0.01) {
+            val msg = "Sell quantity below minimum (\$0.01)."
+            _statusBanner.value = msg
+            showNoticePopup("Sell Order Too Small ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
+            return false
+        }
+
+        var tradeMode = "PAPER"
+        var krakenTxTag = ""
+        val isKrakenLiveCrypto = _krakenLiveMode.value && MarketCatalog.isCryptoSymbol(symbol)
+        if (isKrakenLiveCrypto) {
+            try {
+                val orderRes = krakenClient.submitMarketOrder(
+                    symbol = symbol,
+                    side = "sell",
+                    volume = qtyToSell,
+                    referencePriceUsd = priceUsd
+                )
+                qtyToSell = orderRes.filledUnits
+                tradeMode = "KRAKEN_LIVE"
+                krakenTxTag = " [Kraken txid:${orderRes.txid}]"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = "KRAKEN LIVE SELL FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                _statusBanner.value = msg
+                showNoticePopup("Kraken Sell Failed ($symbol)", "KRAKEN ERROR", msg, accentType = "ERROR", symbol = symbol)
+                return false
+            }
+        }
+
+        val feeRate = account.feePercent / 100.0
+        val feeUsd = grossUsd * feeRate
+        val netProceedsUsd = max(0.0, grossUsd - feeUsd)
+        val entryBasis = pos?.entryPriceUsd?.takeIf { it > 0.0 } ?: priceUsd
+        val realizedPnlUsd = (priceUsd - entryBasis) * qtyToSell - feeUsd
+        val vaultDivertUsd = if (realizedPnlUsd > 0.0) {
+            (realizedPnlUsd * 0.10).coerceIn(0.0, netProceedsUsd)
+        } else {
+            0.0
+        }
+        val tradableProceedsUsd = max(0.0, netProceedsUsd - vaultDivertUsd)
+        var sourceBot = BotAccountLedger.resolveSourceBot(reason)
+        if (sourceBot == BotFundingSource.DESK && PortfolioAnalyticsEngine.isAutoRiskExitReason(reason)) {
+            val lastBuy = tradesState.value.firstOrNull { it.symbol == symbol && it.action.equals("BUY", ignoreCase = true) }
+            if (lastBuy != null) {
+                sourceBot = BotAccountLedger.resolveSourceBot(lastBuy.reason)
+            }
+        }
+
+        val (creditedAccount, accountUpdates) = BotAccountLedger.applySellCredit(
+            account = account,
+            source = sourceBot,
+            symbol = symbol,
+            tradableProceedsUsd = tradableProceedsUsd,
+            realizedPnlUsd = realizedPnlUsd,
+            vaultDivertUsd = vaultDivertUsd
+        )
+        val newVaultUsd = creditedAccount.lockedGainsVaultUsd
+        val remainingQty = max(0.0, heldQty - qtyToSell)
+        val cleanedQty = if (remainingQty * priceUsd < 0.01) 0.0 else remainingQty
+
+        firestoreRepo.updateAccountFields(accountUpdates)
+
+        firestoreRepo.updatePositionFields(
+            symbol,
+            mapOf(
+                "quantity" to cleanedQty,
+                "entryPriceUsd" to if (cleanedQty > 0.0) entryBasis else 0.0,
+                "trailingArmed" to if (cleanedQty > 0.0) pos?.trailingArmed ?: false else false,
+                "trailingHwmUsd" to if (cleanedQty > 0.0) pos?.trailingHwmUsd ?: 0.0 else 0.0,
+                "trailingTriggerUsd" to if (cleanedQty > 0.0) pos?.trailingTriggerUsd ?: 0.0 else 0.0
+            )
+        )
+
+        val vaultReasonTag = if (vaultDivertUsd >= 0.005) {
+            " [10% Vault +\$${"%.2f".format(vaultDivertUsd)} Locked]"
+        } else {
+            ""
+        }
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        firestoreRepo.recordTrade(
+            symbol = symbol,
+            action = "SELL",
+            orderType = orderType,
+            priceUsd = priceUsd,
+            quantity = qtyToSell,
+            valueUsd = grossUsd,
+            feeUsd = feeUsd,
+            realizedPnlUsd = realizedPnlUsd,
+            trailPct = pos?.trailingPct ?: 0.0,
+            confidence = confidence,
+            reason = (reason + vaultReasonTag + krakenTxTag).trim(),
+            timeLabel = stamp,
+            mode = tradeMode
+        )
+
+        val sellLimitTag = if (cappedBySellLimit) " [Capped at Max Sell \$${"%.0f".format(account.maxSellTrade)}]" else ""
+        val msg = "$tradeMode $orderType SELL ${FormatUtils.formatUnits(qtyToSell)} $symbol (\$${"%.2f".format(grossUsd)}, P/L ${"%+.2f".format(realizedPnlUsd)}) @ ${FormatUtils.formatPriceUsd(priceUsd)}$vaultReasonTag$sellLimitTag"
+        _statusBanner.value = msg
+        val vaultPopupLine = if (vaultDivertUsd > 0.0) {
+            "\n10% Gain Reserved to Non-Tradable Vault: +\$${"%.2f".format(vaultDivertUsd)} (Vault Total: \$${"%.2f".format(newVaultUsd)})"
+        } else {
+            ""
+        }
+        showNoticePopup(
+            title = "Sell Filled: $symbol",
+            categoryTag = "$tradeMode $orderType",
+            body = "$msg$vaultPopupLine\n\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining Shares: ${FormatUtils.formatUnits(cleanedQty)}",
+            accentType = if (realizedPnlUsd >= 0.0) "SUCCESS" else "WARNING",
+            symbol = symbol
+        )
+        if (account.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
+            AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Sell ($tradeMode)", msg)
+        }
+        return true
+    }
+
+    fun armTrailingStopOnPosition(
+        rawSymbol: String,
+        trailPctOverride: Double? = null
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        viewModelScope.launch {
+            val account = accountState.value
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            if (pos == null || pos.quantity <= 0.0) {
+                _statusBanner.value = "Hold units of $sym before arming a trailing-stop sell order."
+                return@launch
+            }
+            val quote = _quotesMap.value[sym]
+            val curPrice = quote?.priceUsd ?: pos.entryPriceUsd
+            if (curPrice <= 0.0) {
+                _statusBanner.value = "Waiting for live price on $sym..."
+                return@launch
+            }
+
+            val effTrail = (trailPctOverride ?: pos.customTrailingStopPct.takeIf { it > 0.0 } ?: account.trailingStopPct)
+                .coerceIn(0.1, 95.0)
+            val triggerPx = curPrice * (1.0 - (effTrail / 100.0))
+
+            var tradeMode = "PAPER"
+            var krakenTxTag = ""
+            if (_krakenLiveMode.value && MarketCatalog.isCryptoSymbol(sym)) {
+                try {
+                    val tsRes = krakenClient.submitTrailingStopSellOrder(
+                        symbol = sym,
+                        volume = pos.quantity,
+                        trailPercent = effTrail,
+                        referencePriceUsd = curPrice
+                    )
+                    tradeMode = "KRAKEN_LIVE"
+                    krakenTxTag = " [Kraken TS txid:${tsRes.txid}]"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _statusBanner.value = "KRAKEN LIVE TRAIL STOP FAILED ($sym): ${e.localizedMessage ?: "Order error"}"
+                    return@launch
+                }
+            }
+
+            firestoreRepo.updatePositionFields(
+                sym,
+                mapOf(
+                    "customTrailingStopPct" to effTrail,
+                    "trailingArmed" to true,
+                    "trailingPct" to effTrail,
+                    "trailingHwmUsd" to curPrice,
+                    "trailingTriggerUsd" to triggerPx
+                )
+            )
+
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            firestoreRepo.recordTrade(
+                symbol = sym,
+                action = "TRAIL-STOP",
+                orderType = "TRAILING_STOP_SELL",
+                priceUsd = curPrice,
+                quantity = pos.quantity,
+                valueUsd = pos.quantity * curPrice,
+                feeUsd = 0.0,
+                realizedPnlUsd = 0.0,
+                trailPct = effTrail,
+                confidence = 0.0,
+                reason = "Armed trailing stop -${"%.2f".format(effTrail)}% (trig ${FormatUtils.formatPriceUsd(triggerPx)})$krakenTxTag",
+                timeLabel = stamp,
+                mode = tradeMode
+            )
+
+            val msg = "$tradeMode TRAIL SELL ${FormatUtils.formatUnits(pos.quantity)} $sym -${"%.2f".format(effTrail)}% (trig ${FormatUtils.formatPriceUsd(triggerPx)})"
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "Trailing Stop Armed: $sym",
+                categoryTag = "TRAILING STOP",
+                body = "$msg\n\nHigh-Water Mark: ${FormatUtils.formatPriceUsd(curPrice)}\nTrigger Price: ${FormatUtils.formatPriceUsd(triggerPx)}",
+                accentType = "SUCCESS",
+                symbol = sym
+            )
+            if (account.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
+                AlertNotificationHelper.sendNotification(appContext, "Trailing Stop Armed ($tradeMode)", msg)
+            }
+        }
+    }
+
+    fun setPositionStopLoss(symbol: String, customSlPct: Double) {
+        val sym = MarketCatalog.cleanSymbol(symbol)
+        val cleanPct = if (customSlPct <= 0.0) 0.0 else customSlPct.coerceIn(0.1, 95.0)
+        viewModelScope.launch {
+            firestoreRepo.updatePositionFields(sym, mapOf("customStopLossPct" to cleanPct))
+            _statusBanner.value = if (cleanPct == 0.0) {
+                "$sym stop-loss reset to global default (-${"%.2f".format(accountState.value.stopLossPct)}%)."
+            } else {
+                "$sym custom stop-loss set to -${"%.2f".format(cleanPct)}%."
+            }
+        }
+    }
+
+    fun setPositionTrailingStop(symbol: String, customTsPct: Double) {
+        val sym = MarketCatalog.cleanSymbol(symbol)
+        if (customTsPct <= 0.0) {
+            viewModelScope.launch {
+                firestoreRepo.updatePositionFields(
+                    sym,
+                    mapOf(
+                        "customTrailingStopPct" to 0.0,
+                        "trailingArmed" to false,
+                        "trailingHwmUsd" to 0.0,
+                        "trailingTriggerUsd" to 0.0
+                    )
+                )
+                _statusBanner.value = "$sym trailing stop cleared."
+            }
+        } else {
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            if (pos != null && pos.quantity > 0.0) {
+                armTrailingStopOnPosition(sym, customTsPct.coerceIn(0.1, 95.0))
+            } else {
+                viewModelScope.launch {
+                    val clean = customTsPct.coerceIn(0.1, 95.0)
+                    firestoreRepo.updatePositionFields(
+                        sym,
+                        mapOf(
+                            "customTrailingStopPct" to clean,
+                            "trailingPct" to clean
+                        )
+                    )
+                    _statusBanner.value = "$sym default trailing stop set to -${"%.2f".format(clean)}%."
+                }
+            }
+        }
+    }
+
+    fun applyExitRules(
+        trailingEnabled: Boolean,
+        trailingStopPct: Double,
+        stopLossPct: Double,
+        autoSellEnabled: Boolean,
+        autoSellTargetPct: Double
+    ) {
+        viewModelScope.launch {
+            val cleanTs = trailingStopPct.coerceIn(0.1, 95.0)
+            val cleanSl = stopLossPct.coerceIn(0.1, 95.0)
+            val cleanTp = autoSellTargetPct.coerceIn(0.0, 500.0)
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "trailingStopEnabled" to trailingEnabled,
+                    "trailingStopPct" to cleanTs,
+                    "stopLossPct" to cleanSl,
+                    "autoSellEnabled" to autoSellEnabled,
+                    "autoSellTargetPct" to cleanTp
+                )
+            )
+            val exitMsg = "Exit rules saved: Trail -${"%.2f".format(cleanTs)}%, Stop -${"%.2f".format(cleanSl)}%, TP +${"%.2f".format(cleanTp)}%."
+            _statusBanner.value = exitMsg
+            showNoticePopup("Exit Rules Updated", "RISK RULES", exitMsg, accentType = "SUCCESS")
+        }
+    }
+
+    fun updateRiskAndSystemSettings(
+        minConfidence: Double,
+        minRrRatio: Double,
+        riskPerTradePct: Double,
+        feePercent: Double,
+        maxBuyTrade: Double,
+        maxSellTrade: Double,
+        dailyLossLimit: Double,
+        pushAlertsEnabled: Boolean,
+        biometricLockEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "minConfidence" to minConfidence.coerceIn(0.1, 0.99),
+                    "minRrRatio" to minRrRatio.coerceIn(0.5, 20.0),
+                    "riskPerTradePct" to riskPerTradePct.coerceIn(0.25, 25.0),
+                    "feePercent" to feePercent.coerceIn(0.0, 10.0),
+                    "maxBuyTrade" to maxBuyTrade.coerceIn(10.0, 1000000.0),
+                    "maxSellTrade" to maxSellTrade.coerceIn(10.0, 1000000.0),
+                    "dailyLossLimit" to dailyLossLimit.coerceIn(10.0, 1000000.0),
+                    "pushAlertsEnabled" to pushAlertsEnabled,
+                    "biometricLockEnabled" to biometricLockEnabled
+                )
+            )
+            val msg = "Risk guardrails and system preferences saved to cloud.\n\nMax Buy: \$${"%.0f".format(maxBuyTrade)} • Max Sell: \$${"%.0f".format(maxSellTrade)} • Daily Loss Cap: \$${"%.0f".format(dailyLossLimit)}"
+            _statusBanner.value = "Risk guardrails and system preferences saved to cloud."
+            showNoticePopup("Risk Guardrails Saved", "SYSTEM SETTINGS", msg, accentType = "SUCCESS")
+        }
+    }
+
+    fun resetPaperAccountTo1000() {
+        viewModelScope.launch {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "cashUsd" to 600.0,
+                    "cashEur" to 0.0,
+                    "cashGbp" to 0.0,
+                    "cashJpy" to 0.0,
+                    "cashCad" to 0.0,
+                    "lockedGainsVaultUsd" to 0.0,
+                    "startingBalanceUsd" to 1000.0,
+                    "dailyStartEquityUsd" to 1000.0,
+                    "dailyDate" to today,
+                    "maxBuyTrade" to 250.0,
+                    "maxSellTrade" to 250.0,
+                    "dailyLossLimit" to 50.0,
+                    "autoTradeEnabled" to false,
+                    "jointBotAccountEnabled" to false,
+                    "cryptoBotCashUsd" to 200.0,
+                    "expertBotCashUsd" to 200.0,
+                    "jointBotCashUsd" to 0.0,
+                    "cryptoBotIncomeUsd" to 0.0,
+                    "expertBotIncomeUsd" to 0.0,
+                    "cryptoProceedsPoolUsd" to 0.0
+                )
+            )
+            for (pos in positionsState.value) {
+                if (pos.quantity > 0.0 || pos.trailingArmed) {
+                    firestoreRepo.updatePositionFields(
+                        pos.symbol,
+                        mapOf(
+                            "quantity" to 0.0,
+                            "entryPriceUsd" to 0.0,
+                            "trailingArmed" to false,
+                            "trailingHwmUsd" to 0.0,
+                            "trailingTriggerUsd" to 0.0
+                        )
+                    )
+                }
+            }
+            firestoreRepo.logEquityPoint(
+                equityUsd = 1000.0,
+                cashUsd = 1000.0,
+                holdingsUsd = 0.0,
+                timeLabel = "Reset \$1K"
+            )
+            val msg = "Paper account reset to \$1,000.00 (\$600 Main Wallet + \$200 Crypto Bot + \$200 Expert Bot; separate bot incomes zeroed)."
+            _statusBanner.value = msg
+            showNoticePopup("Paper Account Reset (\$1,000)", "PAPER ACCOUNT", msg, accentType = "SUCCESS")
+        }
+    }
+
+    fun toggleJointBotAccount() {
+        viewModelScope.launch {
+            val acc = accountState.value
+            val enableJoint = !acc.jointBotAccountEnabled
+            val updates = mutableMapOf<String, Any>("jointBotAccountEnabled" to enableJoint)
+            val totalBotLiquidity = BotAccountLedger.round2(
+                max(0.0, acc.cryptoBotCashUsd + acc.expertBotCashUsd + acc.jointBotCashUsd)
+            )
+            if (enableJoint) {
+                val mergedProceeds = BotAccountLedger.round2(
+                    min(
+                        BotAccountLedger.totalTradableUsdIncludingBots(acc),
+                        max(acc.cryptoProceedsPoolUsd, acc.cryptoBotCashUsd)
+                    )
+                )
+                updates["jointBotCashUsd"] = totalBotLiquidity
+                updates["cryptoBotCashUsd"] = 0.0
+                updates["expertBotCashUsd"] = 0.0
+                updates["cryptoProceedsPoolUsd"] = mergedProceeds
+            } else {
+                val half = BotAccountLedger.round2(totalBotLiquidity / 2.0)
+                val remainder = BotAccountLedger.round2(max(0.0, totalBotLiquidity - half))
+                val clampedProceeds = BotAccountLedger.round2(
+                    min(acc.cryptoProceedsPoolUsd, half + acc.cashUsd)
+                )
+                updates["cryptoBotCashUsd"] = half
+                updates["expertBotCashUsd"] = remainder
+                updates["jointBotCashUsd"] = 0.0
+                updates["cryptoProceedsPoolUsd"] = clampedProceeds
+            }
+            firestoreRepo.updateAccountFields(updates)
+            val msg = if (enableJoint) {
+                "JOINT BOT ACCOUNT ENABLED (\$${"%.2f".format(totalBotLiquidity)} pooled). Crypto Bot & Expert Bot incomes remain strictly separate, and crypto funds won't buy stocks <= 80% potential."
+            } else {
+                "SEPARATE BOT ACCOUNTS RESTORED (\$${"%.2f".format(totalBotLiquidity)} split into Crypto Bot & Expert Bot accounts)."
+            }
+            _statusBanner.value = msg
+            showActionToast(
+                title = if (enableJoint) "Joint Account Active" else "Separate Bot Accounts",
+                message = msg,
+                accentType = "SUCCESS"
+            )
+        }
+    }
+
+    fun transferWalletToBotAccount(target: String, amountUsd: Double) {
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (target.equals("RECLAIM_TO_WALLET", ignoreCase = true)) {
+                val reclaim = BotAccountLedger.round2(
+                    acc.cryptoBotCashUsd + acc.expertBotCashUsd + acc.jointBotCashUsd
+                )
+                if (reclaim < 0.01) {
+                    _statusBanner.value = "All idle bot account cash is already in Main Wallet."
+                    return@launch
+                }
+                val newMain = BotAccountLedger.round2(acc.cashUsd + reclaim)
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to newMain,
+                        "cryptoBotCashUsd" to 0.0,
+                        "expertBotCashUsd" to 0.0,
+                        "jointBotCashUsd" to 0.0,
+                        "jointBotAccountEnabled" to false
+                    )
+                )
+                val msg = "Reclaimed \$${"%.2f".format(reclaim)} from bot pools back into Main Wallet (\$${"%.2f".format(newMain)})."
+                _statusBanner.value = msg
+                showActionToast("Bot Funds Reclaimed", msg, "SUCCESS")
+                return@launch
+            }
+
+            if (amountUsd < 1.0) {
+                _statusBanner.value = "Minimum bot transfer is \$1.00 USD."
+                return@launch
+            }
+            val transfer = BotAccountLedger.round2(min(amountUsd, acc.cashUsd))
+            if (transfer < 1.0) {
+                val msg = "Insufficient Main Wallet USD (\$${"%.2f".format(acc.cashUsd)}) to fund bot account."
+                _statusBanner.value = msg
+                showNoticePopup("Insufficient Main Wallet Cash", "BOT TRANSFER", msg, accentType = "WARNING")
+                return@launch
+            }
+
+            val newMain = BotAccountLedger.round2(max(0.0, acc.cashUsd - transfer))
+            val updates = mutableMapOf<String, Any>("cashUsd" to newMain)
+            val destLabel: String
+            when (target.uppercase()) {
+                "CRYPTO" -> {
+                    if (acc.jointBotAccountEnabled) {
+                        updates["jointBotCashUsd"] = BotAccountLedger.round2(acc.jointBotCashUsd + transfer)
+                        destLabel = "Joint Bot Account (Crypto)"
+                    } else {
+                        updates["cryptoBotCashUsd"] = BotAccountLedger.round2(acc.cryptoBotCashUsd + transfer)
+                        destLabel = "Crypto Bot Account"
+                    }
+                }
+                "EXPERT" -> {
+                    if (acc.jointBotAccountEnabled) {
+                        updates["jointBotCashUsd"] = BotAccountLedger.round2(acc.jointBotCashUsd + transfer)
+                        destLabel = "Joint Bot Account (Expert)"
+                    } else {
+                        updates["expertBotCashUsd"] = BotAccountLedger.round2(acc.expertBotCashUsd + transfer)
+                        destLabel = "Expert Bot Account"
+                    }
+                }
+                else -> {
+                    val pooled = BotAccountLedger.round2(
+                        acc.jointBotCashUsd + acc.cryptoBotCashUsd + acc.expertBotCashUsd + transfer
+                    )
+                    updates["jointBotAccountEnabled"] = true
+                    updates["jointBotCashUsd"] = pooled
+                    updates["cryptoBotCashUsd"] = 0.0
+                    updates["expertBotCashUsd"] = 0.0
+                    destLabel = "Joint Bot Account"
+                }
+            }
+            firestoreRepo.updateAccountFields(updates)
+            val msg = "Transferred \$${"%.2f".format(transfer)} Main Wallet -> $destLabel."
+            _statusBanner.value = msg
+            showActionToast("Funded $destLabel", msg, "SUCCESS")
+        }
+    }
+
+    fun setDisplayCurrency(currency: SupportedCurrency) {
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(mapOf("displayCurrency" to currency.code))
+            _statusBanner.value = "Display currency switched to ${currency.code} (${currency.symbol})."
+        }
+    }
+
+    fun convertCurrency(
+        fromCurrency: SupportedCurrency,
+        toCurrency: SupportedCurrency,
+        amountInFromCurrency: Double
+    ) {
+        if (fromCurrency == toCurrency || amountInFromCurrency <= 0.0) {
+            _statusBanner.value = "Select two different currencies and a positive amount to convert."
+            return
+        }
+        viewModelScope.launch {
+            val acc = accountState.value
+            val rates = _fxRates.value
+            val balances = mutableMapOf(
+                "USD" to acc.cashUsd,
+                "EUR" to acc.cashEur,
+                "GBP" to acc.cashGbp,
+                "JPY" to acc.cashJpy,
+                "CAD" to acc.cashCad
+            )
+            val currentFromBal = balances[fromCurrency.code] ?: 0.0
+            if (amountInFromCurrency > currentFromBal + 1e-6) {
+                _statusBanner.value = "Insufficient ${fromCurrency.code} balance (${fromCurrency.symbol}${"%.2f".format(currentFromBal)})."
+                return@launch
+            }
+
+            val fromRate = rates[fromCurrency.code] ?: fromCurrency.defaultRatePerUsd
+            val toRate = rates[toCurrency.code] ?: toCurrency.defaultRatePerUsd
+            val usdEquivalent = amountInFromCurrency / fromRate
+            val convertedTargetAmount = usdEquivalent * toRate
+
+            balances[fromCurrency.code] = max(0.0, currentFromBal - amountInFromCurrency)
+            balances[toCurrency.code] = (balances[toCurrency.code] ?: 0.0) + convertedTargetAmount
+
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "cashUsd" to (balances["USD"] ?: 0.0),
+                    "cashEur" to (balances["EUR"] ?: 0.0),
+                    "cashGbp" to (balances["GBP"] ?: 0.0),
+                    "cashJpy" to (balances["JPY"] ?: 0.0),
+                    "cashCad" to (balances["CAD"] ?: 0.0)
+                )
+            )
+            _statusBanner.value =
+                "Converted ${fromCurrency.symbol}${"%.2f".format(amountInFromCurrency)} ${fromCurrency.code} -> ${toCurrency.symbol}${"%.2f".format(convertedTargetAmount)} ${toCurrency.code}."
+        }
+    }
+
+    fun transferFromVaultToWallet(
+        amountUsd: Double,
+        targetCurrency: SupportedCurrency,
+        ownerConfirmed: Boolean,
+        enteredPin: String = ""
+    ) {
+        if (!ownerConfirmed) {
+            val msg = "Owner confirmation required: check the owner confirmation box to transfer from the 10% Vault."
+            _statusBanner.value = msg
+            showNoticePopup("Owner Confirmation Required", "10% GAINS VAULT", msg, accentType = "WARNING")
+            return
+        }
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (acc.biometricLockEnabled && !BiometricSecurityHelper.verifyPin(appContext, enteredPin.trim())) {
+                val msg = "Owner PIN verification failed. Only the account owner can unlock Vault funds."
+                _statusBanner.value = msg
+                showNoticePopup("Owner PIN Required", "10% GAINS VAULT", msg, accentType = "WARNING")
+                return@launch
+            }
+            val availVault = acc.lockedGainsVaultUsd
+            if (availVault < 0.01) {
+                val msg = "Your 10% Gains Vault balance is $0.00. Close profitable trades first to build your reserve."
+                _statusBanner.value = msg
+                showNoticePopup("Vault Empty", "10% GAINS VAULT", msg, accentType = "INFO")
+                return@launch
+            }
+            if (amountUsd < 0.01) {
+                _statusBanner.value = "Enter a valid USD amount (>= $0.01) to transfer from Vault."
+                return@launch
+            }
+
+            val transferUsd = min(amountUsd, availVault)
+            val newVaultUsd = (((availVault - transferUsd) * 100.0).roundToInt() / 100.0).coerceAtLeast(0.0)
+            val rate = (_fxRates.value[targetCurrency.code] ?: targetCurrency.defaultRatePerUsd).coerceAtLeast(1e-6)
+            val creditAmount = transferUsd * rate
+
+            val (fieldKey, currentTargetBal) = when (targetCurrency) {
+                SupportedCurrency.USD -> "cashUsd" to acc.cashUsd
+                SupportedCurrency.EUR -> "cashEur" to acc.cashEur
+                SupportedCurrency.GBP -> "cashGbp" to acc.cashGbp
+                SupportedCurrency.JPY -> "cashJpy" to acc.cashJpy
+                SupportedCurrency.CAD -> "cashCad" to acc.cashCad
+            }
+            val newTargetBal = currentTargetBal + creditAmount
+
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "lockedGainsVaultUsd" to newVaultUsd,
+                    fieldKey to newTargetBal
+                )
+            )
+            val summary = "Owner transferred $${"%.2f".format(transferUsd)} USD from 10% Gains Vault -> ${targetCurrency.symbol}${"%.2f".format(creditAmount)} ${targetCurrency.code} Wallet. Remaining Vault: $${"%.2f".format(newVaultUsd)}."
+            _statusBanner.value = summary
+            showNoticePopup(
+                title = "Owner Vault Transfer Complete",
+                categoryTag = "VAULT TRANSFER",
+                body = "$summary\n\nAll automated bots remain permanently blocked from touching Vault reserves.",
+                accentType = "SUCCESS"
+            )
+        }
+    }
+
+    fun exchangeCashToCrypto(
+        fromCurrency: SupportedCurrency,
+        rawCryptoSymbol: String,
+        amountInFromCurrency: Double
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawCryptoSymbol)
+        if (sym.isBlank() || !MarketCatalog.isCryptoSymbol(sym)) {
+            val msg = "Select a valid cryptocurrency (e.g. BTC, ETH, SOL, XRP, DOGE) to exchange into."
+            _statusBanner.value = msg
+            showNoticePopup("Invalid Crypto Asset", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
+            return
+        }
+        if (amountInFromCurrency <= 0.0) {
+            val msg = "Enter a positive ${fromCurrency.code} amount to exchange into $sym."
+            _statusBanner.value = msg
+            showNoticePopup("Invalid Amount", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
+            return
+        }
+
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (acc.killSwitchActive) {
+                val msg = "KILL SWITCH ACTIVE: Unlock trading desk before exchanging cash to $sym."
+                _statusBanner.value = msg
+                showNoticePopup("Kill Switch Active", "SECURITY GUARD", msg, accentType = "WARNING")
+                return@launch
+            }
+
+            val rates = _fxRates.value
+            val balances = mutableMapOf(
+                "USD" to acc.cashUsd,
+                "EUR" to acc.cashEur,
+                "GBP" to acc.cashGbp,
+                "JPY" to acc.cashJpy,
+                "CAD" to acc.cashCad
+            )
+            val fromRate = (rates[fromCurrency.code] ?: fromCurrency.defaultRatePerUsd).coerceAtLeast(1e-6)
+            val currentFromBal = balances[fromCurrency.code] ?: 0.0
+            if (amountInFromCurrency > currentFromBal + 1e-6) {
+                val msg = "Insufficient ${fromCurrency.code} balance (${fromCurrency.symbol}${"%.2f".format(currentFromBal)})."
+                _statusBanner.value = msg
+                showNoticePopup("Insufficient ${fromCurrency.code}", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
+                return@launch
+            }
+
+            val rawUsdAvailableForTrade = amountInFromCurrency / fromRate
+            val feeRate = (acc.feePercent / 100.0).coerceAtLeast(0.0)
+            val maxGrossFromLimit = acc.maxBuyTrade * (1.0 + feeRate)
+            val cappedByBuyLimit = acc.maxBuyTrade > 0.0 && rawUsdAvailableForTrade > maxGrossFromLimit + 0.01
+            val effectiveGrossUsd = if (acc.maxBuyTrade > 0.0) min(rawUsdAvailableForTrade, maxGrossFromLimit) else rawUsdAvailableForTrade
+            val allocationUsd = effectiveGrossUsd / (1.0 + feeRate)
+
+            if (allocationUsd < 1.0) {
+                val msg = "Minimum exchange is \$1.00 USD equivalent."
+                _statusBanner.value = msg
+                showNoticePopup("Exchange Below Minimum", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
+                return@launch
+            }
+
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+
+            val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                _quotesMap.value = _quotesMap.value + (sym to it)
+            }
+            val priceUsd = quote.priceUsd
+            if (priceUsd <= 0.0) {
+                _statusBanner.value = "Unable to resolve live Kraken price for $sym."
+                return@launch
+            }
+
+            val feeUsd = allocationUsd * feeRate
+            val actualCurrencyDebited = (allocationUsd + feeUsd) * fromRate
+            var filledUnits = allocationUsd / priceUsd
+            var execPrice = priceUsd
+            var tradeMode = "PAPER"
+            var krakenTxTag = ""
+
+            if (_krakenLiveMode.value) {
+                try {
+                    val orderRes = krakenClient.submitMarketOrder(
+                        symbol = sym,
+                        side = "buy",
+                        volume = filledUnits,
+                        referencePriceUsd = priceUsd
+                    )
+                    filledUnits = orderRes.filledUnits
+                    execPrice = orderRes.executionPriceUsd
+                    tradeMode = "KRAKEN_LIVE"
+                    krakenTxTag = " [Kraken txid:${orderRes.txid}]"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = "KRAKEN LIVE EXCHANGE FAILED ($sym): ${e.localizedMessage ?: "Order error"}"
+                    _statusBanner.value = msg
+                    showNoticePopup("Kraken Exchange Failed ($sym)", "KRAKEN ERROR", msg, accentType = "ERROR", symbol = sym)
+                    return@launch
+                }
+            }
+
+            val existingPos = positionsState.value.firstOrNull { it.symbol == sym }
+            val prevQty = existingPos?.quantity ?: 0.0
+            val prevEntry = existingPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: execPrice
+            val newTotalQty = prevQty + filledUnits
+            val newAvgEntry = ((prevQty * prevEntry) + (filledUnits * execPrice)) / newTotalQty
+
+            val effTrailPct = when {
+                (existingPos?.customTrailingStopPct ?: 0.0) > 0.0 -> existingPos!!.customTrailingStopPct
+                acc.trailingStopEnabled -> acc.trailingStopPct
+                else -> 0.0
+            }
+            val trailArmed = effTrailPct > 0.0
+            val prevHwm = existingPos?.trailingHwmUsd ?: 0.0
+            val newHwm = if (trailArmed) max(prevHwm, execPrice) else 0.0
+            val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrailPct / 100.0)) else 0.0
+
+            balances[fromCurrency.code] = max(0.0, currentFromBal - actualCurrencyDebited)
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "cashUsd" to (balances["USD"] ?: 0.0),
+                    "cashEur" to (balances["EUR"] ?: 0.0),
+                    "cashGbp" to (balances["GBP"] ?: 0.0),
+                    "cashJpy" to (balances["JPY"] ?: 0.0),
+                    "cashCad" to (balances["CAD"] ?: 0.0)
+                )
+            )
+            firestoreRepo.updatePositionFields(
+                sym,
+                mapOf(
+                    "quantity" to newTotalQty,
+                    "entryPriceUsd" to newAvgEntry,
+                    "trailingArmed" to trailArmed,
+                    "trailingPct" to effTrailPct,
+                    "trailingHwmUsd" to newHwm,
+                    "trailingTriggerUsd" to newTrigger
+                )
+            )
+
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val exchangeReason = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> $sym$krakenTxTag"
+            firestoreRepo.recordTrade(
+                symbol = sym,
+                action = "BUY",
+                orderType = if (trailArmed) "MARKET+TRAIL" else "MARKET",
+                priceUsd = execPrice,
+                quantity = filledUnits,
+                valueUsd = allocationUsd,
+                feeUsd = feeUsd,
+                realizedPnlUsd = 0.0,
+                trailPct = effTrailPct,
+                confidence = 0.0,
+                reason = exchangeReason,
+                timeLabel = stamp,
+                mode = tradeMode
+            )
+
+            val limitNote = if (cappedByBuyLimit) "\n(Capped at configured Max Buy Limit \$${"%.0f".format(acc.maxBuyTrade)} per trade)" else ""
+            val summaryMsg = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> ${FormatUtils.formatUnits(filledUnits)} $sym @ ${FormatUtils.formatPriceUsd(execPrice)}"
+            _statusBanner.value = summaryMsg
+            showNoticePopup(
+                title = "Cash Exchanged to $sym",
+                categoryTag = "CRYPTO EXCHANGE ($tradeMode)",
+                body = "$summaryMsg\n\nNet Crypto Value: \$${"%.2f".format(allocationUsd)}\nFee (${"%.2f".format(acc.feePercent)}%): \$${"%.2f".format(feeUsd)}\nNew ${fromCurrency.code} Cash: ${fromCurrency.symbol}${"%.2f".format(balances[fromCurrency.code] ?: 0.0)}$limitNote",
+                accentType = "SUCCESS",
+                symbol = sym
+            )
+        }
+    }
+
+    fun createPriceAlert(symbol: String, conditionType: String, threshold: Double, note: String) {
+        val sym = MarketCatalog.cleanSymbol(symbol)
+        if (sym.isBlank() || threshold <= 0.0) {
+            _statusBanner.value = "Enter a valid ticker and positive threshold for the alert."
+            return
+        }
+        viewModelScope.launch {
+            firestoreRepo.addPriceAlert(sym, conditionType, threshold, note)
+            _statusBanner.value = "Alert armed: $sym ${conditionType.replace('_', ' ')} $threshold."
+        }
+    }
+
+    fun toggleAlertActive(alert: PriceAlert) {
+        viewModelScope.launch {
+            firestoreRepo.updatePriceAlert(alert.id, mapOf("active" to !alert.active))
+        }
+    }
+
+    fun deleteAlert(alertId: String) {
+        viewModelScope.launch {
+            firestoreRepo.deletePriceAlert(alertId)
+            _statusBanner.value = "Alert removed."
+        }
+    }
+
+    fun placeTargetLimitOrder(
+        rawSymbol: String,
+        side: String,
+        triggerCondition: String,
+        targetPriceUsd: Double,
+        orderUsdAmount: Double? = null,
+        orderUnits: Double? = null,
+        sellAll: Boolean = false,
+        trailingStopPct: Double = 0.0,
+        note: String = ""
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank() || targetPriceUsd <= 0.0) {
+            val msg = "Enter a valid ticker and target price above $0.00."
+            _statusBanner.value = msg
+            showNoticePopup("Invalid Target Order", "ORDER GUARD", msg, accentType = "WARNING")
+            return
+        }
+        val cleanSide = if (side.uppercase() == "SELL") "SELL" else "BUY"
+        val cleanUsd = (orderUsdAmount ?: 0.0).coerceAtLeast(0.0)
+        val cleanUnits = (orderUnits ?: 0.0).coerceAtLeast(0.0)
+        val cleanSellAll = cleanSide == "SELL" && (sellAll || (cleanUsd <= 0.0 && cleanUnits <= 0.0))
+
+        if (cleanSide == "BUY" && cleanUsd <= 0.0 && cleanUnits <= 0.0) {
+            val msg = "Specify a USD amount or share quantity for the target BUY order."
+            _statusBanner.value = msg
+            showNoticePopup("Target Buy Size Missing", "ORDER GUARD", msg, accentType = "WARNING", symbol = sym)
+            return
+        }
+
+        viewModelScope.launch {
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+
+            val quote = _quotesMap.value[sym] ?: try {
+                marketRepo.fetchQuoteAndCharts(sym).also {
+                    _quotesMap.value = _quotesMap.value + (sym to it)
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            val cleanNote = note.ifBlank {
+                val condLabel = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
+                val sizeDesc = when {
+                    cleanSellAll -> "ALL"
+                    cleanUnits > 0.0 -> "${FormatUtils.formatUnits(cleanUnits)} sh"
+                    else -> "$${"%.0f".format(cleanUsd)}"
+                }
+                "$cleanSide $sizeDesc @ $condLabel ${FormatUtils.formatPriceUsd(targetPriceUsd)}"
+            }
+
+            val created = firestoreRepo.addLimitOrder(
+                symbol = sym,
+                side = cleanSide,
+                triggerCondition = triggerCondition,
+                targetPriceUsd = targetPriceUsd,
+                orderUsdAmount = cleanUsd,
+                orderUnits = cleanUnits,
+                sellAll = cleanSellAll,
+                trailingStopPct = if (cleanSide == "BUY") trailingStopPct.coerceIn(0.0, 95.0) else 0.0,
+                note = cleanNote
+            )
+
+            created.onSuccess {
+                val condSymbol = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
+                val msg = "TARGET $cleanSide ARMED: $sym when price $condSymbol ${FormatUtils.formatPriceUsd(targetPriceUsd)}."
+                _statusBanner.value = msg
+                val liveNow = quote?.priceUsd ?: 0.0
+                val liveHint = if (liveNow > 0.0) "\nCurrent Live Price: ${FormatUtils.formatPriceUsd(liveNow)}" else ""
+                showNoticePopup(
+                    title = "Target-Price $cleanSide Armed ($sym)",
+                    categoryTag = "TARGET ORDER",
+                    body = "$msg$liveHint\nDetails: $cleanNote\n\nMonitored automatically on every 1-minute tick & in the 24/7 background engine.",
+                    accentType = "SUCCESS",
+                    symbol = sym
+                )
+                // Re-fetch active orders once and check if live price already satisfies trigger
+                if (quote != null && quote.priceUsd > 0.0) {
+                    val freshOrders = firestoreRepo.fetchActiveLimitOrdersOnce()
+                    evaluateSpecificLimitOrders(freshOrders, _quotesMap.value)
+                }
+            }.onFailure { err ->
+                val msg = "Unable to place target order: ${err.localizedMessage ?: "Firestore error"}"
+                _statusBanner.value = msg
+                showNoticePopup("Target Order Failed", "ORDER ERROR", msg, accentType = "ERROR", symbol = sym)
+            }
+        }
+    }
+
+    fun toggleLimitOrderStatus(order: LimitOrder) {
+        if (order.status == "FILLED") return
+        val nextStatus = if (order.status == "ACTIVE") "CANCELLED" else "ACTIVE"
+        viewModelScope.launch {
+            firestoreRepo.updateLimitOrder(order.id, mapOf("status" to nextStatus))
+            _statusBanner.value = "${order.symbol} target ${order.side} order set to $nextStatus."
+        }
+    }
+
+    fun deleteLimitOrder(orderId: String) {
+        viewModelScope.launch {
+            firestoreRepo.deleteLimitOrder(orderId)
+            _statusBanner.value = "Target-price order deleted."
+        }
+    }
+
+    private suspend fun evaluateLimitOrders(quotes: Map<String, MarketQuoteSummary>) {
+        val activeOrders = limitOrdersState.value.filter { it.status == "ACTIVE" }
+            .ifEmpty { firestoreRepo.fetchActiveLimitOrdersOnce() }
+        evaluateSpecificLimitOrders(activeOrders, quotes)
+    }
+
+    private suspend fun evaluateSpecificLimitOrders(
+        orders: List<LimitOrder>,
+        quotes: Map<String, MarketQuoteSummary>
+    ) {
+        val account = accountState.value
+        if (account.killSwitchActive || orders.isEmpty()) return
+
+        limitOrderMutex.withLock {
+            for (order in orders) {
+                if (order.status != "ACTIVE" || order.id.isBlank()) continue
+                if (order.id in inFlightLimitOrderIds) continue
+                val price = quotes[order.symbol]?.priceUsd ?: continue
+                if (price <= 0.0) continue
+
+                val triggered = when (order.triggerCondition) {
+                    "AT_OR_ABOVE" -> price >= order.targetPriceUsd
+                    "AT_OR_BELOW" -> price <= order.targetPriceUsd
+                    else -> false
+                }
+                if (!triggered) continue
+
+                inFlightLimitOrderIds.add(order.id)
+                try {
+                    val condText = if (order.triggerCondition == "AT_OR_ABOVE") ">=" else "<="
+                    val reasonText = "Target ${order.side} triggered ($condText ${FormatUtils.formatPriceUsd(order.targetPriceUsd)})"
+                    val filled = if (order.side == "BUY") {
+                        val asset = MarketCatalog.findAsset(order.symbol)
+                        firestoreRepo.upsertPositionIfAbsent(order.symbol, asset.name, asset.category)
+                        executeBuyOrderInternal(
+                            symbol = order.symbol,
+                            priceUsd = price,
+                            customUsdAmount = order.orderUsdAmount.takeIf { it > 0.0 },
+                            customUnits = order.orderUnits.takeIf { it > 0.0 },
+                            trailingStopPctOverride = order.trailingStopPct.takeIf { it > 0.0 },
+                            confidence = 0.0,
+                            reason = reasonText,
+                            orderTypeOverride = "LIMIT_BUY"
+                        )
+                    } else {
+                        executeSellOrderInternal(
+                            symbol = order.symbol,
+                            priceUsd = price,
+                            customUsdAmount = order.orderUsdAmount.takeIf { it > 0.0 },
+                            customUnits = order.orderUnits.takeIf { it > 0.0 },
+                            sellAll = order.sellAll,
+                            orderType = "LIMIT_SELL",
+                            confidence = 0.0,
+                            reason = reasonText
+                        )
+                    }
+                    if (filled) {
+                        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                        firestoreRepo.updateLimitOrder(
+                            order.id,
+                            mapOf(
+                                "status" to "FILLED",
+                                "executedPriceUsd" to price,
+                                "executedTimeLabel" to stamp
+                            )
+                        )
+                    }
+                } finally {
+                    inFlightLimitOrderIds.remove(order.id)
+                }
+            }
+        }
+    }
+
+    fun toggleAlwaysOnService() {
+        val next = !alwaysOnServiceEnabled.value
+        AutoTradeCoordinator.setAlwaysOnEnabled(appContext, next)
+        val msg = if (next) {
+            "24/7 ALWAYS-ON BOTS ENABLED: Foreground service running continuously in the background."
+        } else {
+            "24/7 ALWAYS-ON SERVICE PAUSED: Bots will only run while app is open."
+        }
+        _statusBanner.value = msg
+        showNoticePopup(
+            title = if (next) "24/7 Auto-Trade Service Active" else "24/7 Auto-Trade Service Paused",
+            categoryTag = "24/7 BACKGROUND ENGINE",
+            body = msg,
+            accentType = if (next) "SUCCESS" else "WARNING"
+        )
+    }
+
+    fun toggleAutoTrade() {
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (acc.killSwitchActive) {
+                _statusBanner.value = "KILL SWITCH ACTIVE: Tap UNLOCK first to enable auto-trading."
+                return@launch
+            }
+            val newAuto = !acc.autoTradeEnabled
+            firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to newAuto))
+            if (newAuto) {
+                AutoTradeCoordinator.startIfEnabled(appContext)
+            }
+            _statusBanner.value = if (newAuto) {
+                "PAPER AUTO-TRADING ACTIVE (Gemini R:R Engine)"
+            } else {
+                "PAPER AUTO-TRADING PAUSED"
+            }
+            if (newAuto && !_isAiBusy.value) {
+                runPortfolioAiCycle(executeTrades = true)
+            }
+        }
+    }
+
+    fun toggleKillSwitch() {
+        viewModelScope.launch {
+            val acc = accountState.value
+            val nowKilled = !acc.killSwitchActive
+            val updates = mutableMapOf<String, Any>("killSwitchActive" to nowKilled)
+            if (nowKilled) {
+                updates["autoTradeEnabled"] = false
+            } else {
+                AutoTradeCoordinator.startIfEnabled(appContext)
+            }
+            firestoreRepo.updateAccountFields(updates)
+            val msg = if (nowKilled) {
+                "KILL SWITCH ACTIVE: Auto-trading halted. Tap UNLOCK to resume."
+            } else {
+                "KILL SWITCH CLEARED: Trading desk unlocked."
+            }
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = if (nowKilled) "Trading Kill Switch Activated" else "Trading Desk Unlocked",
+                categoryTag = "SECURITY GUARD",
+                body = msg,
+                accentType = if (nowKilled) "ERROR" else "SUCCESS"
+            )
+            if (acc.pushAlertsEnabled) {
+                AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Security", msg)
+            }
+        }
+    }
+
+    fun selectDlSymbol(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) return
+        _selectedDlSymbol.value = sym
+        if (_dlTelemetryMap.value[sym] == null) {
+            runDeepLearningAgentForSymbol(sym, fuseWithGemini = false)
+        }
+    }
+
+    fun runDeepLearningAgentForSymbol(rawSymbol: String, fuseWithGemini: Boolean = true) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) {
+            _statusBanner.value = "Select or enter a ticker before running the Deep Learning Agent."
+            return
+        }
+        _selectedDlSymbol.value = sym
+
+        viewModelScope.launch {
+            val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                _quotesMap.value = _quotesMap.value + (sym to it)
+            }
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            val account = accountState.value
+            val equityUsd = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+
+            val dlTelemetry = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                quote = quote,
+                position = pos,
+                account = account,
+                totalEquityUsd = equityUsd,
+                availableCashUsd = account.cashUsd,
+                growthHorizon = _deskGrowthHorizon.value
+            )
+            _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to dlTelemetry)
+
+            if (!fuseWithGemini) {
+                val localDecision = AiDecisionResult(
+                    action = dlTelemetry.neuralSignal,
+                    confidence = dlTelemetry.confidence,
+                    riskPct = dlTelemetry.optimalTrailStopPct,
+                    rewardPct = dlTelemetry.optimalTakeProfitPct,
+                    rewardToRisk = dlTelemetry.rewardToRisk,
+                    suggestedUsd = dlTelemetry.suggestedUsd,
+                    plan = dlTelemetry.tacticalSummary,
+                    riskNote = "Vol Regime: ${dlTelemetry.volatilityRegime} (${"%.1f".format(dlTelemetry.annualizedVolPct)}% ann. vol) • Half-Kelly ${"%.1f".format(dlTelemetry.kellyAllocationPct)}%",
+                    reason = "DL MLP [${_deskGrowthHorizon.value.label}] (${"%.1f".format(dlTelemetry.trainingAccuracyPct)}% val acc): P(Bull)=${(dlTelemetry.bullishProb * 100).roundToInt()}%, ST=${dlTelemetry.shortTermScorePct}/100, LT=${dlTelemetry.longTermScorePct}/100.",
+                    timeLabel = dlTelemetry.timeLabel,
+                    shortTermOutlook = "Short-Term Score ${dlTelemetry.shortTermScorePct}/100 (${"%+.2f".format(dlTelemetry.projectedShortTermPct)}%)",
+                    longTermOutlook = "Long-Term Score ${dlTelemetry.longTermScorePct}/100 (${"%+.1f".format(dlTelemetry.projectedLongTermPct)}%)",
+                    deepReasoningSteps = dlTelemetry.deepReasoningSteps,
+                    growthHorizonLabel = _deskGrowthHorizon.value.label
+                )
+                saveAiDecisionToPosition(sym, localDecision)
+                _statusBanner.value =
+                    "DL AGENT ($sym • ${_deskGrowthHorizon.value.shortBadge}): ${dlTelemetry.neuralSignal} • ST ${dlTelemetry.shortTermScorePct} / LT ${dlTelemetry.longTermScorePct}"
+                return@launch
+            }
+
+            askGeminiForSymbol(sym)
+        }
+    }
+
+    fun executeDeepLearningAgentSignal(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) return
+        _selectedDlSymbol.value = sym
+
+        viewModelScope.launch {
+            val account = accountState.value
+            if (account.killSwitchActive) {
+                _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk before executing DL signal."
+                return@launch
+            }
+            val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                _quotesMap.value = _quotesMap.value + (sym to it)
+            }
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            val equityUsd = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+
+            val dl = _dlTelemetryMap.value[sym] ?: DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                quote = quote,
+                position = pos,
+                account = account,
+                totalEquityUsd = equityUsd,
+                availableCashUsd = account.cashUsd,
+                growthHorizon = _deskGrowthHorizon.value
+            ).also {
+                _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to it)
+            }
+
+            when (dl.neuralSignal) {
+                "BUY" -> {
+                    val asset = MarketCatalog.findAsset(sym)
+                    firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                    val buyUsd = dl.suggestedUsd.takeIf { it >= 1.0 }
+                        ?: min(account.maxBuyTrade, max(25.0, account.cashUsd * 0.05))
+                    executeBuyOrderInternal(
+                        symbol = sym,
+                        priceUsd = quote.priceUsd,
+                        customUsdAmount = buyUsd,
+                        trailingStopPctOverride = dl.optimalTrailStopPct,
+                        confidence = dl.confidence,
+                        reason = "DL Neural Agent BUY (P(Bull)=${(dl.bullishProb * 100).roundToInt()}%, Kelly=${"%.1f".format(dl.kellyAllocationPct)}%)",
+                        fundingSource = BotFundingSource.DESK,
+                        stockGainPotentialPct = dl.gainPotentialPct.toDouble()
+                    )
+                }
+
+                "SELL" -> {
+                    val heldQty = pos?.quantity ?: 0.0
+                    if (heldQty <= 0.0) {
+                        _statusBanner.value = "DL Signal is SELL on $sym, but 0 units are currently held."
+                        return@launch
+                    }
+                    executeSellOrderInternal(
+                        symbol = sym,
+                        priceUsd = quote.priceUsd,
+                        customUsdAmount = dl.suggestedUsd.takeIf { it >= 1.0 },
+                        sellAll = dl.suggestedUsd <= 0.0,
+                        orderType = "MARKET",
+                        confidence = dl.confidence,
+                        reason = "DL Neural Agent SELL (P(Bear)=${(dl.bearishProb * 100).roundToInt()}%, E[Ret]=${"%+.2f".format(dl.predictedReturnPct)}%)"
+                    )
+                }
+
+                else -> {
+                    if (pos != null && pos.quantity > 0.0) {
+                        armTrailingStopOnPosition(sym, dl.optimalTrailStopPct)
+                    } else {
+                        _statusBanner.value =
+                            "DL Agent recommends HOLD on $sym (P(Bull)=${(dl.bullishProb * 100).roundToInt()}%, P(Neutral)=${(dl.neutralProb * 100).roundToInt()}%): awaiting stronger breakout."
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectInvestorPortfolio(investorId: String) {
+        _activeInvestorId.value = investorId
+        ProfitFirstBotPreferences.setActiveInvestorId(appContext, investorId)
+        val profile = InvestorPortfoliosCatalog.findProfile(investorId)
+
+        viewModelScope.launch {
+            val updatedMap = _quotesMap.value.toMutableMap()
+            for (h in profile.holdings) {
+                if (updatedMap[h.symbol] == null) {
+                    updatedMap[h.symbol] = marketRepo.fetchQuoteAndCharts(h.symbol)
+                }
+            }
+            _quotesMap.value = updatedMap
+            val account = accountState.value
+            val equity = totalEquityInUsd(account, positionsState.value, updatedMap)
+            _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+                profile = profile,
+                allowCrossMarketAlpha = _profitBotUnconstrained.value,
+                quotesMap = updatedMap,
+                positions = positionsState.value,
+                account = account,
+                totalEquityUsd = equity,
+                availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+                aggression = _profitBotAggression.value,
+                botMode = _profitBotMode.value,
+                growthHorizon = _expertGrowthHorizon.value
+            )
+            _statusBanner.value =
+                "Selected ${profile.investorName} (${profile.fundTitle}) • ${_profitBotAggression.value.label} Profit Bot ready."
+        }
+    }
+
+    fun toggleProfitBotEnabled() {
+        val account = accountState.value
+        val next = !_profitBotEnabled.value
+        if (next && account.killSwitchActive) {
+            _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk before starting Profit-First Bot."
+            return
+        }
+        _profitBotEnabled.value = next
+        ProfitFirstBotPreferences.setBotEnabled(appContext, next)
+        if (next) {
+            AutoTradeCoordinator.startIfEnabled(appContext)
+            val profile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+            _statusBanner.value =
+                "PROFIT-FIRST DL BOT ACTIVE on ${profile.investorName}: Maximizing profit autonomously."
+            runProfitFirstBotCycle(profile.id, executeTrades = true)
+        } else {
+            _statusBanner.value = "PROFIT-FIRST DL BOT PAUSED."
+        }
+    }
+
+    fun toggleProfitBotUnconstrained() {
+        val next = !_profitBotUnconstrained.value
+        _profitBotUnconstrained.value = next
+        ProfitFirstBotPreferences.setUnconstrainedMode(appContext, next)
+        val profile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+        val account = accountState.value
+        val equity = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+        _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+            profile = profile,
+            allowCrossMarketAlpha = next,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = account,
+            totalEquityUsd = equity,
+            availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+            aggression = _profitBotAggression.value,
+            botMode = _profitBotMode.value,
+            growthHorizon = _expertGrowthHorizon.value
+        )
+        _statusBanner.value = if (next) {
+            "Profit Bot Unrestricted: Can trade ANY high-profit market asset beyond base basket."
+        } else {
+            "Profit Bot Scoped: Rebalancing strictly within ${profile.investorName} holdings."
+        }
+    }
+
+    fun setProfitBotAggression(level: BotAggressionLevel) {
+        _profitBotAggression.value = level
+        ProfitFirstBotPreferences.setAggression(appContext, level)
+        val profile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+        val account = accountState.value
+        val equity = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+        _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+            profile = profile,
+            allowCrossMarketAlpha = _profitBotUnconstrained.value,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = account,
+            totalEquityUsd = equity,
+            availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+            aggression = level,
+            botMode = _profitBotMode.value,
+            growthHorizon = _expertGrowthHorizon.value
+        )
+        _statusBanner.value = "Expert Bot aggression set to ${level.label} (${level.subtitle})."
+    }
+
+    fun setProfitBotMode(mode: ExpertBotMode) {
+        _profitBotMode.value = mode
+        ProfitFirstBotPreferences.setBotMode(appContext, mode)
+        val profile = InvestorPortfoliosCatalog.findProfile(_activeInvestorId.value)
+        val account = accountState.value
+        val equity = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+        _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+            profile = profile,
+            allowCrossMarketAlpha = _profitBotUnconstrained.value,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = account,
+            totalEquityUsd = equity,
+            availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+            aggression = _profitBotAggression.value,
+            botMode = mode,
+            growthHorizon = _expertGrowthHorizon.value
+        )
+        _statusBanner.value = "Expert Bot mode switched to ${mode.label}."
+    }
+
+    fun applyExpertBotPreset(preset: ExpertBotPreset) {
+        _activeInvestorId.value = preset.investorId
+        ProfitFirstBotPreferences.setActiveInvestorId(appContext, preset.investorId)
+        _profitBotAggression.value = preset.aggression
+        ProfitFirstBotPreferences.setAggression(appContext, preset.aggression)
+        _profitBotMode.value = preset.botMode
+        ProfitFirstBotPreferences.setBotMode(appContext, preset.botMode)
+        _profitBotUnconstrained.value = preset.allowCrossMarketAlpha
+        ProfitFirstBotPreferences.setUnconstrainedMode(appContext, preset.allowCrossMarketAlpha)
+
+        val profile = InvestorPortfoliosCatalog.findProfile(preset.investorId)
+        val account = accountState.value
+        val equity = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+        _profitBotReport.value = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+            profile = profile,
+            allowCrossMarketAlpha = preset.allowCrossMarketAlpha,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = account,
+            totalEquityUsd = equity,
+            availableCashUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+            aggression = preset.aggression,
+            botMode = preset.botMode,
+            growthHorizon = _expertGrowthHorizon.value
+        )
+        _statusBanner.value = "Applied Expert Bot Profile: ${preset.name} (${preset.aggression.label} • ${preset.botMode.label})."
+    }
+
+    fun cloneInvestorPortfolio(investorId: String, totalAllocationUsd: Double = 250.0) {
+        val profile = InvestorPortfoliosCatalog.findProfile(investorId)
+        _activeInvestorId.value = profile.id
+        ProfitFirstBotPreferences.setActiveInvestorId(appContext, profile.id)
+
+        viewModelScope.launch {
+            val account = accountState.value
+            if (account.killSwitchActive) {
+                _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk to clone portfolio."
+                return@launch
+            }
+            val expertAvail = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT)
+            val deployBudget = min(totalAllocationUsd, max(0.0, expertAvail.activePoolUsd * 0.90))
+            if (deployBudget < 10.0) {
+                _statusBanner.value = "Need at least \$10 USD in ${expertAvail.sourceLabel} to clone ${profile.investorName}."
+                return@launch
+            }
+
+            var buysFilled = 0
+            for (h in profile.holdings) {
+                val asset = MarketCatalog.findAsset(h.symbol)
+                firestoreRepo.upsertPositionIfAbsent(h.symbol, asset.name, asset.category)
+                val quote = _quotesMap.value[h.symbol] ?: marketRepo.fetchQuoteAndCharts(h.symbol).also {
+                    _quotesMap.value = _quotesMap.value + (h.symbol to it)
+                }
+                val legUsd = ((deployBudget * (h.weightPct / 100.0)) * 100.0).roundToInt() / 100.0
+                if (legUsd >= 2.0 && quote.priceUsd > 0.0) {
+                    val dlLeg = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                        quote = quote,
+                        position = positionsState.value.firstOrNull { it.symbol == h.symbol },
+                        account = account,
+                        totalEquityUsd = totalEquityInUsd(),
+                        availableCashUsd = expertAvail.activePoolUsd,
+                        growthHorizon = _expertGrowthHorizon.value
+                    )
+                    val ok = executeBuyOrderInternal(
+                        symbol = h.symbol,
+                        priceUsd = quote.priceUsd,
+                        customUsdAmount = legUsd,
+                        trailingStopPctOverride = account.trailingStopPct,
+                        confidence = 0.72,
+                        reason = "[PROFIT-BOT • ${profile.investorName}] Cloned (${h.weightPct}% weight): ${h.note}",
+                        fundingSource = BotFundingSource.EXPERT_BOT,
+                        stockGainPotentialPct = dlLeg.gainPotentialPct.toDouble()
+                    )
+                    if (ok) buysFilled++
+                }
+            }
+            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            _profitBotLogs.value = (listOf("[$stamp] Cloned ${profile.investorName} ($buysFilled buys, $${"%.0f".format(deployBudget)})") + _profitBotLogs.value).take(25)
+            _statusBanner.value = "Cloned ${profile.investorName} portfolio ($buysFilled positions funded)."
+        }
+    }
+
+    fun runProfitFirstBotCycle(
+        investorId: String = _activeInvestorId.value,
+        executeTrades: Boolean = true,
+        fromBackgroundTimer: Boolean = false
+    ) {
+        val profile = InvestorPortfoliosCatalog.findProfile(investorId)
+        _activeInvestorId.value = profile.id
+        ProfitFirstBotPreferences.setActiveInvestorId(appContext, profile.id)
+
+        viewModelScope.launch {
+            val account = accountState.value
+            if (executeTrades && account.killSwitchActive) {
+                val msg = "KILL SWITCH ACTIVE: Profit Bot trades paused. Unlock desk to allow live bot execution."
+                _statusBanner.value = msg
+                if (!fromBackgroundTimer) {
+                    val warnPopup = SystemNoticePopup(
+                        title = "Profit Bot Paused (Kill Switch)",
+                        categoryTag = "PROFIT BOT",
+                        body = msg,
+                        accentType = "WARNING"
+                    )
+                    showNoticePopup(
+                        title = warnPopup.title,
+                        categoryTag = warnPopup.categoryTag,
+                        body = warnPopup.body,
+                        accentType = warnPopup.accentType,
+                        bypassFilter = true
+                    )
+                    showActionToast(
+                        title = "Profit Bot Paused (Kill Switch)",
+                        message = "Unlock the Kill Switch in the top bar before running Profit Bot trades.",
+                        accentType = "WARNING",
+                        linkedPopup = warnPopup
+                    )
+                    if (account.pushAlertsEnabled) {
+                        AlertNotificationHelper.sendNotification(appContext, "Profit Bot Paused", msg)
+                    }
+                }
+                return@launch
+            }
+
+            if (!fromBackgroundTimer) {
+                showActionToast(
+                    title = "Running Profit Bot (${profile.investorName})",
+                    message = "Pulling live 1m quotes & calculating Deep Learning profit rotation...",
+                    accentType = "AI"
+                )
+                showNoticePopup(
+                    title = "Running Profit-First Bot (${profile.investorName})",
+                    categoryTag = "PROFIT BOT",
+                    body = "Scanning ${profile.investorName} holdings & cross-market profit leaders on 1-minute live candles...",
+                    accentType = "AI",
+                    isLoading = true
+                )
+            }
+
+            try {
+                val updatedMap = _quotesMap.value.toMutableMap()
+                val candidateSyms = (profile.holdings.map { it.symbol } + listOf("BTC", "NVDA", "SOL", "TSLA", "PLTR", "ETH")).distinct()
+                for (sym in candidateSyms) {
+                    if (updatedMap[sym] == null) {
+                        updatedMap[sym] = marketRepo.fetchQuoteAndCharts(sym)
+                    }
+                }
+                _quotesMap.value = updatedMap
+
+                val equity = totalEquityInUsd(account, positionsState.value, updatedMap)
+                val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
+                val report = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
+                    profile = profile,
+                    allowCrossMarketAlpha = _profitBotUnconstrained.value,
+                    quotesMap = updatedMap,
+                    positions = positionsState.value,
+                    account = account,
+                    totalEquityUsd = equity,
+                    availableCashUsd = expertPoolUsd,
+                    aggression = _profitBotAggression.value,
+                    botMode = _profitBotMode.value,
+                    growthHorizon = _expertGrowthHorizon.value
+                )
+                _profitBotReport.value = report
+
+                if (!executeTrades) {
+                    _statusBanner.value = report.headlineSummary
+                    if (!fromBackgroundTimer) {
+                        showActionToast(
+                            title = "Profit Bot Scan Worked (${profile.investorName})",
+                            message = "Top Alpha: ${report.topAlphaSymbol} (Est. +${report.projectedPortfolioReturnPct}%)",
+                            accentType = "SUCCESS"
+                        )
+                    }
+                    return@launch
+                }
+
+                val executedNotes = mutableListOf<String>()
+                // 1. Execute profit rotations (SELLs) first to free capital
+                for (plan in report.plans.filter { it.action == "SELL" }) {
+                    val px = updatedMap[plan.symbol]?.priceUsd ?: continue
+                    val ok = executeSellOrderInternal(
+                        symbol = plan.symbol,
+                        priceUsd = px,
+                        customUsdAmount = plan.usdAmount,
+                        orderType = "MARKET",
+                        confidence = plan.confidence,
+                        reason = "[PROFIT-BOT • ${profile.investorName}] ${plan.reason}"
+                    )
+                    if (ok) {
+                        executedNotes.add("SELL ${plan.symbol} ($${"%.0f".format(plan.usdAmount)})")
+                    }
+                }
+
+                // 2. Deploy into peak Profit-Alpha leaders (BUYs + Trailing Stops)
+                for (plan in report.plans.filter { it.action == "BUY" }) {
+                    val asset = MarketCatalog.findAsset(plan.symbol)
+                    firestoreRepo.upsertPositionIfAbsent(plan.symbol, asset.name, asset.category)
+                    val px = updatedMap[plan.symbol]?.priceUsd ?: continue
+                    val ok = executeBuyOrderInternal(
+                        symbol = plan.symbol,
+                        priceUsd = px,
+                        customUsdAmount = plan.usdAmount,
+                        trailingStopPctOverride = plan.trailStopPct,
+                        confidence = plan.confidence,
+                        reason = "[PROFIT-BOT • ${profile.investorName}] ${plan.reason}",
+                        fundingSource = BotFundingSource.EXPERT_BOT,
+                        stockGainPotentialPct = plan.gainPotentialPct.toDouble()
+                    )
+                    if (ok) {
+                        executedNotes.add("BUY ${plan.symbol} ($${"%.0f".format(plan.usdAmount)})")
+                    }
+                }
+
+                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val logLine = if (executedNotes.isNotEmpty()) {
+                    "[$stamp] ${profile.investorName} Profit-Bot: ${executedNotes.joinToString(" -> ")}"
+                } else {
+                    "[$stamp] ${profile.investorName} Profit-Bot scanned ${candidateSyms.size} assets: holding #1 ${report.topAlphaSymbol}"
+                }
+                _profitBotLogs.value = (listOf(logLine) + _profitBotLogs.value).take(25)
+                val finalSummary = if (executedNotes.isNotEmpty()) {
+                    "PROFIT BOT EXECUTED: ${executedNotes.joinToString(", ")}"
+                } else {
+                    report.headlineSummary
+                }
+                _statusBanner.value = finalSummary
+
+                if (!fromBackgroundTimer || executedNotes.isNotEmpty()) {
+                    val popupTitle = "Profit Bot Worked (${profile.investorName})"
+                    val popupBody = "$finalSummary\n\nTop Alpha Pick: ${report.topAlphaSymbol} (Proj. Return +${report.projectedPortfolioReturnPct}%)"
+                    val linked = SystemNoticePopup(
+                        title = popupTitle,
+                        categoryTag = "PROFIT BOT",
+                        body = popupBody,
+                        accentType = "SUCCESS",
+                        symbol = report.topAlphaSymbol,
+                        isLoading = false
+                    )
+                    showNoticePopup(
+                        title = popupTitle,
+                        categoryTag = "PROFIT BOT",
+                        body = popupBody,
+                        accentType = "SUCCESS",
+                        symbol = report.topAlphaSymbol,
+                        isLoading = false,
+                        bypassFilter = !fromBackgroundTimer
+                    )
+                    if (!fromBackgroundTimer) {
+                        val toastMsg = if (executedNotes.isNotEmpty()) {
+                            executedNotes.joinToString(", ")
+                        } else {
+                            "Scanned ${candidateSyms.size} assets • #1 ${report.topAlphaSymbol} (+${report.projectedPortfolioReturnPct}%)"
+                        }
+                        showActionToast(
+                            title = "Profit Bot Worked (${profile.investorName})",
+                            message = toastMsg,
+                            accentType = "SUCCESS",
+                            linkedPopup = linked
+                        )
+                        if (account.pushAlertsEnabled) {
+                            AlertNotificationHelper.sendNotification(
+                                appContext,
+                                "Profit Bot Worked (${profile.investorName})",
+                                toastMsg
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Profit Bot cycle failed", e)
+                val errMsg = e.localizedMessage ?: "Profit Bot sweep encountered a network error."
+                _statusBanner.value = "PROFIT BOT NOTE: ${errMsg.take(65)}"
+                if (!fromBackgroundTimer) {
+                    showNoticePopup(
+                        title = "Profit Bot Notice (${profile.investorName})",
+                        categoryTag = "PROFIT BOT",
+                        body = errMsg,
+                        accentType = "ERROR",
+                        bypassFilter = true
+                    )
+                    showActionToast(
+                        title = "Profit Bot Notice",
+                        message = errMsg,
+                        accentType = "ERROR"
+                    )
+                }
+            }
+        }
+    }
+
+    fun computeLivePnlSummary(
+        account: UserAccount = accountState.value,
+        positions: List<PortfolioPosition> = positionsState.value,
+        trades: List<TradeRecord> = tradesState.value,
+        equityHistory: List<EquityPoint> = equityHistoryState.value,
+        quotes: Map<String, MarketQuoteSummary> = _quotesMap.value,
+        totalEquityUsd: Double = totalEquityInUsd(account, positions, quotes)
+    ): LivePnlSummary {
+        return PortfolioAnalyticsEngine.computeLivePnlSummary(
+            account = account,
+            positions = positions,
+            trades = trades,
+            equityHistory = equityHistory,
+            quotesMap = quotes,
+            totalEquityUsd = totalEquityUsd
+        )
+    }
+
+    fun computeBotPnlSummary(
+        botKey: String,
+        botLabel: String,
+        positions: List<PortfolioPosition> = positionsState.value,
+        trades: List<TradeRecord> = tradesState.value,
+        quotes: Map<String, MarketQuoteSummary> = _quotesMap.value
+    ): LiveBotPnlSummary {
+        return PortfolioAnalyticsEngine.computeBotPnlSummary(
+            botKey = botKey,
+            botLabel = botLabel,
+            trades = trades,
+            positions = positions,
+            quotesMap = quotes
+        )
+    }
+
+    fun computeAccountAssetTotals(
+        account: UserAccount = accountState.value,
+        positions: List<PortfolioPosition> = positionsState.value,
+        quotes: Map<String, MarketQuoteSummary> = _quotesMap.value,
+        fxRates: Map<String, Double> = _fxRates.value,
+        trades: List<TradeRecord> = tradesState.value
+    ): AccountAssetTotals {
+        val cashUsd = totalCashInUsd(account, fxRates)
+        return PortfolioAnalyticsEngine.computeAccountAssetTotals(
+            cashUsd = cashUsd,
+            positions = positions,
+            quotesMap = quotes,
+            lockedGainsVaultUsd = account.lockedGainsVaultUsd,
+            trades = trades,
+            account = account
+        )
+    }
+
+    fun toggleCryptoBotEnabled() {
+        val account = accountState.value
+        val cur = _cryptoBotConfig.value
+        val next = !cur.enabled
+        if (next && account.killSwitchActive) {
+            _statusBanner.value = "KILL SWITCH ACTIVE: Unlock desk before starting Fast Crypto Bot."
+            return
+        }
+        val updated = cur.copy(enabled = next)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        _cryptoNextTickSec.value = updated.cadenceSec
+        if (next) {
+            AutoTradeCoordinator.startIfEnabled(appContext)
+            _statusBanner.value = "FAST CRYPTO BOT ACTIVE (${updated.cadenceSec}s Kraken ticks • ${updated.strategy.label})"
+            runCryptoFastBotCycle(fromTimer = false)
+        } else {
+            _statusBanner.value = "FAST CRYPTO BOT PAUSED."
+        }
+    }
+
+    fun setCryptoCadenceSec(sec: Int) {
+        val clean = sec.coerceIn(10, 60)
+        val updated = _cryptoBotConfig.value.copy(cadenceSec = clean)
+        _cryptoBotConfig.value = updated
+        _cryptoNextTickSec.value = clean
+        CryptoFastBotPreferences.save(appContext, updated)
+        _statusBanner.value = "Fast Crypto Bot polling set to every ${clean}s."
+    }
+
+    fun setCryptoStrategy(strategy: CryptoBotStrategy) {
+        val updated = _cryptoBotConfig.value.copy(strategy = strategy)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        recomputeCryptoSignalsNow()
+        _statusBanner.value = "Crypto Strategy switched to ${strategy.label}."
+    }
+
+    fun setCryptoAggression(aggression: BotAggressionLevel) {
+        val updated = _cryptoBotConfig.value.copy(aggression = aggression)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        recomputeCryptoSignalsNow()
+        _statusBanner.value = "Crypto Bot aggression set to ${aggression.label} (${aggression.subtitle})."
+    }
+
+    fun applyCryptoBotPreset(preset: CryptoBotPreset) {
+        val updated = _cryptoBotConfig.value.copy(
+            strategy = preset.strategy,
+            aggression = preset.aggression,
+            cadenceSec = preset.cadenceSec,
+            orderSizeUsd = preset.orderSizeUsd,
+            takeProfitPct = preset.takeProfitPct,
+            trailingStopPct = preset.trailingStopPct
+        )
+        _cryptoBotConfig.value = updated
+        _cryptoNextTickSec.value = preset.cadenceSec
+        CryptoFastBotPreferences.save(appContext, updated)
+        recomputeCryptoSignalsNow()
+        _statusBanner.value = "Loaded Crypto Bot Profile: ${preset.name} (${preset.aggression.label} • ${preset.cadenceSec}s)."
+    }
+
+    fun setCryptoOrderSizeUsd(usd: Double) {
+        val updated = _cryptoBotConfig.value.copy(orderSizeUsd = usd.coerceIn(5.0, 1000.0))
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        recomputeCryptoSignalsNow()
+    }
+
+    fun setCryptoTargets(tpPct: Double, trailPct: Double) {
+        val updated = _cryptoBotConfig.value.copy(
+            takeProfitPct = tpPct.coerceIn(0.4, 25.0),
+            trailingStopPct = trailPct.coerceIn(0.3, 15.0)
+        )
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        recomputeCryptoSignalsNow()
+        _statusBanner.value = "Crypto targets set: TP +${updated.takeProfitPct}% / Trail -${updated.trailingStopPct}%."
+    }
+
+    fun toggleCryptoPair(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) return
+        val cur = _cryptoBotConfig.value
+        val nextPairs = if (sym in cur.selectedPairs && cur.selectedPairs.size > 1) {
+            cur.selectedPairs - sym
+        } else {
+            cur.selectedPairs + sym
+        }
+        val updated = cur.copy(selectedPairs = nextPairs)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        viewModelScope.launch {
+            if (_quotesMap.value[sym] == null) {
+                try {
+                    val q = marketRepo.fetchQuoteAndCharts(sym)
+                    _quotesMap.value = _quotesMap.value + (sym to q)
+                } catch (_: Exception) {
+                }
+            }
+            recomputeCryptoSignalsNow()
+        }
+    }
+
+    private fun recomputeCryptoSignalsNow() {
+        val acc = accountState.value
+        val equity = totalEquityInUsd(acc, positionsState.value, _quotesMap.value)
+        _cryptoSignals.value = CryptoFastBotEngine.evaluatePairs(
+            config = _cryptoBotConfig.value,
+            quotesMap = _quotesMap.value,
+            positions = positionsState.value,
+            account = acc,
+            totalEquityUsd = equity,
+            growthHorizon = _cryptoGrowthHorizon.value
+        )
+    }
+
+    fun runCryptoFastBotCycle(fromTimer: Boolean = false) {
+        val cfg = _cryptoBotConfig.value
+        viewModelScope.launch {
+            val account = accountState.value
+            if (account.killSwitchActive) {
+                if (!fromTimer) {
+                    _statusBanner.value = "KILL SWITCH ACTIVE: Fast Crypto Bot trades paused."
+                }
+                return@launch
+            }
+            val pairs = cfg.selectedPairs.ifEmpty { CryptoFastBotConfig.DEFAULT_PAIRS }
+            val updatedMap = _quotesMap.value.toMutableMap()
+            for (sym in pairs) {
+                try {
+                    updatedMap[sym] = marketRepo.fetchQuoteAndCharts(sym)
+                } catch (_: Exception) {
+                }
+            }
+            _quotesMap.value = updatedMap
+
+            val equity = totalEquityInUsd(account, positionsState.value, updatedMap)
+            val signals = CryptoFastBotEngine.evaluatePairs(
+                config = cfg,
+                quotesMap = updatedMap,
+                positions = positionsState.value,
+                account = account,
+                totalEquityUsd = equity,
+                growthHorizon = _cryptoGrowthHorizon.value
+            )
+            _cryptoSignals.value = signals
+
+            val events = mutableListOf<String>()
+            // 1. Check fast exits first
+            for (sig in signals.filter { it.action == "TAKE_PROFIT" }.take(2)) {
+                val pos = positionsState.value.firstOrNull { it.symbol == sig.symbol && it.quantity > 0.0 } ?: continue
+                val ok = executeSellOrderInternal(
+                    symbol = sig.symbol,
+                    priceUsd = sig.priceUsd,
+                    sellAll = true,
+                    orderType = "TAKE_PROFIT",
+                    confidence = sig.score / 100.0,
+                    reason = "[CRYPTO-BOT • ${cfg.strategy.label}] ${sig.reason}"
+                )
+                if (ok) events.add("SELL ${sig.symbol}")
+            }
+
+            // 2. Fire highest-scored scalp entries up to aggression sweep limit
+            if (cfg.enabled || !fromTimer) {
+                val maxBuys = cfg.aggression.maxTradesPerSweep.coerceIn(1, 3)
+                for (sig in signals.filter { it.action == "SCALP_BUY" }.take(maxBuys)) {
+                    val asset = MarketCatalog.findAsset(sig.symbol)
+                    firestoreRepo.upsertPositionIfAbsent(sig.symbol, asset.name, asset.category)
+                    val ok = executeBuyOrderInternal(
+                        symbol = sig.symbol,
+                        priceUsd = sig.priceUsd,
+                        customUsdAmount = sig.suggestedUsd,
+                        trailingStopPctOverride = cfg.trailingStopPct * cfg.aggression.trailWidthMultiplier,
+                        confidence = sig.score / 100.0,
+                        reason = "[CRYPTO-BOT • ${cfg.strategy.label} • ${cfg.aggression.badgeTag}] ${sig.reason}",
+                        fundingSource = BotFundingSource.CRYPTO_BOT,
+                        stockGainPotentialPct = 100.0
+                    )
+                    if (ok) events.add("BUY ${sig.symbol} ($${sig.suggestedUsd.toInt()})")
+                }
+            }
+
+            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val topSig = signals.firstOrNull()
+            val logEntry = if (events.isNotEmpty()) {
+                "[$stamp] ${cfg.strategy.label}: ${events.joinToString(" | ")}"
+            } else {
+                "[$stamp] Scanned ${signals.size} Kraken pairs • Leader: ${topSig?.symbol ?: "BTC"} (${topSig?.score ?: 0.0}/100)"
+            }
+            _cryptoBotLogs.value = (listOf(logEntry) + _cryptoBotLogs.value).take(25)
+
+            if (events.isNotEmpty() || !fromTimer) {
+                val summaryMsg = if (events.isNotEmpty()) {
+                    "CRYPTO BOT FIRED: ${events.joinToString(", ")}"
+                } else {
+                    "CRYPTO SCAN (${cfg.strategy.label}): Leader ${topSig?.symbol ?: "BTC"} score ${topSig?.score ?: 0.0}/100 (Wait)"
+                }
+                _statusBanner.value = summaryMsg
+                if (!fromTimer || events.isNotEmpty()) {
+                    showNoticePopup(
+                        title = "Fast Crypto Bot (${cfg.strategy.label})",
+                        categoryTag = "CRYPTO BOT",
+                        body = "$summaryMsg\n\nCadence: ${cfg.cadenceSec}s • Order Size: $${cfg.orderSizeUsd.toInt()} • TP +${cfg.takeProfitPct}% / Trail -${cfg.trailingStopPct}%",
+                        accentType = if (events.isNotEmpty()) "SUCCESS" else "AI",
+                        symbol = topSig?.symbol
+                    )
+                }
+            }
+        }
+    }
+
+    fun flattenAllCrypto() {
+        viewModelScope.launch {
+            val cryptoHeld = positionsState.value.filter { MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 }
+            if (cryptoHeld.isEmpty()) {
+                _statusBanner.value = "No open crypto positions to flatten."
+                return@launch
+            }
+            var closedCount = 0
+            for (pos in cryptoHeld) {
+                val px = _quotesMap.value[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
+                if (px > 0.0) {
+                    val ok = executeSellOrderInternal(
+                        symbol = pos.symbol,
+                        priceUsd = px,
+                        sellAll = true,
+                        orderType = "MARKET",
+                        confidence = 0.0,
+                        reason = "[CRYPTO-BOT] Flatten all crypto holdings"
+                    )
+                    if (ok) closedCount++
+                }
+            }
+            val msg = "Flattened $closedCount crypto position(s)."
+            _statusBanner.value = msg
+            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            _cryptoBotLogs.value = (listOf("[$stamp] FLATTENED $closedCount crypto positions") + _cryptoBotLogs.value).take(25)
+        }
+    }
+
+    fun askGeminiForSymbol(rawSymbol: String) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        if (sym.isBlank()) {
+            val msg = "Type or select a ticker (e.g. BTC, ETH, AAPL, NVDA) before tapping ASK AI."
+            _statusBanner.value = msg
+            showNoticePopup("Select a Ticker", "ASK AI", msg, accentType = "INFO")
+            return
+        }
+        _selectedDlSymbol.value = sym
+        if (_isAiBusy.value) {
+            val msg = "Deep Learning + Gemini ensemble is already evaluating a setup. Please wait a moment."
+            _statusBanner.value = msg
+            showNoticePopup("AI Evaluation In Progress", "ASK AI", msg, accentType = "INFO", symbol = sym)
+            return
+        }
+
+        viewModelScope.launch {
+            _isAiBusy.value = true
+            _statusBanner.value = "Training DL MLP & running Gemini R:R ensemble for $sym..."
+            _advisorHeadline.value =
+                "DL + GEMINI ENSEMBLE ($sym)\nTraining 2-layer MLP via SGD backprop on OHLCV features & fusing with Gemini R:R..."
+            showActionToast(
+                title = "Asking AI ($sym)",
+                message = "Training Deep Learning MLP & analyzing Risk/Reward for $sym...",
+                accentType = "AI"
+            )
+            showNoticePopup(
+                title = "Ask AI Evaluation ($sym)",
+                categoryTag = "GEMINI + DEEP LEARNING",
+                body = "Training 2-layer Deep Learning MLP via SGD backpropagation on recent OHLCV market bars for $sym and fusing with Gemini Risk/Reward analysis...",
+                accentType = "AI",
+                symbol = sym,
+                isLoading = true,
+                bypassFilter = true
+            )
+            try {
+                val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                    _quotesMap.value = _quotesMap.value + (sym to it)
+                }
+                val pos = positionsState.value.firstOrNull { it.symbol == sym }
+                val account = accountState.value
+                val equityUsd = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
+
+                val horizon = _deskGrowthHorizon.value
+                val dlTelemetry = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                    quote = quote,
+                    position = pos,
+                    account = account,
+                    totalEquityUsd = equityUsd,
+                    availableCashUsd = account.cashUsd,
+                    growthHorizon = horizon
+                )
+                _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to dlTelemetry)
+
+                val decision = aiRepo.evaluateAssetDecision(
+                    quote = quote,
+                    position = pos,
+                    account = account,
+                    totalEquityUsd = equityUsd,
+                    availableCashUsd = account.cashUsd,
+                    dlTelemetryOverride = dlTelemetry,
+                    growthHorizon = horizon
+                )
+
+                saveAiDecisionToPosition(sym, decision)
+
+                val heldQty = pos?.quantity ?: 0.0
+                val heldVal = heldQty * quote.priceUsd
+                val rsiStr = quote.rsi14?.let { "%.1f".format(it) } ?: "N/A"
+                val confPct = (decision.confidence * 100).roundToInt()
+
+                _advisorHeadline.value =
+                    "AI SUMMARY ($sym • ${horizon.shortBadge}): ${decision.action} ($confPct% confidence)\n" +
+                        "Suggested Trade: \$${"%.2f".format(decision.suggestedUsd)} • Target +${"%.1f".format(decision.rewardPct)}% / Stop -${"%.1f".format(decision.riskPct)}%\n" +
+                        "Plan: ${decision.plan}"
+
+                _statusBanner.value =
+                    "AI SIGNAL ($sym • ${horizon.shortBadge}): ${decision.action} ($confPct% conf • Target +${"%.1f".format(decision.rewardPct)}%)"
+
+                val fullBody = buildString {
+                    appendLine("Horizon Focus: ${horizon.label} (${horizon.category.label})")
+                    appendLine("Current Price: ${FormatUtils.formatPriceUsd(quote.priceUsd)} (RSI-14: $rsiStr)")
+                    if (heldQty > 0.0) {
+                        appendLine("Your Position: ${FormatUtils.formatUnits(heldQty)} sh (${FormatUtils.formatPriceUsd(heldVal)})")
+                    }
+                    appendLine("Risk:Reward Ratio: ${"%.2f".format(decision.rewardToRisk)}x")
+                    appendLine()
+                    appendLine("Action Plan:")
+                    appendLine(decision.plan)
+                    appendLine()
+                    appendLine("Risk Assessment:")
+                    appendLine(decision.riskNote)
+                    appendLine()
+                    appendLine("Deep Thesis & Reasoning:")
+                    appendLine(decision.reason)
+                }.trim()
+
+                val stOutlook = decision.shortTermOutlook.ifBlank { null }
+                val ltOutlook = decision.longTermOutlook.ifBlank { null }
+                val reasoning = decision.deepReasoningSteps.ifEmpty { dlTelemetry.deepReasoningSteps }
+                val hLabel = decision.growthHorizonLabel.ifBlank { horizon.label }
+                val reportTitle = "Ask AI Worked: $sym (${decision.action})"
+
+                val completedPopup = SystemNoticePopup(
+                    title = reportTitle,
+                    categoryTag = "GEMINI + DEEP LEARNING",
+                    body = fullBody,
+                    accentType = "SUCCESS",
+                    symbol = sym,
+                    aiAction = decision.action,
+                    confidencePct = confPct,
+                    rewardPct = decision.rewardPct,
+                    riskPct = decision.riskPct,
+                    rewardToRisk = decision.rewardToRisk,
+                    suggestedUsd = decision.suggestedUsd,
+                    isLoading = false,
+                    shortTermOutlook = stOutlook,
+                    longTermOutlook = ltOutlook,
+                    deepReasoningSteps = reasoning,
+                    growthHorizonLabel = hLabel
+                )
+                showNoticePopup(
+                    title = reportTitle,
+                    categoryTag = "GEMINI + DEEP LEARNING",
+                    body = fullBody,
+                    accentType = "SUCCESS",
+                    symbol = sym,
+                    aiAction = decision.action,
+                    confidencePct = confPct,
+                    rewardPct = decision.rewardPct,
+                    riskPct = decision.riskPct,
+                    rewardToRisk = decision.rewardToRisk,
+                    suggestedUsd = decision.suggestedUsd,
+                    isLoading = false,
+                    bypassFilter = true,
+                    shortTermOutlook = stOutlook,
+                    longTermOutlook = ltOutlook,
+                    deepReasoningSteps = reasoning,
+                    growthHorizonLabel = hLabel
+                )
+                val toastSummary = "${decision.action} ($confPct% conf) • Target +${"%.1f".format(decision.rewardPct)}% / Stop -${"%.1f".format(decision.riskPct)}%"
+                showActionToast(
+                    title = "Ask AI Worked ($sym)",
+                    message = toastSummary,
+                    accentType = "SUCCESS",
+                    linkedPopup = completedPopup
+                )
+                if (account.pushAlertsEnabled) {
+                    AlertNotificationHelper.sendNotification(
+                        appContext,
+                        "Ask AI Worked: $sym (${decision.action})",
+                        "$toastSummary — ${decision.plan}"
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini R:R timed out", e)
+                val msg = "Cloud ensemble timed out for $sym; using on-device Deep Learning MLP signal."
+                _advisorHeadline.value = "DL NEURAL FALLBACK ($sym)\n$msg"
+                _statusBanner.value = msg
+                showNoticePopup(
+                    title = "AI Timeout Notice ($sym)",
+                    categoryTag = "DL FALLBACK",
+                    body = msg,
+                    accentType = "WARNING",
+                    symbol = sym,
+                    bypassFilter = true
+                )
+                showActionToast(
+                    title = "AI Timeout Notice ($sym)",
+                    message = msg,
+                    accentType = "WARNING"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini R:R failed", e)
+                val msg = e.localizedMessage ?: "Failed to evaluate $sym."
+                _advisorHeadline.value = "AI ENSEMBLE NOTE ($sym)\n$msg"
+                _statusBanner.value = "AI NOTE ($sym): ${msg.take(65)}"
+                showNoticePopup(
+                    title = "AI Advisor Note ($sym)",
+                    categoryTag = "AI NOTICE",
+                    body = msg,
+                    accentType = "ERROR",
+                    symbol = sym,
+                    bypassFilter = true
+                )
+                showActionToast(
+                    title = "Ask AI Note ($sym)",
+                    message = msg,
+                    accentType = "ERROR"
+                )
+            } finally {
+                _isAiBusy.value = false
+            }
+        }
+    }
+
+    fun runPortfolioAiCycle(
+        executeTrades: Boolean = accountState.value.autoTradeEnabled,
+        fromBackgroundTimer: Boolean = false
+    ) {
+        if (_isAiBusy.value) {
+            val msg = "Gemini is already analyzing your portfolio..."
+            _statusBanner.value = msg
+            if (!fromBackgroundTimer) {
+                showNoticePopup("AI Busy", "PORTFOLIO AI", msg, accentType = "INFO")
+            }
+            return
+        }
+        val account = accountState.value
+        if (account.killSwitchActive) {
+            val msg = "KILL SWITCH ACTIVE: Unlock first to run AI cycle."
+            _statusBanner.value = msg
+            if (!fromBackgroundTimer) {
+                showNoticePopup("Kill Switch Active", "SECURITY GUARD", msg, accentType = "WARNING")
+            }
+            return
+        }
+        val positions = positionsState.value
+        if (positions.isEmpty()) {
+            val msg = "Add at least one stock or ETF to run a portfolio AI cycle."
+            _statusBanner.value = msg
+            if (!fromBackgroundTimer) {
+                showNoticePopup("Portfolio Empty", "PORTFOLIO AI", msg, accentType = "INFO")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _isAiBusy.value = true
+            _statusBanner.value = "Gemini evaluating ${positions.size} portfolio assets..."
+            if (!fromBackgroundTimer) {
+                showNoticePopup(
+                    title = "Portfolio AI Analysis",
+                    categoryTag = "GEMINI PORTFOLIO CYCLE",
+                    body = "Running Deep Learning + Gemini Risk/Reward evaluation across ${positions.size} tracked assets...",
+                    accentType = "AI",
+                    isLoading = true
+                )
+            }
+            val executedActions = mutableListOf<String>()
+            val analysisLines = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+
+            try {
+                for (pos in positions) {
+                    val quote = _quotesMap.value[pos.symbol] ?: marketRepo.fetchQuoteAndCharts(pos.symbol).also {
+                        _quotesMap.value = _quotesMap.value + (pos.symbol to it)
+                    }
+                    val latestAcc = accountState.value
+                    val equityUsd = totalEquityInUsd(latestAcc, positionsState.value, _quotesMap.value)
+
+                    try {
+                        val decision = aiRepo.evaluateAssetDecision(
+                            quote = quote,
+                            position = pos,
+                            account = latestAcc,
+                            totalEquityUsd = equityUsd,
+                            availableCashUsd = latestAcc.cashUsd,
+                            growthHorizon = _deskGrowthHorizon.value
+                        )
+                        saveAiDecisionToPosition(pos.symbol, decision)
+                        analysisLines.add(
+                            "• ${pos.symbol}: ${decision.action} (${(decision.confidence * 100).roundToInt()}% conf, R:R ${"%.2f".format(decision.rewardToRisk)}x) — ${decision.plan}"
+                        )
+
+                        if (executeTrades && latestAcc.autoTradeEnabled && !latestAcc.killSwitchActive) {
+                            if (decision.confidence >= latestAcc.minConfidence &&
+                                decision.rewardToRisk >= latestAcc.minRrRatio &&
+                                decision.suggestedUsd >= 1.0
+                            ) {
+                                if (decision.action == "BUY") {
+                                    val trailToUse = if (pos.customTrailingStopPct > 0.0) {
+                                        pos.customTrailingStopPct
+                                    } else if (latestAcc.trailingStopEnabled) {
+                                        decision.riskPct.coerceIn(0.5, 25.0)
+                                    } else {
+                                        0.0
+                                    }
+                                    val dlAi = _dlTelemetryMap.value[pos.symbol]
+                                        ?: DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                                            quote = quote,
+                                            position = pos,
+                                            account = latestAcc,
+                                            totalEquityUsd = equityUsd,
+                                            availableCashUsd = latestAcc.cashUsd,
+                                            growthHorizon = _deskGrowthHorizon.value
+                                        )
+                                    val ok = executeBuyOrderInternal(
+                                        symbol = pos.symbol,
+                                        priceUsd = quote.priceUsd,
+                                        customUsdAmount = decision.suggestedUsd,
+                                        trailingStopPctOverride = trailToUse,
+                                        confidence = decision.confidence,
+                                        reason = "AI Auto-Buy (R:R ${"%.2f".format(decision.rewardToRisk)}x): ${decision.plan}",
+                                        fundingSource = BotFundingSource.DESK,
+                                        stockGainPotentialPct = dlAi.gainPotentialPct.toDouble()
+                                    )
+                                    if (ok) executedActions.add("BUY+TS ${pos.symbol}")
+                                } else if (decision.action == "SELL" && pos.quantity > 0.0) {
+                                    val ok = executeSellOrderInternal(
+                                        symbol = pos.symbol,
+                                        priceUsd = quote.priceUsd,
+                                        customUsdAmount = decision.suggestedUsd,
+                                        orderType = "MARKET",
+                                        confidence = decision.confidence,
+                                        reason = "AI Auto-Sell (R:R ${"%.2f".format(decision.rewardToRisk)}x): ${decision.plan}"
+                                    )
+                                    if (ok) executedActions.add("SELL ${pos.symbol}")
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "AI evaluation error for ${pos.symbol}", e)
+                        errors.add("${pos.symbol}: ${e.localizedMessage ?: "error"}")
+                    }
+                }
+
+                val cycleHeadline = when {
+                    executedActions.isNotEmpty() -> "AI EXECUTED: ${executedActions.joinToString(", ")}"
+                    errors.isNotEmpty() -> "AI PARTIAL: ${errors.first()}"
+                    executeTrades && accountState.value.autoTradeEnabled ->
+                        "AI CYCLE COMPLETE (HOLD / FILTERED BY R:R OR CONFIDENCE)"
+                    else -> "AI PORTFOLIO ANALYSIS COMPLETE"
+                }
+                _statusBanner.value = cycleHeadline
+                if (!fromBackgroundTimer || executedActions.isNotEmpty() || errors.isNotEmpty()) {
+                    val fullCycleBody = buildString {
+                        appendLine(cycleHeadline)
+                        if (analysisLines.isNotEmpty()) {
+                            appendLine()
+                            appendLine("Per-Asset Recommendations:")
+                            analysisLines.forEach { appendLine(it) }
+                        }
+                        if (errors.isNotEmpty()) {
+                            appendLine()
+                            appendLine("Notes:")
+                            errors.forEach { appendLine("• $it") }
+                        }
+                    }.trim()
+                    val linked = SystemNoticePopup(
+                        title = "Portfolio AI Cycle Worked",
+                        categoryTag = "GEMINI PORTFOLIO AI",
+                        body = fullCycleBody,
+                        accentType = if (errors.isNotEmpty() && executedActions.isEmpty()) "WARNING" else "SUCCESS",
+                        isLoading = false
+                    )
+                    showNoticePopup(
+                        title = linked.title,
+                        categoryTag = "GEMINI PORTFOLIO AI",
+                        body = fullCycleBody,
+                        accentType = linked.accentType,
+                        isLoading = false,
+                        bypassFilter = !fromBackgroundTimer
+                    )
+                    if (!fromBackgroundTimer) {
+                        showActionToast(
+                            title = "Portfolio AI Cycle Worked",
+                            message = cycleHeadline,
+                            accentType = linked.accentType,
+                            linkedPopup = linked
+                        )
+                        if (accountState.value.pushAlertsEnabled) {
+                            AlertNotificationHelper.sendNotification(
+                                appContext,
+                                "Portfolio AI Cycle Worked",
+                                cycleHeadline
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _isAiBusy.value = false
+            }
+        }
+    }
+
+    fun runScreenerAiScan() {
+        if (_isAiBusy.value) return
+        viewModelScope.launch {
+            _isAiBusy.value = true
+            _screenerAiSummary.value = "GEMINI MOMENTUM SCREENER\nScanning top momentum and liquidity setups..."
+            showNoticePopup(
+                title = "Gemini Momentum Screener",
+                categoryTag = "MARKET SCREENER AI",
+                body = "Scanning top momentum, RSI, and volume-ratio setups across stocks, ETFs, and Kraken crypto pairs...",
+                accentType = "AI",
+                isLoading = true
+            )
+            try {
+                val items = buildScreenerItems()
+                val text = aiRepo.analyzeMarketScreener(items, growthHorizon = _deskGrowthHorizon.value)
+                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                _screenerAiSummary.value = "GEMINI TOP 10 PICKS ($stamp)\n$text"
+                _statusBanner.value = "Gemini Top 10 Momentum Screener completed."
+                showNoticePopup(
+                    title = "Gemini Top 10 Momentum Picks ($stamp)",
+                    categoryTag = "MARKET SCREENER AI",
+                    body = text,
+                    accentType = "AI",
+                    isLoading = false
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Screener AI scan failed", e)
+                val msg = e.localizedMessage ?: "Screener scan failed."
+                _screenerAiSummary.value = "GEMINI SCREENER ERROR\n$msg"
+                _statusBanner.value = "Screener error: ${msg.take(60)}"
+                showNoticePopup(
+                    title = "Screener AI Error",
+                    categoryTag = "SCREENER ERROR",
+                    body = msg,
+                    accentType = "ERROR",
+                    isLoading = false
+                )
+            } finally {
+                _isAiBusy.value = false
+            }
+        }
+    }
+
+    fun buildScreenerItems(): List<ScreenerItem> {
+        val quotes = _quotesMap.value
+        return MarketCatalog.ALL_ASSETS.map { asset ->
+            val q = quotes[asset.symbol]
+            val price = q?.priceUsd ?: MarketCatalog.getBaselinePrice(asset.symbol)
+            val chg = q?.change24hPct ?: 0.0
+            val volRatio = q?.volumeRatio ?: 1.0
+            val rsi = q?.rsi14 ?: 52.0
+            val volPts = min(35.0, volRatio * 18.0)
+            val momPts = if (chg >= 0) min(40.0, chg * 6.5) else max(5.0, 20.0 + chg * 3.0)
+            val rsiPts = if (rsi in 45.0..68.0) 22.0 else 12.0
+            val score = ((volPts + momPts + rsiPts).coerceIn(12.0, 99.0) * 10.0).roundToInt() / 10.0
+            ScreenerItem(
+                symbol = asset.symbol,
+                name = asset.name,
+                category = asset.category,
+                priceUsd = price,
+                change24hPct = chg,
+                volumeRatio = volRatio,
+                rsi14 = rsi,
+                momentumScore = score,
+                exchange = asset.exchange
+            )
+        }.sortedByDescending { it.momentumScore }
+    }
+
+    private suspend fun saveAiDecisionToPosition(symbol: String, decision: AiDecisionResult) {
+        val posExists = positionsState.value.any { it.symbol == symbol }
+        if (posExists) {
+            firestoreRepo.updatePositionFields(
+                symbol,
+                mapOf(
+                    "aiAction" to decision.action,
+                    "aiConfidence" to decision.confidence,
+                    "aiRiskPct" to decision.riskPct,
+                    "aiRewardPct" to decision.rewardPct,
+                    "aiRewardToRisk" to decision.rewardToRisk,
+                    "aiSuggestedUsd" to decision.suggestedUsd,
+                    "aiPlan" to decision.plan.take(380),
+                    "aiRiskNote" to decision.riskNote.take(380),
+                    "aiReason" to decision.reason.take(480),
+                    "aiTime" to decision.timeLabel.take(35)
+                )
+            )
+        }
+    }
+
+    fun exportCsvReport(context: Context) {
+        val fileName = ExportReportHelper.buildCsvAndShare(
+            context = context,
+            trades = tradesState.value,
+            equityHistory = equityHistoryState.value
+        )
+        _statusBanner.value = "Exported CSV report: $fileName"
+    }
+
+    companion object {
+        fun provideFactory(context: Context): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                val appCtx = context.applicationContext
+                TradingViewModel(
+                    appContext = appCtx,
+                    firestoreRepo = FirestoreRepository(appCtx)
+                )
+            }
+        }
+    }
+}

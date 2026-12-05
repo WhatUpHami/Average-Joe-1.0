@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Multi-currency trading account settings, cash balances, and risk guardrails for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP", "JPY", "CAD"], "description": "Active display currency." },
+        "cashUsd": { "type": "number", "description": "Available USD cash balance." },
+        "cashEur": { "type": "number", "description": "Available EUR cash balance." },
+        "cashGbp": { "type": "number", "description": "Available GBP cash balance." },
+        "cashJpy": { "type": "number", "description": "Available JPY cash balance." },
+        "cashCad": { "type": "number", "description": "Available CAD cash balance." },
+        "lockedGainsVaultUsd": { "type": "number", "description": "Non-tradable reserve account automatically holding 10% of all realized trading gains." },
+        "startingBalanceUsd": { "type": "number", "description": "Baseline account starting balance in USD." },
+        "dailyStartEquityUsd": { "type": "number", "description": "Start of day equity in USD for daily loss guardrails." },
+        "dailyDate": { "type": "string", "description": "YYYY-MM-DD date string for daily baseline tracking." },
+        "minConfidence": { "type": "number", "description": "Minimum AI confidence threshold (0.0 to 1.0)." },
+        "minRrRatio": { "type": "number", "description": "Minimum reward-to-risk ratio required for AI trades." },
+        "riskPerTradePct": { "type": "number", "description": "Percentage of equity risked per trade." },
+        "stopLossPct": { "type": "number", "description": "Default fixed stop-loss percentage below average entry." },
+        "trailingStopEnabled": { "type": "boolean", "description": "Whether market buys automatically arm a trailing stop." },
+        "trailingStopPct": { "type": "number", "description": "Default trailing stop percentage below high-water mark." },
+        "autoSellEnabled": { "type": "boolean", "description": "Whether automated stop-loss and take-profit exits are enabled." },
+        "autoSellTargetPct": { "type": "number", "description": "Default take-profit target percentage above average entry." },
+        "feePercent": { "type": "number", "description": "Simulated trading fee percentage." },
+        "maxBuyTrade": { "type": "number", "description": "Maximum USD notional per buy trade." },
+        "maxSellTrade": { "type": "number", "description": "Maximum USD notional per sell trade." },
+        "dailyLossLimit": { "type": "number", "description": "Maximum daily drawdown in USD before auto-trading pauses." },
+        "autoTradeEnabled": { "type": "boolean", "description": "Whether autonomous Gemini AI trading is enabled." },
+        "killSwitchActive": { "type": "boolean", "description": "Emergency kill switch halting all order execution." },
+        "pushAlertsEnabled": { "type": "boolean", "description": "Whether Android system notifications are enabled for alerts and fills." },
+        "biometricLockEnabled": { "type": "boolean", "description": "Whether biometric/PIN lock is required on launch and before auto-trade." },
+        "jointBotAccountEnabled": { "type": "boolean", "description": "Whether Crypto Bot and Expert Bot share the Joint Bot cash pool while keeping income separate." },
+        "cryptoBotCashUsd": { "type": "number", "description": "Dedicated tradable USD balance assigned to the Crypto Bot." },
+        "expertBotCashUsd": { "type": "number", "description": "Dedicated tradable USD balance assigned to the Expert Bot." },
+        "jointBotCashUsd": { "type": "number", "description": "Shared Joint Bot USD cash balance when Joint Account mode is enabled." },
+        "cryptoBotIncomeUsd": { "type": "number", "description": "Lifetime realized net income strictly attributed to Crypto Bot trades." },
+        "expertBotIncomeUsd": { "type": "number", "description": "Lifetime realized net income strictly attributed to Expert Bot trades." },
+        "cryptoProceedsPoolUsd": { "type": "number", "description": "Liquid USD derived from crypto sells, protected from stock buys unless stock gain potential > 80%." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "displayCurrency", "cashUsd", "cashEur", "cashGbp", "cashJpy", "cashCad",
+        "lockedGainsVaultUsd", "startingBalanceUsd", "dailyStartEquityUsd", "dailyDate", "minConfidence", "minRrRatio",
+        "riskPerTradePct", "stopLossPct", "trailingStopEnabled", "trailingStopPct", "autoSellEnabled",
+        "autoSellTargetPct", "feePercent", "maxBuyTrade", "maxSellTrade", "dailyLossLimit",
+        "autoTradeEnabled", "killSwitchActive", "pushAlertsEnabled", "biometricLockEnabled",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PortfolioPosition": {
+      "title": "PortfolioPosition",
+      "description": "Tracked or held stock/ETF position with entry basis, trailing stop high-water mark, and latest AI decision.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "symbol": { "type": "string", "description": "Ticker symbol (e.g., AAPL, NVDA, SPY)." },
+        "name": { "type": "string", "description": "Company or ETF name." },
+        "category": { "type": "string", "description": "Asset sector or category." },
+        "quantity": { "type": "number", "description": "Number of shares held (0 if watchlist-only)." },
+        "entryPriceUsd": { "type": "number", "description": "Weighted average entry price in USD." },
+        "customStopLossPct": { "type": "number", "description": "Custom stop-loss percentage override (0 uses global default)." },
+        "customTrailingStopPct": { "type": "number", "description": "Custom trailing-stop percentage override (0 uses global default)." },
+        "trailingArmed": { "type": "boolean", "description": "Whether an active trailing stop is armed for this position." },
+        "trailingPct": { "type": "number", "description": "Active trailing stop percentage below high-water mark." },
+        "trailingHwmUsd": { "type": "number", "description": "Highest observed price in USD since trailing stop was armed." },
+        "trailingTriggerUsd": { "type": "number", "description": "Computed trigger price in USD for the trailing stop." },
+        "aiAction": { "type": "string", "enum": ["WAIT", "BUY", "SELL", "HOLD"], "description": "Latest Gemini AI action signal." },
+        "aiConfidence": { "type": "number", "description": "Latest Gemini AI confidence score (0.0 to 1.0)." },
+        "aiRiskPct": { "type": "number", "description": "Estimated stop distance in percent." },
+        "aiRewardPct": { "type": "number", "description": "Estimated upside target in percent." },
+        "aiRewardToRisk": { "type": "number", "description": "Computed reward-to-risk ratio." },
+        "aiSuggestedUsd": { "type": "number", "description": "Risk-sized suggested trade notional in USD." },
+        "aiPlan": { "type": "string", "description": "Concise tactical trade plan from Gemini." },
+        "aiRiskNote": { "type": "string", "description": "Primary risk note from Gemini." },
+        "aiReason": { "type": "string", "description": "Technical indicator rationale from Gemini." },
+        "aiTime": { "type": "string", "description": "Timestamp label of latest AI evaluation." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "symbol", "name", "category", "quantity", "entryPriceUsd",
+        "customStopLossPct", "customTrailingStopPct", "trailingArmed", "trailingPct",
+        "trailingHwmUsd", "trailingTriggerUsd", "aiAction", "aiConfidence",
+        "aiRiskPct", "aiRewardPct", "aiRewardToRisk", "aiSuggestedUsd",
+        "aiPlan", "aiRiskNote", "aiReason", "aiTime", "createdAt", "updatedAt"
+      ]
+    },
+    "TradeRecord": {
+      "title": "TradeRecord",
+      "description": "Immutable execution fill or armed trailing-stop order entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "symbol": { "type": "string", "description": "Ticker symbol traded." },
+        "action": { "type": "string", "enum": ["BUY", "SELL", "TRAIL-STOP"], "description": "Order side or trailing arm action." },
+        "orderType": { "type": "string", "enum": ["MARKET", "MARKET+TRAIL", "LIMIT_BUY", "LIMIT_SELL", "TRAILING_STOP_SELL", "TRAILING_STOP", "STOP_LOSS", "TAKE_PROFIT"], "description": "Execution order type." },
+        "mode": { "type": "string", "enum": ["PAPER", "KRAKEN_LIVE"], "description": "Execution venue mode." },
+        "priceUsd": { "type": "number", "description": "Execution or reference price in USD." },
+        "quantity": { "type": "number", "description": "Number of shares filled or armed." },
+        "valueUsd": { "type": "number", "description": "Gross order value in USD." },
+        "feeUsd": { "type": "number", "description": "Trading fee in USD." },
+        "realizedPnlUsd": { "type": "number", "description": "Realized profit or loss in USD for sell orders." },
+        "trailPct": { "type": "number", "description": "Trailing stop percentage attached to the order." },
+        "confidence": { "type": "number", "description": "AI confidence score if AI-triggered (0 if manual)." },
+        "reason": { "type": "string", "description": "Order execution reason or exit trigger note." },
+        "timeLabel": { "type": "string", "description": "Formatted timestamp string." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "symbol", "action", "orderType", "mode", "priceUsd", "quantity",
+        "valueUsd", "feeUsd", "realizedPnlUsd", "trailPct", "confidence", "reason",
+        "timeLabel", "createdAt", "updatedAt"
+      ]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "Custom price or RSI threshold alert for a stock or ETF.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "symbol": { "type": "string", "description": "Target ticker symbol." },
+        "conditionType": { "type": "string", "enum": ["PRICE_ABOVE", "PRICE_BELOW", "RSI_BELOW", "RSI_ABOVE"], "description": "Alert trigger condition." },
+        "threshold": { "type": "number", "description": "Trigger price in USD or RSI value." },
+        "active": { "type": "boolean", "description": "Whether the alert is currently armed." },
+        "triggeredCount": { "type": "integer", "description": "Number of times the alert has fired." },
+        "lastTriggeredLabel": { "type": "string", "description": "Formatted timestamp of last trigger." },
+        "note": { "type": "string", "description": "User note for the alert." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "symbol", "conditionType", "threshold", "active",
+        "triggeredCount", "lastTriggeredLabel", "note", "createdAt", "updatedAt"
+      ]
+    },
+    "EquityPoint": {
+      "title": "EquityPoint",
+      "description": "Historical portfolio equity snapshot for performance charting and reporting.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "equityUsd": { "type": "number", "description": "Total account equity in USD." },
+        "cashUsd": { "type": "number", "description": "Total converted cash value in USD." },
+        "holdingsUsd": { "type": "number", "description": "Total open positions value in USD." },
+        "timeLabel": { "type": "string", "description": "Formatted timestamp label." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "equityUsd", "cashUsd", "holdingsUsd", "timeLabel", "createdAt", "updatedAt"
+      ]
+    },
+    "LimitOrder": {
+      "title": "LimitOrder",
+      "description": "Target-price automated Buy or Sell order triggered when asset price crosses threshold.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "symbol": { "type": "string", "description": "Target stock or crypto ticker symbol." },
+        "side": { "type": "string", "enum": ["BUY", "SELL"], "description": "Order execution side." },
+        "triggerCondition": { "type": "string", "enum": ["AT_OR_BELOW", "AT_OR_ABOVE"], "description": "Price trigger direction." },
+        "targetPriceUsd": { "type": "number", "description": "Target execution price in USD." },
+        "orderUsdAmount": { "type": "number", "description": "Order notional in USD (0 if share-based or sellAll)." },
+        "orderUnits": { "type": "number", "description": "Order shares/units (0 if USD-based or sellAll)." },
+        "sellAll": { "type": "boolean", "description": "Whether SELL closes 100% of open position." },
+        "trailingStopPct": { "type": "number", "description": "Optional trailing stop percentage armed on BUY fill." },
+        "status": { "type": "string", "enum": ["ACTIVE", "FILLED", "CANCELLED"], "description": "Lifecycle status of the target order." },
+        "note": { "type": "string", "description": "User note for this limit order." },
+        "executedPriceUsd": { "type": "number", "description": "Actual fill price in USD once executed." },
+        "executedTimeLabel": { "type": "string", "description": "Timestamp label when filled or Pending." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "symbol", "side", "triggerCondition", "targetPriceUsd", "orderUsdAmount",
+        "orderUnits", "sellAll", "trailingStopPct", "status", "note", "executedPriceUsd",
+        "executedTimeLabel", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Root user account document storing multi-currency cash balances and trading risk settings."
+    },
+    "/users/{userId}/positions/{symbolId}": {
+      "schema": { "$ref": "#/entities/PortfolioPosition" },
+      "description": "User-scoped portfolio and watchlist positions with trailing stop state and AI evaluation."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeRecord" },
+      "description": "User-scoped historical order execution and trailing-stop log."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "User-scoped price and RSI alert rules."
+    },
+    "/users/{userId}/equity/{pointId}": {
+      "schema": { "$ref": "#/entities/EquityPoint" },
+      "description": "User-scoped historical portfolio equity snapshots."
+    },
+    "/users/{userId}/limitOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/LimitOrder" },
+      "description": "User-scoped automated target-price Buy and Sell orders."
+    }
+  }
+}

@@ -1,0 +1,970 @@
+package com.example.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.DeepLearningTelemetry
+import com.example.data.FormatUtils
+import com.example.data.LimitOrder
+import com.example.data.MarketCatalog
+import com.example.data.MarketQuoteSummary
+import com.example.data.OhlcvCandle
+import com.example.data.PortfolioPosition
+import com.example.data.SupportedCurrency
+import com.example.ui.theme.CoralRed
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.HoneyAmber
+import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.OceanBgCard
+import com.example.ui.theme.OceanBgCardAlt
+import com.example.ui.theme.OceanBgInput
+import com.example.ui.theme.OceanBorderSubtle
+import com.example.ui.theme.SeafoamCyan
+import com.example.ui.theme.SlateTextSecondary
+import com.example.ui.theme.SnowTextPrimary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+@Composable
+fun StockDetailWindowDialog(
+    symbol: String,
+    quote: MarketQuoteSummary?,
+    position: PortfolioPosition?,
+    dlTelemetry: DeepLearningTelemetry?,
+    displayCurrency: SupportedCurrency,
+    fxRates: Map<String, Double>,
+    nextRefreshSec: Int,
+    onDismiss: () -> Unit,
+    onBuyQuick: (usdAmount: Double) -> Unit,
+    onBuyUnits: (units: Double) -> Unit,
+    onSellUnits: (units: Double) -> Unit,
+    onAddWatchlist: () -> Unit,
+    onAskAi: () -> Unit,
+    limitOrders: List<LimitOrder> = emptyList(),
+    buyFillPrices: List<Double> = emptyList(),
+    onPlaceLimitOrder: ((
+        side: String,
+        triggerCondition: String,
+        targetPriceUsd: Double,
+        usdAmount: Double?,
+        units: Double?,
+        sellAll: Boolean
+    ) -> Unit)? = null
+) {
+    val asset = remember(symbol) { MarketCatalog.findAsset(symbol) }
+    val livePrice = quote?.priceUsd ?: position?.entryPriceUsd?.takeIf { it > 0.0 }
+        ?: MarketCatalog.getBaselinePrice(symbol)
+    val prevClose = quote?.prevCloseUsd?.takeIf { it > 0.0 } ?: livePrice
+    val dayChangePct = quote?.change24hPct ?: 0.0
+    val postPrice = quote?.postMarketPriceUsd
+    val postChgPct = quote?.postMarketChangePct ?: 0.0
+    val sessionLabel = quote?.extendedSessionLabel ?: "Post-Market"
+    val entryPriceUsd = if ((position?.quantity ?: 0.0) > 0.0) (position?.entryPriceUsd ?: 0.0) else 0.0
+    val textMeasurer = rememberTextMeasurer()
+
+    // 0 = LIVE 1M (recent 60m candles zoom), 1 = FULL SESSION + POST (all 1-minute candles)
+    var chartMode by remember { mutableIntStateOf(0) }
+    var useCandles by remember(symbol) { mutableStateOf(true) }
+    var scrubIdx by remember { mutableStateOf<Int?>(null) }
+    var selectedFracStr by remember { mutableStateOf("0.25") }
+    var showTargetOrderPanel by remember { mutableStateOf(false) }
+    var targetSide by remember { mutableStateOf("BUY") }
+    var targetPriceInput by remember(symbol) {
+        mutableStateOf(formatEditablePrice(livePrice * 0.97))
+    }
+    var targetUsdInput by remember { mutableStateOf("100") }
+
+    val fullOneMinCandles = remember(quote, livePrice) {
+        buildRenderCandles(
+            candles1m = quote?.candles1m.orEmpty(),
+            oneMinBars = quote?.oneMinBars.orEmpty(),
+            fallbackPriceUsd = livePrice
+        )
+    }
+
+    val liveZoom1mCandles = remember(fullOneMinCandles) {
+        fullOneMinCandles.takeLast(60)
+    }
+
+    val postAndFullDay1mCandles = remember(fullOneMinCandles, postPrice) {
+        val base = fullOneMinCandles.toMutableList()
+        if (postPrice != null && postPrice > 0.0 && base.isNotEmpty()) {
+            val prevC = base.last()
+            val openPx = prevC.close
+            base.add(
+                OhlcvCandle(
+                    timestampSec = prevC.timestampSec + 60L,
+                    open = openPx,
+                    high = max(openPx, postPrice),
+                    low = min(openPx, postPrice),
+                    close = postPrice,
+                    volume = prevC.volume
+                )
+            )
+        }
+        base
+    }
+
+    val symActiveLimits = remember(limitOrders, symbol) {
+        limitOrders.filter { it.symbol == symbol && it.status == "ACTIVE" && it.targetPriceUsd > 0.0 }
+    }
+
+    val activeCandles = if (chartMode == 0) liveZoom1mCandles else postAndFullDay1mCandles
+    val safeScrub = scrubIdx?.coerceIn(0, max(0, activeCandles.size - 1))
+    val activeCandle = if (safeScrub != null) activeCandles[safeScrub] else activeCandles.last()
+    val firstVal = activeCandles.first().close
+
+    val minVal = remember(activeCandles, prevClose, entryPriceUsd, buyFillPrices, symActiveLimits, useCandles) {
+        val candleMin = if (useCandles) activeCandles.minOf { it.low } else activeCandles.minOf { it.close }
+        var low = min(candleMin, prevClose)
+        if (entryPriceUsd > 0.0) low = min(low, entryPriceUsd)
+        for (fp in buyFillPrices) if (fp > 0.0) low = min(low, fp)
+        for (ord in symActiveLimits) low = min(low, ord.targetPriceUsd)
+        low
+    }
+    val maxVal = remember(activeCandles, prevClose, entryPriceUsd, buyFillPrices, symActiveLimits, useCandles) {
+        val candleMax = if (useCandles) activeCandles.maxOf { it.high } else activeCandles.maxOf { it.close }
+        var high = max(candleMax, prevClose)
+        if (entryPriceUsd > 0.0) high = max(high, entryPriceUsd)
+        for (fp in buyFillPrices) if (fp > 0.0) high = max(high, fp)
+        for (ord in symActiveLimits) high = max(high, ord.targetPriceUsd)
+        high
+    }
+    val span = max(maxVal - minVal, max(livePrice * 0.001, 1e-6))
+
+    val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = OceanBgCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 18.dp)
+                .border(1.5.dp, SeafoamCyan.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                .testTag("stock_detail_window_$symbol")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp)
+            ) {
+                // Header: Symbol + Name + Close Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AssetLogoIcon(symbol = symbol, size = 38.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = symbol,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                ExchangeTagPill(exchange = asset.exchange)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(EmeraldGreen.copy(alpha = 0.18f))
+                                        .border(1.dp, EmeraldGreen.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "LIVE 1M • ${nextRefreshSec}s",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldGreen,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${asset.name} • ${asset.category} • ${quote?.sourceName ?: "Live Desk"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("close_stock_detail_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close Stock Window",
+                            tint = SnowTextPrimary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Live Price vs Post / Past Reference Cards
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Live Regular / Spot Card
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgInput,
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "LIVE PRICE (${if (quote?.marketOpen != false) "ACTIVE" else "REGULAR"})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = FormatUtils.formatPriceUsd(livePrice),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${"%+.2f".format(dayChangePct)}% vs Prev Close (${FormatUtils.formatPriceUsd(prevClose)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (dayChangePct >= 0.0) EmeraldGreen else CoralRed
+                            )
+                        }
+                    }
+
+                    // Post-Market / Extended / Past Session Card
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgInput,
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = sessionLabel.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HoneyAmber
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            if (postPrice != null && postPrice > 0.0) {
+                                Text(
+                                    text = FormatUtils.formatPriceUsd(postPrice),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${"%+.2f".format(postChgPct)}% after-hours vs Close",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (postChgPct >= 0.0) EmeraldGreen else CoralRed
+                                )
+                            } else {
+                                Text(
+                                    text = FormatUtils.formatPriceUsd(prevClose),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "24/7 Past Open • H ${FormatUtils.formatPriceUsd(quote?.dayHighUsd ?: livePrice)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Interactive Chart Container: Switch between LIVE 1M and FULL DAY + POST 1M
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (chartMode == 0) IndigoPrimary else OceanBgCardAlt)
+                                    .clickable {
+                                        chartMode = 0
+                                        scrubIdx = null
+                                    }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_tab_live_1m"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "LIVE (1M)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (chartMode == 1) IndigoPrimary else OceanBgCardAlt)
+                                    .clickable {
+                                        chartMode = 1
+                                        scrubIdx = null
+                                    }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_tab_post_past"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "FULL + POST",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.85f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (useCandles) EmeraldGreen else OceanBgCardAlt)
+                                    .clickable { useCandles = !useCandles }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_chart_candle_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (useCandles) "CANDLES" else "LINE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (useCandles) Color(0xFF04141C) else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val ptChangePct = if (firstVal > 0.0) ((activeCandle.close - firstVal) / firstVal) * 100.0 else 0.0
+                        val ptTimeLabel = if (activeCandle.timestampSec > 0L) timeFmt.format(Date(activeCandle.timestampSec * 1000L)) else "Now"
+                        val lineColor = if (activeCandles.last().close >= firstVal) EmeraldGreen else CoralRed
+                        val vsEntryPct = if (entryPriceUsd > 0.0) ((activeCandle.close - entryPriceUsd) / entryPriceUsd) * 100.0 else null
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (safeScrub != null) {
+                                    val entryNote = vsEntryPct?.let { " • ${"%+.2f".format(it)}% vs Buy" }.orEmpty()
+                                    if (useCandles) {
+                                        "[$ptTimeLabel] O ${FormatUtils.formatPriceUsd(activeCandle.open)} H ${FormatUtils.formatPriceUsd(activeCandle.high)} L ${FormatUtils.formatPriceUsd(activeCandle.low)} C ${FormatUtils.formatPriceUsd(activeCandle.close)}$entryNote"
+                                    } else {
+                                        "[$ptTimeLabel] ${FormatUtils.formatPriceUsd(activeCandle.close)} (${"%+.2f".format(ptChangePct)}%)$entryNote"
+                                    }
+                                } else {
+                                    "${if (useCandles) "1m Candles" else "1m Line"} (${activeCandles.size}m) • Drag crosshair"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (safeScrub != null) SeafoamCyan else lineColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (safeScrub != null) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "RESET",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HoneyAmber,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { scrubIdx = null }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .pointerInput(activeCandles.size, chartMode, useCandles) {
+                                    detectTapGestures { offset ->
+                                        val padX = 8.dp.toPx()
+                                        val plotW = max(1f, size.width - padX * 2f)
+                                        val rel = ((offset.x - padX) / plotW).coerceIn(0f, 1f)
+                                        scrubIdx = (rel * max(0, activeCandles.size - 1)).roundToInt()
+                                    }
+                                }
+                                .pointerInput(activeCandles.size, chartMode, useCandles) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { offset ->
+                                            val padX = 8.dp.toPx()
+                                            val plotW = max(1f, size.width - padX * 2f)
+                                            val rel = ((offset.x - padX) / plotW).coerceIn(0f, 1f)
+                                            scrubIdx = (rel * max(0, activeCandles.size - 1)).roundToInt()
+                                        },
+                                        onHorizontalDrag = { change, _ ->
+                                            change.consume()
+                                            val padX = 8.dp.toPx()
+                                            val plotW = max(1f, size.width - padX * 2f)
+                                            val rel = ((change.position.x - padX) / plotW).coerceIn(0f, 1f)
+                                            scrubIndex@ run {
+                                                scrubIdx = (rel * max(0, activeCandles.size - 1)).roundToInt()
+                                            }
+                                        }
+                                    )
+                                }
+                                .testTag("stock_detail_chart_canvas")
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            if (w <= 0f || h <= 0f) return@Canvas
+
+                            val padX = 8.dp.toPx()
+                            val padY = 12.dp.toPx()
+                            val plotW = max(1f, w - padX * 2f)
+                            val plotH = max(1f, h - padY * 2f)
+
+                            for (frac in listOf(0.25f, 0.5f, 0.75f)) {
+                                val y = padY + plotH * frac
+                                drawLine(
+                                    color = Color(0x30496A8E),
+                                    start = Offset(padX, y),
+                                    end = Offset(w - padX, y),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+
+                            // Previous Close subtle reference line
+                            val prevNorm = ((prevClose - minVal) / span).toFloat().coerceIn(0f, 1f)
+                            val prevY = padY + (1f - prevNorm) * plotH
+                            drawLine(
+                                color = SlateTextSecondary.copy(alpha = 0.55f),
+                                start = Offset(padX, prevY),
+                                end = Offset(w - padX, prevY),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                            )
+
+                            // Recent Buy Fills lines (subtle mint)
+                            for (fillPx in buyFillPrices.distinct().take(4)) {
+                                if (fillPx > 0.0 && (entryPriceUsd <= 0.0 || abs(fillPx - entryPriceUsd) / max(1e-6, entryPriceUsd) > 0.002)) {
+                                    drawHorizontalPriceBadgeLine(
+                                        price = fillPx,
+                                        minVal = minVal,
+                                        span = span,
+                                        padX = padX,
+                                        padY = padY,
+                                        plotW = plotW,
+                                        plotH = plotH,
+                                        lineColor = SeafoamCyan,
+                                        labelText = "FILL ${FormatUtils.formatPriceUsd(fillPx)}",
+                                        textMeasurer = textMeasurer,
+                                        alignRight = false
+                                    )
+                                }
+                            }
+
+                            // Active Target Buy/Sell lines
+                            for (ord in symActiveLimits.take(3)) {
+                                val ordColor = if (ord.side == "BUY") EmeraldGreen else CoralRed
+                                drawHorizontalPriceBadgeLine(
+                                    price = ord.targetPriceUsd,
+                                    minVal = minVal,
+                                    span = span,
+                                    padX = padX,
+                                    padY = padY,
+                                    plotW = plotW,
+                                    plotH = plotH,
+                                    lineColor = ordColor,
+                                    labelText = "${ord.side} @ ${FormatUtils.formatPriceUsd(ord.targetPriceUsd)}",
+                                    textMeasurer = textMeasurer,
+                                    alignRight = false
+                                )
+                            }
+
+                            if (useCandles) {
+                                drawCandlesticks(
+                                    candles = activeCandles,
+                                    minVal = minVal,
+                                    span = span,
+                                    padX = padX,
+                                    padY = padY,
+                                    plotW = plotW,
+                                    plotH = plotH,
+                                    highlightIdx = safeScrub
+                                )
+                                if (safeScrub != null) {
+                                    val stepX = plotW / max(1, activeCandles.size).toFloat()
+                                    val cx = padX + (safeScrub + 0.5f) * stepX
+                                    drawLine(
+                                        color = SeafoamCyan.copy(alpha = 0.7f),
+                                        start = Offset(cx, padY),
+                                        end = Offset(cx, padY + plotH),
+                                        strokeWidth = 1.2.dp.toPx()
+                                    )
+                                }
+                            } else {
+                                val coords = activeCandles.mapIndexed { idx, c ->
+                                    val x = padX + (idx.toFloat() / max(1, activeCandles.size - 1).toFloat()) * plotW
+                                    val norm = ((c.close - minVal) / span).toFloat().coerceIn(0f, 1f)
+                                    val y = padY + (1f - norm) * plotH
+                                    Offset(x, y)
+                                }
+
+                                if (coords.size >= 2) {
+                                    val fill = Path().apply {
+                                        moveTo(coords.first().x, padY + plotH)
+                                        coords.forEach { lineTo(it.x, it.y) }
+                                        lineTo(coords.last().x, padY + plotH)
+                                        close()
+                                    }
+                                    drawPath(
+                                        path = fill,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(lineColor.copy(alpha = 0.28f), Color.Transparent),
+                                            startY = padY,
+                                            endY = padY + plotH
+                                        )
+                                    )
+
+                                    val stroke = Path().apply {
+                                        moveTo(coords.first().x, coords.first().y)
+                                        for (i in 1 until coords.size) {
+                                            lineTo(coords[i].x, coords[i].y)
+                                        }
+                                    }
+                                    drawPath(
+                                        path = stroke,
+                                        color = lineColor,
+                                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                    )
+
+                                    val hlIdx = safeScrub ?: (coords.size - 1)
+                                    val pt = coords[hlIdx]
+                                    if (safeScrub != null) {
+                                        drawLine(
+                                            color = SeafoamCyan.copy(alpha = 0.7f),
+                                            start = Offset(pt.x, padY),
+                                            end = Offset(pt.x, padY + plotH),
+                                            strokeWidth = 1.2.dp.toPx()
+                                        )
+                                    }
+                                    drawCircle(
+                                        color = if (safeScrub != null) SeafoamCyan else lineColor,
+                                        radius = 4.dp.toPx(),
+                                        center = pt
+                                    )
+                                }
+                            }
+
+                            // Average Buy-In Entry Line drawn prominently on top
+                            if (entryPriceUsd > 0.0) {
+                                drawHorizontalPriceBadgeLine(
+                                    price = entryPriceUsd,
+                                    minVal = minVal,
+                                    span = span,
+                                    padX = padX,
+                                    padY = padY,
+                                    plotW = plotW,
+                                    plotH = plotH,
+                                    lineColor = HoneyAmber,
+                                    labelText = "BOUGHT @ ${FormatUtils.formatPriceUsd(entryPriceUsd)}",
+                                    textMeasurer = textMeasurer
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Low ${FormatUtils.formatPriceUsd(minVal)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                            Text(
+                                text = if (entryPriceUsd > 0.0) {
+                                    "Buy Entry ${FormatUtils.formatPriceUsd(entryPriceUsd)}"
+                                } else {
+                                    "Prev Close ${FormatUtils.formatPriceUsd(prevClose)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HoneyAmber,
+                                fontWeight = if (entryPriceUsd > 0.0) FontWeight.Bold else FontWeight.Normal
+                            )
+                            Text(
+                                text = "High ${FormatUtils.formatPriceUsd(maxVal)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Simplified Deep Learning Outlook Strip
+                if (dlTelemetry != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val dlSignalColor = when (dlTelemetry.neuralSignal) {
+                        "BUY" -> EmeraldGreen
+                        "SELL" -> CoralRed
+                        else -> IndigoPrimary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgCardAlt,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, dlSignalColor.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Deep Learning Outlook: ${dlTelemetry.neuralSignal} (${(dlTelemetry.confidence * 100).roundToInt()}% confidence)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Est. Move ${"%+.2f".format(dlTelemetry.predictedReturnPct)}% • Target +${"%.1f".format(dlTelemetry.optimalTakeProfitPct)}% / Stop -${"%.1f".format(dlTelemetry.optimalTrailStopPct)}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                            if ((position?.quantity ?: 0.0) > 0.0) {
+                                val heldVal = (position?.quantity ?: 0.0) * livePrice
+                                Text(
+                                    text = "Held ${FormatUtils.formatCurrency(heldVal, displayCurrency, fxRates)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Fractional Share Selector Pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Frac Sh:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    for (frac in listOf("0.01", "0.1", "0.25", "0.5", "1")) {
+                        val isSel = selectedFracStr == frac
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSel) SeafoamCyan else OceanBgCardAlt)
+                                .clickable { selectedFracStr = frac }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "$frac sh",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSel) Color(0xFF04141C) else SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val chosenUnits = selectedFracStr.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.25
+                // Quick Window Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    DeskActionButton(
+                        label = "+WATCH",
+                        bgColor = IndigoPrimary,
+                        onClick = onAddWatchlist,
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    DeskActionButton(
+                        label = "BUY $selectedFracStr",
+                        bgColor = EmeraldGreen,
+                        onClick = { onBuyUnits(chosenUnits) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DeskActionButton(
+                        label = "BUY \$100",
+                        bgColor = EmeraldGreen.copy(alpha = 0.85f),
+                        onClick = { onBuyQuick(100.0) },
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    DeskActionButton(
+                        label = "SELL $selectedFracStr",
+                        bgColor = CoralRed,
+                        onClick = { onSellUnits(chosenUnits) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DeskActionButton(
+                        label = "AI",
+                        bgColor = SeafoamCyan,
+                        textColor = Color(0xFF04141C),
+                        onClick = onAskAi,
+                        modifier = Modifier.weight(0.65f)
+                    )
+                }
+
+                if (onPlaceLimitOrder != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val symActiveOrders = remember(limitOrders, symbol) {
+                        limitOrders.filter { it.symbol == symbol && it.status == "ACTIVE" }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgInput,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (showTargetOrderPanel || symActiveOrders.isNotEmpty()) SeafoamCyan.copy(alpha = 0.55f) else OceanBorderSubtle,
+                                RoundedCornerShape(12.dp)
+                            )
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showTargetOrderPanel = !showTargetOrderPanel },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (symActiveOrders.isNotEmpty()) {
+                                        "BUY / SELL AT TARGET PRICE (${symActiveOrders.size} ACTIVE)"
+                                    } else {
+                                        "BUY / SELL AT TARGET PRICE"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (showTargetOrderPanel) "HIDE" else "SET PRICE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HoneyAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            if (symActiveOrders.isNotEmpty() && !showTargetOrderPanel) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                for (ord in symActiveOrders.take(3)) {
+                                    val arrow = if (ord.triggerCondition == "AT_OR_ABOVE") ">=" else "<="
+                                    Text(
+                                        text = "• ${ord.side} @ $arrow ${FormatUtils.formatPriceUsd(ord.targetPriceUsd)} (${ord.note})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (ord.side == "BUY") EmeraldGreen else CoralRed
+                                    )
+                                }
+                            }
+
+                            if (showTargetOrderPanel) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DeskActionButton(
+                                        label = "AUTO BUY @ <=",
+                                        bgColor = if (targetSide == "BUY") EmeraldGreen else OceanBgCardAlt,
+                                        onClick = {
+                                            targetSide = "BUY"
+                                            targetPriceInput = formatEditablePrice(livePrice * 0.97)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DeskActionButton(
+                                        label = "AUTO SELL @ >=",
+                                        bgColor = if (targetSide == "SELL") CoralRed else OceanBgCardAlt,
+                                        onClick = {
+                                            targetSide = "SELL"
+                                            targetPriceInput = formatEditablePrice(livePrice * 1.05)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                val offsets = if (targetSide == "BUY") listOf(-10.0, -5.0, -2.0, -1.0) else listOf(1.0, 2.0, 5.0, 10.0)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Preset:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                    for (pct in offsets) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(OceanBgCardAlt)
+                                                .clickable {
+                                                    targetPriceInput = formatEditablePrice(livePrice * (1.0 + pct / 100.0))
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${"%+.0f".format(pct)}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (pct >= 0) EmeraldGreen else HoneyAmber,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CompactDeskInput(
+                                        value = targetPriceInput,
+                                        onValueChange = { targetPriceInput = it },
+                                        label = "Target $",
+                                        isNumber = true,
+                                        modifier = Modifier.weight(1.1f)
+                                    )
+                                    if (targetSide == "BUY") {
+                                        CompactDeskInput(
+                                            value = targetUsdInput,
+                                            onValueChange = { targetUsdInput = it },
+                                            label = "Buy USD $",
+                                            isNumber = true,
+                                            modifier = Modifier.weight(0.95f)
+                                        )
+                                    }
+                                    val px = targetPriceInput.toDoubleOrNull() ?: 0.0
+                                    DeskActionButton(
+                                        label = if (targetSide == "BUY") "ARM BUY" else "ARM SELL ALL",
+                                        bgColor = if (targetSide == "BUY") EmeraldGreen else CoralRed,
+                                        onClick = {
+                                            val cond = if (targetSide == "BUY") "AT_OR_BELOW" else "AT_OR_ABOVE"
+                                            val usd = if (targetSide == "BUY") targetUsdInput.toDoubleOrNull() else null
+                                            onPlaceLimitOrder(
+                                                targetSide,
+                                                cond,
+                                                px,
+                                                usd,
+                                                null,
+                                                targetSide == "SELL"
+                                            )
+                                            showTargetOrderPanel = false
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("dialog_arm_target_order_button")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

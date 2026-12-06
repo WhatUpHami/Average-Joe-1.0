@@ -259,13 +259,13 @@ fun AccountAssetSplitBanner(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
-                        contentDescription = "Locked 10% Gains Vault",
+                        contentDescription = "Locked 30% Gains Vault",
                         tint = HoneyAmber,
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "10% GAINS VAULT (LOCKED • NON-TRADABLE)",
+                        text = "30% GAINS VAULT (LOCKED • NON-TRADABLE)",
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
@@ -277,40 +277,6 @@ fun AccountAssetSplitBanner(
                     color = HoneyAmber,
                     fontWeight = FontWeight.Bold
                 )
-            }
-
-            if (assetTotals.jointBotAccountEnabled ||
-                assetTotals.cryptoBotCashUsd > 0.01 ||
-                assetTotals.expertBotCashUsd > 0.01 ||
-                assetTotals.jointBotCashUsd > 0.01
-            ) {
-                HorizontalDivider(color = OceanBorderSubtle, thickness = 1.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(IndigoPrimary.copy(alpha = 0.08f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("asset_split_bot_pools_row"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (assetTotals.jointBotAccountEnabled) {
-                            "Joint Pool ${FormatUtils.formatCurrency(assetTotals.jointBotCashUsd, displayCurrency, fxRates)} • Wallet ${FormatUtils.formatCurrency(assetTotals.mainWalletCashUsd, displayCurrency, fxRates)}"
-                        } else {
-                            "Crypto Pool ${FormatUtils.formatCurrency(assetTotals.cryptoBotCashUsd, displayCurrency, fxRates)} • Expert ${FormatUtils.formatCurrency(assetTotals.expertBotCashUsd, displayCurrency, fxRates)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SeafoamCyan,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "C:${FormatUtils.formatSignedCurrency(assetTotals.cryptoBotIncomeUsd, displayCurrency, fxRates)} E:${FormatUtils.formatSignedCurrency(assetTotals.expertBotIncomeUsd, displayCurrency, fxRates)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SnowTextPrimary
-                    )
-                }
             }
         }
     }

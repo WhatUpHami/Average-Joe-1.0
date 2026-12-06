@@ -17,15 +17,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Bolt
@@ -35,6 +42,9 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -66,7 +76,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AlertNotificationHelper
+import com.example.data.BotFundingSource
 import com.example.data.FormatUtils
+import com.example.data.MarketCatalog
+import com.example.data.MarketQuoteSummary
 import com.example.data.SupportedCurrency
 import com.example.data.configureAppCheck
 import androidx.compose.animation.AnimatedVisibility
@@ -115,11 +128,11 @@ enum class PrimaryNavTab(
     val label: String,
     val icon: ImageVector
 ) {
-    TRADE("trade", "TRADE", Icons.Filled.ShowChart),
-    BOTS("bots", "BOTS", Icons.Filled.Bolt),
-    INVEST("invest", "PORTFOLIO", Icons.Filled.PieChart),
-    DISCOVER("discover", "WATCHLIST", Icons.Filled.Bookmarks),
-    SYSTEM("system", "WALLET", Icons.Filled.AccountBalanceWallet)
+    DISCOVER("discover", "Watchlist", Icons.Filled.Bookmarks),
+    INVEST("invest", "Markets", Icons.Filled.PieChart),
+    TRADE("trade", "Trade", Icons.Filled.ShowChart),
+    BOTS("bots", "AI Bots", Icons.Filled.Bolt),
+    SYSTEM("system", "Assets", Icons.Filled.AccountBalanceWallet)
 }
 
 class MainActivity : ComponentActivity() {
@@ -251,6 +264,9 @@ private fun AlphaNodeAuthenticatedTerminal(
     val deskGrowthHorizon by viewModel.deskGrowthHorizon.collectAsStateWithLifecycle()
     val expertGrowthHorizon by viewModel.expertGrowthHorizon.collectAsStateWithLifecycle()
     val cryptoGrowthHorizon by viewModel.cryptoGrowthHorizon.collectAsStateWithLifecycle()
+    val fullAiControlEnabled by viewModel.fullAiControlEnabled.collectAsStateWithLifecycle()
+    val lastWeeklyVaultAssessEpochSec by viewModel.lastWeeklyVaultAssessEpochSec.collectAsStateWithLifecycle()
+    val aiBotWatchlist by viewModel.aiBotWatchlist.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(PrimaryNavTab.TRADE) }
     var selectedBotSubTab by remember { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
@@ -322,6 +338,7 @@ private fun AlphaNodeAuthenticatedTerminal(
     }
     var showExchangeCryptoModal by remember { mutableStateOf(false) }
     var showNotifSettingsModal by remember { mutableStateOf(false) }
+    var showAiHelpModal by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier
@@ -334,7 +351,8 @@ private fun AlphaNodeAuthenticatedTerminal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(OceanBgApp)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp, bottom = 4.dp, start = 10.dp, end = 10.dp)
             ) {
                 // Top Header Bar
                 Surface(
@@ -473,9 +491,39 @@ private fun AlphaNodeAuthenticatedTerminal(
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(SeafoamCyan.copy(alpha = 0.2f))
+                                    .border(
+                                        1.dp,
+                                        SeafoamCyan,
+                                        RoundedCornerShape(7.dp)
+                                    )
+                                    .clickable { showAiHelpModal = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("top_ai_help_assistant_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SmartToy,
+                                    contentDescription = "AI Assistant Help Guide",
+                                    tint = SeafoamCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Webull Live Benchmark Indices Ticker Strip (S&P 500, NASDAQ, Russell 2K, BTC, ETH, NVDA)
+                WebullMarketTickerStrip(
+                    quotesMap = quotesMap,
+                    onOpenStockDetail = { sym -> viewModel.openStockDetailWindow(sym) }
+                )
 
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -584,7 +632,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                                 .testTag("top_locked_vault_cell")
                         ) {
                             Text(
-                                text = "10% VAULT",
+                                text = "30% VAULT",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = HoneyAmber,
                                 maxLines = 1
@@ -658,15 +706,75 @@ private fun AlphaNodeAuthenticatedTerminal(
                             .testTag("top_sync_button")
                     )
                     DeskActionButton(
-                        label = if (account.killSwitchActive) "UNLOCK" else "KILL",
-                        bgColor = if (account.killSwitchActive) HoneyAmber else CoralRed,
-                        textColor = if (account.killSwitchActive) Color(0xFF140E02) else SnowTextPrimary,
-                        onClick = { viewModel.toggleKillSwitch() },
+                        label = if (account.killSwitchActive) "TURN ON" else "KILL",
+                        bgColor = if (account.killSwitchActive) EmeraldGreen else CoralRed,
+                        textColor = if (account.killSwitchActive) Color(0xFF04141C) else SnowTextPrimary,
+                        onClick = {
+                            if (account.killSwitchActive) {
+                                viewModel.resumeTradingDesk()
+                            } else {
+                                viewModel.toggleKillSwitch()
+                            }
+                        },
                         modifier = Modifier
                             .weight(0.95f)
                             .height(36.dp)
                             .testTag("top_kill_switch_button")
                     )
+                }
+
+                if (account.killSwitchActive) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CoralRed.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, CoralRed, RoundedCornerShape(10.dp))
+                            .testTag("kill_switch_active_recovery_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = "Trading Paused",
+                                    tint = CoralRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "TRADING PAUSED (KILL SWITCH ACTIVE)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CoralRed,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = "Hit by accident? Tap to resume all trading & bots immediately",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SnowTextPrimary
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            DeskActionButton(
+                                label = "TURN BACK ON",
+                                bgColor = EmeraldGreen,
+                                textColor = Color(0xFF04141C),
+                                onClick = { viewModel.resumeTradingDesk() },
+                                modifier = Modifier.testTag("kill_switch_banner_turn_on_btn")
+                            )
+                        }
+                    }
                 }
 
                 if (notificationPrefs.topNotificationBanner) {
@@ -725,42 +833,92 @@ private fun AlphaNodeAuthenticatedTerminal(
             }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = OceanBgDock,
-                contentColor = SnowTextPrimary,
-                tonalElevation = 0.dp,
-                modifier = Modifier.border(1.dp, OceanBorderSubtle)
+            Surface(
+                color = OceanBgDock,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, OceanBorderSubtle)
             ) {
-                for (tab in PrimaryNavTab.entries) {
-                    val selected = activeTab == tab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { activeTab = tab },
-                        icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                fontSize = 9.5.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = SnowTextPrimary,
-                            selectedTextColor = SeafoamCyan,
-                            indicatorColor = IndigoPrimary,
-                            unselectedIconColor = SlateTextSecondary,
-                            unselectedTextColor = SlateTextSecondary
-                        ),
-                        modifier = Modifier.testTag("nav_tab_${tab.routeId}")
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(58.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (tab in PrimaryNavTab.entries) {
+                        val isSelected = activeTab == tab
+                        if (tab == PrimaryNavTab.TRADE) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .clickable { activeTab = tab }
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("nav_tab_trade")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = if (isSelected) {
+                                                    listOf(IndigoPrimary, Color(0xFF0052E0))
+                                                } else {
+                                                    listOf(IndigoPrimary.copy(alpha = 0.85f), OceanBgCardAlt)
+                                                }
+                                            )
+                                        )
+                                        .border(
+                                            1.5.dp,
+                                            if (isSelected) SeafoamCyan else IndigoPrimary.copy(alpha = 0.6f),
+                                            CircleShape
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SwapHoriz,
+                                        contentDescription = "Trade",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Trade",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) IndigoPrimary else SnowTextPrimary
+                                )
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { activeTab = tab }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("nav_tab_${tab.routeId}")
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = if (isSelected) IndigoPrimary else SlateTextSecondary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = tab.label,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) IndigoPrimary else SlateTextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -851,7 +1009,20 @@ private fun AlphaNodeAuthenticatedTerminal(
                         deskGrowthHorizon = deskGrowthHorizon,
                         onSelectDeskGrowthHorizon = { opt -> viewModel.setDeskGrowthHorizon(opt) },
                         trades = trades,
-                        onOpenWatchlistTab = { activeTab = PrimaryNavTab.DISCOVER }
+                        onOpenWatchlistTab = { activeTab = PrimaryNavTab.DISCOVER },
+                        fullAiControlEnabled = fullAiControlEnabled,
+                        onToggleFullAiControl = { enabled -> viewModel.setFullAiControlEnabled(enabled) },
+                        onRunPreAssessmentAndExecuteNow = { viewModel.runPreAssessmentFullControlSweepNow() },
+                        lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                        onTrainAndActOnAssessmentNow = { sym -> viewModel.runTrainingAiAndActOnAssessmentNow(sym) },
+                        onRunWeeklyVaultAssessmentNow = { viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false) },
+                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() },
+                        onSellPercentage = { sym, pct ->
+                            viewModel.executeSellPercentage(sym, pct)
+                        },
+                        onSetTargetGain = { sym, pct ->
+                            viewModel.setPositionTargetGain(sym, pct)
+                        }
                     )
                 }
 
@@ -939,8 +1110,22 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onSelectCryptoGrowthHorizon = { opt -> viewModel.setCryptoGrowthHorizon(opt) },
                         expertGrowthHorizon = expertGrowthHorizon,
                         onSelectExpertGrowthHorizon = { opt -> viewModel.setExpertGrowthHorizon(opt) },
-                        onToggleJointBotAccount = { viewModel.toggleJointBotAccount() },
-                        onTransferBotFunds = { target, amt -> viewModel.transferWalletToBotAccount(target, amt) }
+                        fullAiControlEnabled = fullAiControlEnabled,
+                        onToggleFullAiControl = { enabled -> viewModel.setFullAiControlEnabled(enabled) },
+                        onRunPreAssessmentAndExecuteNow = { viewModel.runPreAssessmentFullControlSweepNow() },
+                        lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                        onRunWeeklyVaultAssessmentNow = { viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false) },
+                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() },
+                        onToggleCryptoBotLiveLicense = { viewModel.toggleCryptoBotLiveLicense() },
+                        onToggleExpertBotLiveLicense = { viewModel.toggleExpertBotLiveLicense() },
+                        onToggleMasterLiveTrading = { viewModel.toggleMasterLiveTrading() },
+                        onTransferToBotWallet = { bot, amt -> viewModel.transferToBotWallet(bot, amt) },
+                        onRebalanceBotWalletsEvenly = { viewModel.rebalanceBotWalletsEvenly() },
+                        onApplyAccountUpdates = { updates -> viewModel.applyAccountUpdates(updates) },
+                        aiBotWatchlist = aiBotWatchlist,
+                        onFractionalBuyFromWatchlist = { sym, amt, source ->
+                            viewModel.executeFractionalBuyFromWatchlist(sym, amt, source)
+                        }
                     )
                 }
 
@@ -950,6 +1135,8 @@ private fun AlphaNodeAuthenticatedTerminal(
                         positions = positions,
                         quotesMap = quotesMap,
                         trades = trades,
+                        equityHistory = equityHistory,
+                        livePnlSummary = livePnlSummary,
                         fxRates = fxRates,
                         last5mSyncEpochSec = last5mSyncEpochSec,
                         totalCashUsd = totalCashUsd,
@@ -1072,8 +1259,12 @@ private fun AlphaNodeAuthenticatedTerminal(
                         },
                         cryptoBotPnlSummary = cryptoBotPnlSummary,
                         expertBotPnlSummary = expertBotPnlSummary,
-                        onToggleJointBotAccount = { viewModel.toggleJointBotAccount() },
-                        onTransferBotFunds = { target, amt -> viewModel.transferWalletToBotAccount(target, amt) }
+                        positions = positions,
+                        trades = trades,
+                        equityHistory = equityHistory,
+                        lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                        onRunWeeklyVaultAssessmentNow = { viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false) },
+                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() }
                     )
                 }
             }
@@ -1132,6 +1323,12 @@ private fun AlphaNodeAuthenticatedTerminal(
                             orderUnits = units,
                             sellAll = sellAll
                         )
+                    },
+                    onSellPercentage = { pct ->
+                        viewModel.executeSellPercentage(modalSym, pct)
+                    },
+                    onSetTargetGain = { pct ->
+                        viewModel.setPositionTargetGain(modalSym, pct)
                     }
                 )
             }
@@ -1151,7 +1348,8 @@ private fun AlphaNodeAuthenticatedTerminal(
                         )
                     },
                     onMuteThisCategory = { tag -> viewModel.muteNotificationChannelForTag(tag) },
-                    onOpenNotificationSettings = { showNotifSettingsModal = true }
+                    onOpenNotificationSettings = { showNotifSettingsModal = true },
+                    onTurnKillSwitchBackOn = { viewModel.resumeTradingDesk() }
                 )
             }
 
@@ -1179,6 +1377,16 @@ private fun AlphaNodeAuthenticatedTerminal(
                 )
             }
 
+            if (showAiHelpModal) {
+                AiAppHelpModal(
+                    onDismiss = { showAiHelpModal = false },
+                    onRunFullAiScan = {
+                        showAiHelpModal = false
+                        viewModel.runPortfolioAiCycle(executeTrades = account.autoTradeEnabled)
+                    }
+                )
+            }
+
             // Floating Top Confirmation Notification Banner (pops up immediately on Ask AI / Run Profit Bot)
             val currentToast = actionToast
             LaunchedEffect(currentToast?.id) {
@@ -1199,10 +1407,168 @@ private fun AlphaNodeAuthenticatedTerminal(
                     ActionToastOverlayCard(
                         toast = currentToast,
                         onViewDetails = { viewModel.openToastLinkedPopup() },
-                        onDismiss = { viewModel.dismissActionToast() }
+                        onDismiss = { viewModel.dismissActionToast() },
+                        onTurnKillSwitchBackOn = { viewModel.resumeTradingDesk() }
                     )
                 }
             }
         }
     }
 }
+
+@Composable
+private fun AiAppHelpModal(
+    onDismiss: () -> Unit,
+    onRunFullAiScan: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OceanBgCard,
+        titleContentColor = SnowTextPrimary,
+        textContentColor = SlateTextSecondary,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.SmartToy,
+                    contentDescription = "AI Help Assistant",
+                    tint = SeafoamCyan,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "AI Trading Assistant & App Guide",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Welcome! Here is how to get the most out of AverageJoeTrading:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "• Multi-Model AI Debate: In WALLET -> 24/7 & RISK, you can connect Google Gemini, OpenAI GPT-4o, Claude 3.5, or DeepSeek and enable Dual-Model Debate so two AI models review every trade together.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "• Time Interval Gains & Losses: Switch between LIVE, 5M, 30M, 4H, 12H, 1D, 1W, 1M, and 1Y intervals inside the PORTFOLIO and BOTS tabs to track performance over any window.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "• 30-Min Cycles & 20% Equity Trigger: Your portfolio runs an automatic AI & Deep Learning cycle every 30 minutes—or immediately whenever your account equity moves by 20% or more.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "• In-App APK Installer: In the WALLET tab, tap 'DOWNLOAD & INSTALL APK IN-APP' to save a local copy of the APK directly on your device and launch the Android installer without opening a browser.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateTextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            DeskActionButton(
+                label = "RUN AI SCAN NOW",
+                bgColor = EmeraldGreen,
+                textColor = Color(0xFF04141C),
+                onClick = onRunFullAiScan,
+                modifier = Modifier.testTag("ai_help_run_scan_button")
+            )
+        },
+        dismissButton = {
+            DeskActionButton(
+                label = "GOT IT",
+                bgColor = IndigoPrimary,
+                onClick = onDismiss,
+                modifier = Modifier.testTag("ai_help_close_button")
+            )
+        }
+    )
+}
+
+@Composable
+fun WebullMarketTickerStrip(
+    quotesMap: Map<String, MarketQuoteSummary>,
+    onOpenStockDetail: (String) -> Unit
+) {
+    val benchmarks = listOf(
+        Pair("SPY", "S&P 500"),
+        Pair("QQQ", "NASDAQ"),
+        Pair("IWM", "Russell 2K"),
+        Pair("BTC", "Bitcoin"),
+        Pair("ETH", "Ethereum"),
+        Pair("NVDA", "NVIDIA")
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for ((sym, name) in benchmarks) {
+            val q = quotesMap[sym]
+            val price = q?.priceUsd ?: MarketCatalog.getBaselinePrice(sym)
+            val chg = q?.change24hPct ?: 0.0
+            val isPos = chg >= 0.0
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = OceanBgCard,
+                modifier = Modifier
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
+                    .clickable { onOpenStockDetail(sym) }
+                    .testTag("ticker_strip_$sym")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = sym,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SnowTextPrimary
+                        )
+                        Text(
+                            text = name,
+                            fontSize = 9.sp,
+                            color = SlateTextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = FormatUtils.formatPriceUsd(price),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SnowTextPrimary
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (isPos) EmeraldGreen else CoralRed)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "${if (isPos) "+" else ""}${"%.2f".format(chg)}%",
+                                fontSize = 9.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

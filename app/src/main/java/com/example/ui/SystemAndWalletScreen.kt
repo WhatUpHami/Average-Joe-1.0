@@ -48,11 +48,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
 import com.example.data.BiometricSecurityHelper
+import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
 import com.example.data.MarketQuoteSummary
 import com.example.data.NotificationPreferences
+import com.example.data.PortfolioPosition
 import com.example.data.SupportedCurrency
+import com.example.data.TradeRecord
 import com.example.data.UserAccount
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
@@ -111,8 +114,12 @@ fun SystemAndWalletScreen(
     onTransferFromVault: (amountUsd: Double, targetCurrency: SupportedCurrency, ownerConfirmed: Boolean, enteredPin: String) -> Unit = { _, _, _, _ -> },
     cryptoBotPnlSummary: LiveBotPnlSummary? = null,
     expertBotPnlSummary: LiveBotPnlSummary? = null,
-    onToggleJointBotAccount: () -> Unit = {},
-    onTransferBotFunds: (target: String, amountUsd: Double) -> Unit = { _, _ -> }
+    positions: List<PortfolioPosition> = emptyList(),
+    trades: List<TradeRecord> = emptyList(),
+    equityHistory: List<EquityPoint> = emptyList(),
+    lastWeeklyVaultAssessEpochSec: Long = 0L,
+    onRunWeeklyVaultAssessmentNow: () -> Unit = {},
+    onApplyWeeklyVaultReinvestPlan: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeCurrency = remember(account.displayCurrency) {
@@ -222,6 +229,15 @@ fun SystemAndWalletScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selectedSubTab == WalletSubTab.BOTS_RISK) {
+                item {
+                    DeepLearningTelemetryCard(
+                        account = account,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        trades = trades,
+                        equityHistory = equityHistory
+                    )
+                }
                 item {
                     CustomApiKeysCard()
                 }
@@ -543,7 +559,7 @@ fun SystemAndWalletScreen(
                     }
                 }
 
-                // 1A-1. Bot Accounts Ledger (Separate Incomes, Separate vs Joint Account Switch & >80% Shield)
+                // 1A-1. Crypto vs. Stocks Gains & Losses Monitor
                 item {
                     BotAccountsLedgerCard(
                         account = account,
@@ -551,12 +567,30 @@ fun SystemAndWalletScreen(
                         expertBotPnlSummary = expertBotPnlSummary,
                         displayCurrency = activeCurrency,
                         fxRates = fxRates,
-                        onToggleJointBotAccount = onToggleJointBotAccount,
-                        onTransferBotFunds = onTransferBotFunds
+                        assetTotals = assetTotals,
+                        trades = trades,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        equityHistory = equityHistory
                     )
                 }
 
-                // 1A-2. Dedicated 10% Locked Gains Reserve Vault Card (Bots Blocked; Owner-Only Manual Transfer)
+                // 1A-2a. Weekly 30% Gains Vault AI Reinvest-or-Save Assessment Card
+                item {
+                    WeeklyGainsVaultAiAssessmentCard(
+                        account = account,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        trades = trades,
+                        displayCurrency = activeCurrency,
+                        fxRates = fxRates,
+                        lastWeeklyAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                        onRunWeeklyVaultAssessmentNow = onRunWeeklyVaultAssessmentNow,
+                        onApplyWeeklyVaultReinvestPlan = onApplyWeeklyVaultReinvestPlan
+                    )
+                }
+
+                // 1A-2b. Dedicated 30% Locked Gains Reserve Vault Card (Bots Blocked; Owner-Only Manual Transfer)
                 item {
                     GainsVaultReserveCard(
                         lockedGainsVaultUsd = account.lockedGainsVaultUsd,
@@ -607,7 +641,7 @@ fun SystemAndWalletScreen(
                                 color = SnowTextPrimary
                             )
                             Text(
-                                text = "Includes Main Wallet ${FormatUtils.formatCurrency(account.cashUsd, activeCurrency, fxRates)} + Bot Pools ${FormatUtils.formatCurrency(account.cryptoBotCashUsd + account.expertBotCashUsd + account.jointBotCashUsd, activeCurrency, fxRates)}",
+                                text = "USD Cash Balance: ${FormatUtils.formatCurrency(account.cashUsd + account.cryptoBotCashUsd + account.expertBotCashUsd, activeCurrency, fxRates)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
@@ -904,7 +938,7 @@ private fun GainsVaultReserveCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "10% GAINS RESERVE VAULT",
+                        text = "30% GAINS RESERVE VAULT",
                         style = MaterialTheme.typography.labelLarge,
                         color = HoneyAmber
                     )
@@ -917,7 +951,7 @@ private fun GainsVaultReserveCard(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "OWNER ONLY • BOT LOCKED",
+                        text = "30% CRYPTO & STOCK SKIM",
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
@@ -938,7 +972,7 @@ private fun GainsVaultReserveCard(
             Spacer(modifier = Modifier.height(4.dp))
 
             Text(
-                text = "10% of realized profit from every winning sell sweeps automatically into this Vault. All bots are strictly blocked from trading or touching Vault funds. Only YOU (the account owner) can manually transfer money out to your tradable wallet below.",
+                text = "30% of realized profit from every winning Crypto and Stock trade sweeps automatically into this Vault. Once a week, the AI assesses how you can take that money and reinvest or save it — or you can manually transfer funds to your wallet below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SlateTextSecondary
             )

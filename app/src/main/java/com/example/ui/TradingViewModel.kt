@@ -10,20 +10,31 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AccountAssetTotals
 import com.example.data.ActionToastNotification
 import com.example.data.AiDecisionResult
+import com.example.data.AiFullControlPreferences
+import com.example.data.AiPreAssessmentAutopilotEngine
+import com.example.data.AiPreAssessmentReport
 import com.example.data.AiTradingRepository
 import com.example.data.AlertNotificationHelper
 import com.example.data.BiometricSecurityHelper
 import com.example.data.BotAccountLedger
 import com.example.data.BotAggressionLevel
 import com.example.data.BotFundingSource
+import com.example.data.AiBotWatchlistItem
 import com.example.data.CryptoBotPreset
 import com.example.data.CryptoBotStrategy
 import com.example.data.CryptoFastBotConfig
 import com.example.data.CryptoFastBotEngine
 import com.example.data.CryptoFastBotPreferences
 import com.example.data.CryptoFastSignal
+import com.example.data.CryptoTradeHorizon
+import com.example.data.DualBotSafetyGate
+import com.example.data.DualBotValidationResult
+import com.example.data.TradeArchetype
+import com.example.data.TradeDiscoverySetup
+import com.example.data.DeepLearningAnalyticsExportManager
 import com.example.data.DeepLearningTelemetry
 import com.example.data.DeepLearningTradingAgent
+import com.example.data.PrometheusTradingAgent
 import com.example.data.EquityPoint
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
@@ -51,6 +62,7 @@ import com.example.data.ProfitBotReport
 import com.example.data.ProfitFirstBotPreferences
 import com.example.data.ProfitFirstDlBotEngine
 import com.example.data.ScreenerItem
+import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
 import com.example.data.SystemNoticePopup
 import com.example.data.TradeRecord
@@ -70,7 +82,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -210,7 +222,7 @@ class TradingViewModel(
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
     private val _advisorHeadline = MutableStateFlow(
-        "GEMINI R:R ADVISOR\nSelect or enter any stock/ETF ticker (e.g. AAPL, NVDA, SPY) and tap ASK AI to inspect stop distance, upside target, R:R ratio, and position sizing."
+        "EASY AI ADVISOR READY\nTap any coin or stock and press ASK AI or TRAIN AI for a simple plain-English buy, sell, or hold plan — Training AI automatically acts on Pre-Assessment results."
     )
     val advisorHeadline: StateFlow<String> = _advisorHeadline.asStateFlow()
 
@@ -294,6 +306,12 @@ class TradingViewModel(
     private val _cryptoSignals = MutableStateFlow<List<CryptoFastSignal>>(emptyList())
     val cryptoSignals: StateFlow<List<CryptoFastSignal>> = _cryptoSignals.asStateFlow()
 
+    private val _aiBotWatchlist = MutableStateFlow<List<AiBotWatchlistItem>>(emptyList())
+    val aiBotWatchlist: StateFlow<List<AiBotWatchlistItem>> = _aiBotWatchlist.asStateFlow()
+
+    private val _tradeDiscoveryList = MutableStateFlow<List<TradeDiscoverySetup>>(emptyList())
+    val tradeDiscoveryList: StateFlow<List<TradeDiscoverySetup>> = _tradeDiscoveryList.asStateFlow()
+
     private val _cryptoBotLogs = MutableStateFlow<List<String>>(emptyList())
     val cryptoBotLogs: StateFlow<List<String>> = _cryptoBotLogs.asStateFlow()
 
@@ -308,6 +326,465 @@ class TradingViewModel(
 
     private val _cryptoGrowthHorizon = MutableStateFlow(GrowthHorizonPreferences.getCryptoBotHorizon(appContext))
     val cryptoGrowthHorizon: StateFlow<GrowthHorizonOption> = _cryptoGrowthHorizon.asStateFlow()
+
+    private val _fullAiControlEnabled = MutableStateFlow(AiFullControlPreferences.isFullControlEnabled(appContext))
+    val fullAiControlEnabled: StateFlow<Boolean> = _fullAiControlEnabled.asStateFlow()
+
+    private val _lastWeeklyVaultAssessEpochSec = MutableStateFlow(
+        AiFullControlPreferences.getLastWeeklyVaultAssessEpochSec(appContext)
+    )
+    val lastWeeklyVaultAssessEpochSec: StateFlow<Long> = _lastWeeklyVaultAssessEpochSec.asStateFlow()
+
+    fun setFullAiControlEnabled(enabled: Boolean) {
+        _fullAiControlEnabled.value = enabled
+        AiFullControlPreferences.setFullControlEnabled(appContext, enabled)
+        if (enabled) {
+            val report = applyPreAssessmentFullControlTuning()
+            _statusBanner.value = "FULL AI CONTROL ON • Pre-Assessment (${report.marketMoodBadge}): Tuned Crypto, Stocks & Training AI."
+        } else {
+            _statusBanner.value = "Full AI Control paused — manual bot settings active."
+        }
+    }
+
+    fun applyPreAssessmentFullControlTuning(): AiPreAssessmentReport {
+        val account = accountState.value
+        val positions = positionsState.value
+        val quotes = _quotesMap.value
+        val report = AiPreAssessmentAutopilotEngine.evaluatePreAssessment(
+            account = account,
+            positions = positions,
+            quotesMap = quotes,
+            fullControlActive = _fullAiControlEnabled.value
+        )
+        if (_fullAiControlEnabled.value) {
+            // 1. Apply AI-chosen Crypto Bot settings
+            val curCrypto = _cryptoBotConfig.value
+            val tunedPairs = (listOf(report.topCryptoTargetSymbol) + curCrypto.selectedPairs).distinct().toSet()
+            val updatedCrypto = curCrypto.copy(
+                strategy = report.chosenCryptoStrategy,
+                aggression = report.chosenCryptoAggression,
+                cadenceSec = report.chosenCryptoCadenceSec,
+                orderSizeUsd = report.chosenCryptoOrderSizeUsd,
+                takeProfitPct = report.chosenCryptoTpPct,
+                trailingStopPct = report.chosenCryptoTrailPct,
+                selectedPairs = tunedPairs
+            )
+            _cryptoBotConfig.value = updatedCrypto
+            _cryptoNextTickSec.value = updatedCrypto.cadenceSec
+            CryptoFastBotPreferences.save(appContext, updatedCrypto)
+            _cryptoGrowthHorizon.value = report.chosenCryptoHorizon
+            GrowthHorizonPreferences.setCryptoBotHorizon(appContext, report.chosenCryptoHorizon)
+
+            // 2. Apply AI-chosen Stocks & Experts Bot settings
+            _activeInvestorId.value = report.chosenExpertInvestorId
+            ProfitFirstBotPreferences.setActiveInvestorId(appContext, report.chosenExpertInvestorId)
+            _profitBotMode.value = report.chosenExpertMode
+            ProfitFirstBotPreferences.setBotMode(appContext, report.chosenExpertMode)
+            _profitBotAggression.value = report.chosenExpertAggression
+            ProfitFirstBotPreferences.setAggression(appContext, report.chosenExpertAggression)
+            _profitBotUnconstrained.value = true
+            ProfitFirstBotPreferences.setUnconstrainedMode(appContext, true)
+            _expertGrowthHorizon.value = report.chosenExpertHorizon
+            GrowthHorizonPreferences.setExpertBotHorizon(appContext, report.chosenExpertHorizon)
+            _deskGrowthHorizon.value = report.chosenExpertHorizon
+            GrowthHorizonPreferences.setDeskHorizon(appContext, report.chosenExpertHorizon)
+        }
+        return report
+    }
+
+    /**
+     * Trains the Deep Learning Neural Agent on the Pre-Assessment target symbols & open holdings
+     * and lets the Training AI act directly on the assessment results (harvesting winners so 30%
+     * locks into the Gains Vault, rotating out of laggards, and buying top Crypto & Stock targets).
+     */
+    private suspend fun runTrainingAiOnPreAssessmentResultsInternal(
+        report: AiPreAssessmentReport,
+        executeTrades: Boolean = true
+    ): List<String> {
+        val actionsTaken = mutableListOf<String>()
+        val targetSymbols = (
+            report.readyToHarvestSymbols +
+                report.weakLaggardSymbols +
+                listOf(report.topCryptoTargetSymbol, report.topStockTargetSymbol) +
+                report.suggestedActionSymbols
+            ).distinct()
+
+        for (sym in targetSymbols) {
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+            val quote = _quotesMap.value[sym] ?: try {
+                marketRepo.fetchQuoteAndCharts(sym).also {
+                    _quotesMap.value = _quotesMap.value + (sym to it)
+                }
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            val latestAcc = accountState.value
+            val latestPositions = positionsState.value
+            val pos = latestPositions.firstOrNull { it.symbol == sym }
+            val equityUsd = totalEquityInUsd(latestAcc, latestPositions, _quotesMap.value)
+            val horizon = if (MarketCatalog.isCryptoSymbol(sym)) {
+                report.chosenCryptoHorizon
+            } else {
+                report.chosenExpertHorizon
+            }
+
+            val dl = DeepLearningTradingAgent.runOnlineTrainingAndInference(
+                quote = quote,
+                position = pos,
+                account = latestAcc,
+                totalEquityUsd = equityUsd,
+                availableCashUsd = BotAccountLedger.totalTradableUsdIncludingBots(latestAcc),
+                growthHorizon = horizon
+            )
+            _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to dl)
+
+            val plainSummary = SimpleAiOutlookHelper.buildFromTelemetry(
+                symbol = sym,
+                telemetry = dl,
+                quote = quote,
+                position = pos
+            )
+            val localDecision = AiDecisionResult(
+                action = dl.neuralSignal,
+                confidence = dl.confidence,
+                riskPct = dl.optimalTrailStopPct,
+                rewardPct = dl.optimalTakeProfitPct,
+                rewardToRisk = dl.rewardToRisk,
+                suggestedUsd = dl.suggestedUsd,
+                plan = plainSummary.simplePlan,
+                riskNote = plainSummary.whatAiSees,
+                reason = plainSummary.simpleWhyBullets.joinToString(" • "),
+                timeLabel = dl.timeLabel,
+                shortTermOutlook = plainSummary.shortTermSimple,
+                longTermOutlook = plainSummary.longTermSimple,
+                deepReasoningSteps = plainSummary.simpleWhyBullets,
+                growthHorizonLabel = horizon.label
+            )
+            saveAiDecisionToPosition(sym, localDecision)
+
+            if (!executeTrades || latestAcc.killSwitchActive) continue
+
+            val heldQty = pos?.quantity ?: 0.0
+            val isReadyToHarvest = sym in report.readyToHarvestSymbols && heldQty > 0.0
+            val isWeakLaggard = sym in report.weakLaggardSymbols && heldQty > 0.0
+            val isTopLeader = sym == report.topCryptoTargetSymbol || sym == report.topStockTargetSymbol
+
+            val intendedAction = if (isReadyToHarvest || (dl.neuralSignal == "SELL" && heldQty > 0.0) || (isWeakLaggard && dl.shortTermScorePct < 52)) "SELL" else "BUY"
+            val dualGateResult = DualBotSafetyGate.doubleCheckAssessmentAction(
+                symbol = sym,
+                action = intendedAction,
+                quote = quote,
+                position = pos,
+                account = latestAcc,
+                totalEquityUsd = equityUsd,
+                dlTelemetry = dl
+            )
+
+            if (!dualGateResult.isValid) {
+                val rejectMsg = "Full Controller skipped $sym: Dual-Bot Gate rejected ($intendedAction: ${dualGateResult.explanation})"
+                actionsTaken.add(rejectMsg)
+                val stamp = TimeFmt.time()
+                _profitBotLogs.value = (listOf("[$stamp] [DUAL-BOT GATE REJECTED] $sym: ${dualGateResult.explanation}") + _profitBotLogs.value).take(25)
+                continue
+            }
+
+            if (isReadyToHarvest || (dl.neuralSignal == "SELL" && heldQty > 0.0)) {
+                val ok = executeSellOrderInternal(
+                    symbol = sym,
+                    priceUsd = quote.priceUsd,
+                    sellAll = true,
+                    orderType = "MARKET",
+                    confidence = dl.confidence,
+                    reason = "[FULL-CONTROLLER • DUAL-BOT VERIFIED] Pre-Assessment profit harvest on $sym (${dualGateResult.consensusBadge}, 30% -> Vault)"
+                )
+                if (ok) actionsTaken.add("Training AI locked profit on $sym [DUAL-BOT VERIFIED] (30% -> Vault)")
+            } else if (isWeakLaggard && dl.shortTermScorePct < 52) {
+                val ok = executeSellOrderInternal(
+                    symbol = sym,
+                    priceUsd = quote.priceUsd,
+                    sellAll = true,
+                    orderType = "MARKET",
+                    confidence = dl.confidence,
+                    reason = "[FULL-CONTROLLER • DUAL-BOT VERIFIED] Pre-Assessment rotation out of lagging $sym (${dualGateResult.consensusBadge})"
+                )
+                if (ok) actionsTaken.add("Training AI rotated out of lagging $sym [DUAL-BOT VERIFIED]")
+            } else if ((dl.neuralSignal == "BUY" || (isTopLeader && dl.bullishProb >= 0.36)) &&
+                BotAccountLedger.totalTradableUsdIncludingBots(accountState.value) >= 10.0
+            ) {
+                val availCash = BotAccountLedger.totalTradableUsdIncludingBots(accountState.value)
+                val orderUsd = dl.suggestedUsd.takeIf { it >= 10.0 }
+                    ?: min(latestAcc.maxBuyTrade, max(15.0, availCash * 0.12))
+                val buyUsd = min(orderUsd, availCash * 0.45).coerceAtLeast(10.0)
+                if (buyUsd <= availCash) {
+                    val ok = executeBuyOrderInternal(
+                        symbol = sym,
+                        priceUsd = quote.priceUsd,
+                        customUsdAmount = buyUsd,
+                        trailingStopPctOverride = dl.optimalTrailStopPct,
+                        confidence = dl.confidence,
+                        reason = "[FULL-CONTROLLER • DUAL-BOT VERIFIED] Pre-Assessment BUY on $sym (${dualGateResult.consensusBadge} • ${plainSummary.plainVerdict})",
+                        fundingSource = if (MarketCatalog.isCryptoSymbol(sym)) BotFundingSource.CRYPTO_BOT else BotFundingSource.EXPERT_BOT,
+                        stockGainPotentialPct = dl.gainPotentialPct.toDouble()
+                    )
+                    if (ok) actionsTaken.add("Training AI bought $${"%.0f".format(Locale.US, buyUsd)} of $sym [DUAL-BOT VERIFIED] (Trail -${"%.1f".format(Locale.US, dl.optimalTrailStopPct)}%)")
+                }
+            } else if (heldQty > 0.0 && !(pos?.trailingArmed ?: false)) {
+                armTrailingStopOnPosition(sym, dl.optimalTrailStopPct)
+                actionsTaken.add("Training AI armed -${"%.1f".format(Locale.US, dl.optimalTrailStopPct)}% safety stop on $sym")
+            }
+        }
+        return actionsTaken
+    }
+
+    fun runTrainingAiAndActOnAssessmentNow(symbolOverride: String? = null) {
+        viewModelScope.launch {
+            val report = applyPreAssessmentFullControlTuning()
+            val focusSym = symbolOverride?.let { MarketCatalog.cleanSymbol(it) }?.takeIf { it.isNotBlank() }
+            if (focusSym != null) {
+                _selectedDlSymbol.value = focusSym
+            }
+            val actions = runTrainingAiOnPreAssessmentResultsInternal(
+                report = report,
+                executeTrades = !accountState.value.killSwitchActive
+            )
+            val actionHeadline = if (actions.isNotEmpty()) {
+                actions.joinToString(" • ")
+            } else {
+                "Trained neural agent on ${report.suggestedActionSymbols.joinToString(", ")} — holding steady with safety stops armed."
+            }
+            _advisorHeadline.value =
+                "EASY ADVISORY OUTLOOK (${report.marketMoodBadge})\n" +
+                    "Training AI Action: $actionHeadline"
+            _statusBanner.value = "Training AI acted on Pre-Assessment: $actionHeadline"
+            showNoticePopup(
+                title = "Training AI Acted on Pre-Assessment",
+                categoryTag = "TRAINING AI EXECUTION",
+                body = "Pre-Assessment Mood: ${report.marketMoodBadge}\n\n" +
+                    "What the Market Looks Like:\n${report.marketCheckSimple}\n\n" +
+                    "Actions Taken by Training AI:\n• ${if (actions.isNotEmpty()) actions.joinToString("\n• ") else actionHeadline}",
+                accentType = "SUCCESS",
+                symbol = focusSym ?: report.topCryptoTargetSymbol,
+                bypassFilter = true
+            )
+        }
+    }
+
+    fun runWeeklyVaultAiAssessment(fromAutoSchedule: Boolean = false) {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val assessment = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+            account = accountState.value,
+            positions = positionsState.value,
+            quotesMap = _quotesMap.value,
+            trades = tradesState.value,
+            lastAssessedEpochSec = _lastWeeklyVaultAssessEpochSec.value,
+            nowEpochSec = nowSec
+        )
+        AiFullControlPreferences.markWeeklyVaultAssessedNow(
+            context = appContext,
+            summary = assessment.plainEnglishHeadline,
+            nowEpochSec = nowSec
+        )
+        _lastWeeklyVaultAssessEpochSec.value = nowSec
+
+        val bodyText = buildString {
+            appendLine("WEEKLY AI VERDICT: ${assessment.verdictBadge}")
+            appendLine()
+            appendLine(assessment.plainEnglishHeadline)
+            appendLine()
+            appendLine("Why the AI Recommends This Split:")
+            appendLine(assessment.whySimpleExplanation)
+            appendLine()
+            appendLine("Your Easy Step-by-Step Plan:")
+            for (step in assessment.actionStepsBullets) {
+                appendLine("• $step")
+            }
+        }.trim()
+
+        _advisorHeadline.value =
+            "WEEKLY 30% VAULT AI PLAN (${assessment.verdictBadge})\n${assessment.plainEnglishHeadline}"
+        _statusBanner.value = assessment.plainEnglishHeadline
+
+        if (!fromAutoSchedule || assessment.totalVaultUsd >= 1.0) {
+            showNoticePopup(
+                title = "Weekly 30% Gains Vault AI Assessment",
+                categoryTag = "30% GAINS VAULT AI",
+                body = bodyText,
+                accentType = "SUCCESS",
+                symbol = assessment.reinvestCryptoSymbol,
+                bypassFilter = !fromAutoSchedule
+            )
+        }
+    }
+
+    fun applyWeeklyVaultAiReinvestPlan() {
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (acc.killSwitchActive) {
+                val msg = "Unlock the Kill Switch first before applying the Weekly Vault AI Reinvest plan."
+                _statusBanner.value = msg
+                showNoticePopup("Kill Switch Active", "30% GAINS VAULT AI", msg, accentType = "WARNING", bypassFilter = true)
+                return@launch
+            }
+            val nowSec = System.currentTimeMillis() / 1000L
+            val assessment = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+                account = acc,
+                positions = positionsState.value,
+                quotesMap = _quotesMap.value,
+                trades = tradesState.value,
+                lastAssessedEpochSec = _lastWeeklyVaultAssessEpochSec.value,
+                nowEpochSec = nowSec
+            )
+            if (acc.lockedGainsVaultUsd < 1.0 || assessment.recommendedReinvestUsd < 1.0) {
+                val msg = "Your 30% Gains Vault needs at least $2.00 accumulated from winning Crypto & Stock trades to run an automatic reinvestment split. Current Vault: $${"%.2f".format(acc.lockedGainsVaultUsd)}."
+                _statusBanner.value = msg
+                showNoticePopup("Build 30% Vault First", "30% GAINS VAULT AI", msg, accentType = "INFO", bypassFilter = true)
+                return@launch
+            }
+
+            val reinvestUsd = min(acc.lockedGainsVaultUsd, assessment.recommendedReinvestUsd)
+            val remainingSavedVaultUsd = max(0.0, acc.lockedGainsVaultUsd - reinvestUsd)
+            val updatedCashUsd = acc.cashUsd + reinvestUsd
+
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "lockedGainsVaultUsd" to remainingSavedVaultUsd,
+                    "cashUsd" to updatedCashUsd
+                )
+            )
+
+            AiFullControlPreferences.markWeeklyVaultAssessedNow(
+                context = appContext,
+                summary = assessment.plainEnglishHeadline,
+                nowEpochSec = nowSec
+            )
+            _lastWeeklyVaultAssessEpochSec.value = nowSec
+
+            val executedOrders = mutableListOf<String>()
+            val cryptoSym = assessment.reinvestCryptoSymbol
+            val stockSym = assessment.reinvestStockSymbol
+
+            if (assessment.reinvestCryptoUsd >= 1.0) {
+                val cAsset = MarketCatalog.findAsset(cryptoSym)
+                firestoreRepo.upsertPositionIfAbsent(cryptoSym, cAsset.name, cAsset.category)
+                val cQuote = _quotesMap.value[cryptoSym] ?: marketRepo.fetchQuoteAndCharts(cryptoSym).also {
+                    _quotesMap.value = _quotesMap.value + (cryptoSym to it)
+                }
+                val ok = executeBuyOrderInternal(
+                    symbol = cryptoSym,
+                    priceUsd = cQuote.priceUsd,
+                    customUsdAmount = assessment.reinvestCryptoUsd,
+                    trailingStopPctOverride = 1.5,
+                    confidence = 0.82,
+                    reason = "[WEEKLY-VAULT-AI] Reinvested ${assessment.recommendedReinvestPct}% Vault slice into top Crypto ($cryptoSym)",
+                    fundingSource = BotFundingSource.CRYPTO_BOT
+                )
+                if (ok) executedOrders.add("$${"%.2f".format(assessment.reinvestCryptoUsd)} into $cryptoSym")
+            }
+
+            if (assessment.reinvestStockUsd >= 1.0) {
+                val sAsset = MarketCatalog.findAsset(stockSym)
+                firestoreRepo.upsertPositionIfAbsent(stockSym, sAsset.name, sAsset.category)
+                val sQuote = _quotesMap.value[stockSym] ?: marketRepo.fetchQuoteAndCharts(stockSym).also {
+                    _quotesMap.value = _quotesMap.value + (stockSym to it)
+                }
+                val ok = executeBuyOrderInternal(
+                    symbol = stockSym,
+                    priceUsd = sQuote.priceUsd,
+                    customUsdAmount = assessment.reinvestStockUsd,
+                    trailingStopPctOverride = 1.8,
+                    confidence = 0.82,
+                    reason = "[WEEKLY-VAULT-AI] Reinvested ${assessment.recommendedReinvestPct}% Vault slice into top Stock ($stockSym)",
+                    fundingSource = BotFundingSource.EXPERT_BOT
+                )
+                if (ok) executedOrders.add("$${"%.2f".format(assessment.reinvestStockUsd)} into $stockSym")
+            }
+
+            val summary = "Weekly 30% Vault AI Plan Applied: Kept $${"%.2f".format(remainingSavedVaultUsd)} (${assessment.recommendedSavePct}%) safely saved in your Vault and reinvested $${"%.2f".format(reinvestUsd)} (${assessment.recommendedReinvestPct}%) (${executedOrders.joinToString(" + ").ifBlank { "added to tradable cash" }})."
+            _statusBanner.value = summary
+            _advisorHeadline.value = "WEEKLY VAULT PLAN EXECUTED\n$summary"
+            showNoticePopup(
+                title = "Weekly 30% Vault Reinvest & Save Complete",
+                categoryTag = "30% GAINS VAULT AI",
+                body = "$summary\n\nNext automatic weekly Vault AI review will run in 7 days.",
+                accentType = "SUCCESS",
+                symbol = cryptoSym,
+                bypassFilter = true
+            )
+        }
+    }
+
+    fun runPreAssessmentFullControlSweepNow() {
+        setFullAiControlEnabled(true)
+        viewModelScope.launch {
+            val account = accountState.value
+            if (account.killSwitchActive) {
+                val msg = "Unlock the Kill Switch first so AI traders can take full control and execute trades."
+                _statusBanner.value = msg
+                showNoticePopup("Kill Switch Active", "AI FULL CONTROL", msg, accentType = "WARNING", bypassFilter = true)
+                return@launch
+            }
+            // Enable all 3 autonomous AI traders
+            if (!_cryptoBotConfig.value.enabled) {
+                val enCrypto = _cryptoBotConfig.value.copy(enabled = true)
+                _cryptoBotConfig.value = enCrypto
+                CryptoFastBotPreferences.save(appContext, enCrypto)
+            }
+            if (!_profitBotEnabled.value) {
+                _profitBotEnabled.value = true
+                ProfitFirstBotPreferences.setBotEnabled(appContext, true)
+            }
+            if (!account.autoTradeEnabled) {
+                firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to true))
+            }
+            AutoTradeCoordinator.startIfEnabled(appContext)
+
+            val report = applyPreAssessmentFullControlTuning()
+            val trainingActions = runTrainingAiOnPreAssessmentResultsInternal(
+                report = report,
+                executeTrades = true
+            )
+
+            val summaryBody = buildString {
+                appendLine("PRE-ASSESSMENT MOOD: ${report.marketMoodBadge}")
+                appendLine()
+                appendLine("1. Easy Market Check:")
+                appendLine(report.marketCheckSimple)
+                appendLine()
+                appendLine("2. Account & Cash Check:")
+                appendLine(report.accountCheckSimple)
+                appendLine()
+                appendLine("3. What AI Traders & Training AI Did:")
+                for (b in report.whatAiWantsDoneBullets) {
+                    appendLine("• $b")
+                }
+                if (trainingActions.isNotEmpty()) {
+                    appendLine()
+                    appendLine("4. Immediate Training AI Trades Executed:")
+                    for (act in trainingActions) {
+                        appendLine("• $act")
+                    }
+                }
+            }.trim()
+
+            _advisorHeadline.value = "AI FULL CONTROL (${report.marketMoodBadge})\n${report.whatAiWantsDoneBullets.firstOrNull().orEmpty()}"
+            _statusBanner.value = "AI Pre-Assessment & Training AI Complete (${report.marketMoodBadge}) • Running Crypto, Stocks & Portfolio AI..."
+
+            showNoticePopup(
+                title = "AI Pre-Assessment & Training AI Active",
+                categoryTag = "AI FULL CONTROL",
+                body = summaryBody,
+                accentType = "SUCCESS",
+                symbol = report.topStockTargetSymbol,
+                bypassFilter = true
+            )
+
+            runCryptoFastBotCycle(fromTimer = true)
+            runProfitFirstBotCycle(investorId = report.chosenExpertInvestorId, executeTrades = true, fromBackgroundTimer = true)
+            runPortfolioAiCycle(executeTrades = true, fromBackgroundTimer = true)
+        }
+    }
 
     fun setDeskGrowthHorizon(option: GrowthHorizonOption) {
         _deskGrowthHorizon.value = option
@@ -420,13 +897,49 @@ class TradingViewModel(
     }
 
     fun openCurrentBannerAsPopup() {
-        val banner = _statusBanner.value
-        val dlSym = _selectedDlSymbol.value
+        val dlSym = _selectedDlSymbol.value.ifBlank { "BTC" }
+        val preReport = AiPreAssessmentAutopilotEngine.evaluatePreAssessment(
+            account = accountState.value,
+            positions = positionsState.value,
+            quotesMap = _quotesMap.value,
+            fullControlActive = _fullAiControlEnabled.value
+        )
+        val weeklyVault = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+            account = accountState.value,
+            positions = positionsState.value,
+            quotesMap = _quotesMap.value,
+            trades = tradesState.value,
+            lastAssessedEpochSec = _lastWeeklyVaultAssessEpochSec.value
+        )
+        val advisory = SimpleAiOutlookHelper.buildEasyAdvisoryOutlook(
+            rawAdvisorHeadline = _advisorHeadline.value,
+            activeSymbol = dlSym,
+            telemetry = _dlTelemetryMap.value[dlSym],
+            quote = _quotesMap.value[dlSym],
+            preAssessment = preReport,
+            weeklyVault = weeklyVault
+        )
+        val bodyText = buildString {
+            appendLine("EASY ADVISORY VERDICT: ${advisory.badgeLabel}")
+            appendLine()
+            appendLine("1. Plain-English Outlook:")
+            appendLine(advisory.headlinePlain)
+            appendLine()
+            appendLine("2. Recommended Action Right Now:")
+            appendLine(advisory.whatToDoNextPlain)
+            appendLine()
+            appendLine("3. How Training AI Is Acting on the Pre-Assessment:")
+            appendLine(advisory.trainingAiActionPlain)
+            appendLine()
+            appendLine("4. 30% Gains Vault & Weekly Reinvest/Save Advice:")
+            appendLine(advisory.vaultWeeklyAdvicePlain)
+        }.trim()
+
         showNoticePopup(
-            title = "System Notification & Desk Status",
-            categoryTag = "SYSTEM STATUS",
-            body = "$banner\n\nLatest Advisor Outlook:\n${_advisorHeadline.value}",
-            accentType = "INFO",
+            title = "Easy AI Advisory Outlook & 30% Vault Plan",
+            categoryTag = "EASY AI ADVISOR",
+            body = bodyText,
+            accentType = "SUCCESS",
             symbol = dlSym.takeIf { it.isNotBlank() },
             bypassFilter = true
         )
@@ -470,7 +983,7 @@ class TradingViewModel(
         NotificationPreferencesStore.init(appContext)
         AutoTradeCoordinator.initFromContext(appContext)
         viewModelScope.launch {
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val today = TimeFmt.date()
             firestoreRepo.ensureDefaultAccountAndPositions(today)
             if (!AutoTradeCoordinator.hasMigratedDefaultBots(appContext)) {
                 val existingAcc = firestoreRepo.fetchAccountOnce()
@@ -497,6 +1010,14 @@ class TradingViewModel(
                 if (remaining <= 0) {
                     _next1mRefreshSec.value = 60
                     refreshAllMarketQuotes(logEquity = true)
+                    // Check if once-a-week 30% Gains Vault AI assessment is due
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    val lastSec = _lastWeeklyVaultAssessEpochSec.value
+                    if (accountState.value.lockedGainsVaultUsd >= 1.0 &&
+                        (lastSec == 0L || nowSec - lastSec >= AiFullControlPreferences.WEEKLY_INTERVAL_SEC)
+                    ) {
+                        runWeeklyVaultAiAssessment(fromAutoSchedule = true)
+                    }
                 } else {
                     _next1mRefreshSec.value = remaining
                 }
@@ -543,6 +1064,142 @@ class TradingViewModel(
             body = msg,
             accentType = if (next) "SUCCESS" else "INFO"
         )
+    }
+
+    fun toggleCryptoBotLiveLicense() {
+        val acc = accountState.value
+        val next = !acc.cryptoBotLiveRealMoney
+        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Configure KRAKEN_API_KEY and KRAKEN_API_SECRET in AI Studio Secrets to execute real-money Crypto Bot trades."
+            _statusBanner.value = msg
+            showNoticePopup("Kraken Live Keys Required", "KRAKEN EXCHANGE", msg, "WARNING")
+            return
+        }
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(mapOf("cryptoBotLiveRealMoney" to next))
+            val msg = if (next) {
+                "CRYPTO BOT LIVE LICENSE ACTIVATED • Executing real-money crypto trades on Kraken."
+            } else {
+                "CRYPTO BOT SWITCHED TO PAPER SIMULATION • Real money execution paused."
+            }
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = if (next) "Crypto Bot: Real Money Live" else "Crypto Bot: Paper Mode",
+                categoryTag = "BOT LICENSE",
+                body = msg,
+                accentType = if (next) "SUCCESS" else "INFO"
+            )
+        }
+    }
+
+    fun toggleExpertBotLiveLicense() {
+        val acc = accountState.value
+        val next = !acc.expertBotLiveRealMoney
+        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Configure KRAKEN_API_KEY and KRAKEN_API_SECRET in AI Studio Secrets to execute real-money Expert Bot trades."
+            _statusBanner.value = msg
+            showNoticePopup("Kraken Live Keys Required", "KRAKEN EXCHANGE", msg, "WARNING")
+            return
+        }
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(mapOf("expertBotLiveRealMoney" to next))
+            val msg = if (next) {
+                "EXPERT BOT LIVE LICENSE ACTIVATED • Ray Dalio & Warren Buffett trading real money on Kraken."
+            } else {
+                "EXPERT BOT SWITCHED TO PAPER SIMULATION • Real money execution paused."
+            }
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = if (next) "Expert Bot: Real Money Live" else "Expert Bot: Paper Mode",
+                categoryTag = "BOT LICENSE",
+                body = msg,
+                accentType = if (next) "SUCCESS" else "INFO"
+            )
+        }
+    }
+
+    fun toggleMasterLiveTrading() {
+        val acc = accountState.value
+        val next = !acc.masterLiveRealMoney
+        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Configure KRAKEN_API_KEY and KRAKEN_API_SECRET in AI Studio Secrets to activate master real money execution."
+            _statusBanner.value = msg
+            showNoticePopup("Kraken Live Keys Required", "MASTER LIVE SWITCH", msg, "WARNING")
+            return
+        }
+        viewModelScope.launch {
+            val updates = mapOf<String, Any>(
+                "masterLiveRealMoney" to next,
+                "cryptoBotLiveRealMoney" to next,
+                "expertBotLiveRealMoney" to next
+            )
+            firestoreRepo.updateAccountFields(updates)
+            KrakenExchangeClient.setLiveModeEnabled(appContext, next)
+            _krakenLiveMode.value = next
+            val msg = if (next) {
+                "MASTER LIVE ACTIVATED • Both Crypto Bot & Expert Bot trading REAL MONEY on Kraken."
+            } else {
+                "MASTER PAPER ACTIVATED • All bots reverted to simulated paper trading."
+            }
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = if (next) "Master Real Money Live" else "Master Paper Simulation",
+                categoryTag = "MASTER LIVE SWITCH",
+                body = msg,
+                accentType = if (next) "SUCCESS" else "INFO"
+            )
+        }
+    }
+
+    fun transferToBotWallet(targetBot: BotFundingSource, amountUsd: Double) {
+        val acc = accountState.value
+        val amount = BotAccountLedger.round2(amountUsd.coerceAtLeast(1.0))
+        if (acc.cashUsd < amount) {
+            val msg = "Insufficient Main Cash (\$${"%.2f".format(acc.cashUsd)}) to transfer \$${"%.2f".format(amount)}."
+            _statusBanner.value = msg
+            showNoticePopup("Insufficient Cash", "WALLET TRANSFER", msg, "WARNING")
+            return
+        }
+        viewModelScope.launch {
+            val newMain = BotAccountLedger.round2(acc.cashUsd - amount)
+            val updates = mutableMapOf<String, Any>("cashUsd" to newMain)
+            when (targetBot) {
+                BotFundingSource.CRYPTO_BOT -> {
+                    val newBot = BotAccountLedger.round2(acc.cryptoBotCashUsd + amount)
+                    updates["cryptoBotCashUsd"] = newBot
+                }
+                BotFundingSource.EXPERT_BOT -> {
+                    val newBot = BotAccountLedger.round2(acc.expertBotCashUsd + amount)
+                    updates["expertBotCashUsd"] = newBot
+                }
+                BotFundingSource.DESK -> {}
+            }
+            firestoreRepo.updateAccountFields(updates)
+            _statusBanner.value = "Transferred \$${"%.2f".format(amount)} to ${targetBot.label} Wallet"
+        }
+    }
+
+    fun rebalanceBotWalletsEvenly() {
+        val acc = accountState.value
+        val totalTradable = BotAccountLedger.totalTradableUsdIncludingBots(acc)
+        if (totalTradable < 3.0) return
+        viewModelScope.launch {
+            val third = BotAccountLedger.round2(totalTradable / 3.0)
+            val updates = mapOf<String, Any>(
+                "cashUsd" to third,
+                "cryptoBotCashUsd" to third,
+                "expertBotCashUsd" to third
+            )
+            firestoreRepo.updateAccountFields(updates)
+            _statusBanner.value = "Rebalanced capital evenly: \$${"%.2f".format(third)} each across Main, Crypto Bot, and Expert Bot wallets."
+        }
+    }
+
+    fun applyAccountUpdates(updates: Map<String, Any>) {
+        if (updates.isEmpty()) return
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(updates)
+        }
     }
 
     fun syncKrakenLiveBalances() {
@@ -705,7 +1362,7 @@ class TradingViewModel(
                 }
                 _quotesMap.value = updatedMap
                 _last5mSyncEpochSec.value = System.currentTimeMillis() / 1000L
-                _last1mSyncLabel.value = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                _last1mSyncLabel.value = TimeFmt.time()
                 _next1mRefreshSec.value = 60
 
                 evaluateLimitOrders(updatedMap)
@@ -758,16 +1415,37 @@ class TradingViewModel(
                     growthHorizon = _cryptoGrowthHorizon.value
                 )
 
+                refreshAiBotWatchlist()
+                refreshTradeDiscoverySetups()
+
                 checkDailyBaselineAndLossGuardrail(account, equityUsd)
 
                 if (logEquity && positionsState.value.isNotEmpty()) {
-                    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    val stamp = TimeFmt.time()
                     firestoreRepo.logEquityPoint(
                         equityUsd = equityUsd,
                         cashUsd = cashUsd,
                         holdingsUsd = holdingsUsd,
                         timeLabel = stamp
                     )
+                }
+
+                // Automatic 6-Hour Deep Learning Telemetry Snapshot & Download
+                if (DeepLearningAnalyticsExportManager.isSixHourSnapshotDue(appContext)) {
+                    try {
+                        DeepLearningAnalyticsExportManager.generateAndSaveSixHourSnapshot(
+                            context = appContext,
+                            account = account,
+                            positions = positionsState.value,
+                            quotesMap = updatedMap,
+                            trades = tradesState.value,
+                            equityHistory = equityHistoryState.value,
+                            dlTelemetryMap = _dlTelemetryMap.value,
+                            growthHorizon = _deskGrowthHorizon.value,
+                            triggerSource = "AUTO_6H_TIMER"
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
 
                 if (!_isAiBusy.value) {
@@ -801,7 +1479,7 @@ class TradingViewModel(
     }
 
     private suspend fun checkDailyBaselineAndLossGuardrail(account: UserAccount, currentEquityUsd: Double) {
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val today = TimeFmt.date()
         if (account.dailyDate != today) {
             firestoreRepo.updateAccountFields(
                 mapOf(
@@ -869,9 +1547,28 @@ class TradingViewModel(
                 }
             }
 
-            // 2. Fixed Stop-Loss and Take-Profit Auto-Sell
-            if (!account.autoSellEnabled || pos.entryPriceUsd <= 0.0) continue
+            // 2. Target Gain Take-Profit and Stop-Loss Auto-Sell
+            if (pos.entryPriceUsd <= 0.0) continue
             val pnlPct = ((curPrice - pos.entryPriceUsd) / pos.entryPriceUsd) * 100.0
+            val effTargetGainPct = when {
+                pos.targetGainPct > 0.0 -> pos.targetGainPct
+                account.autoSellEnabled && account.autoSellTargetPct > 0.0 -> account.autoSellTargetPct
+                else -> 0.0
+            }
+
+            if (effTargetGainPct > 0.0 && pnlPct >= effTargetGainPct) {
+                executeSellOrderInternal(
+                    symbol = pos.symbol,
+                    priceUsd = curPrice,
+                    sellAll = true,
+                    orderType = "TARGET_GAIN",
+                    confidence = pos.aiConfidence,
+                    reason = "Target Gain Sell Triggered (${"%+.2f".format(pnlPct)}% >= +${"%.2f".format(effTargetGainPct)}%)"
+                )
+                continue
+            }
+
+            if (!account.autoSellEnabled) continue
             val effStopPct = if (pos.customStopLossPct > 0.0) pos.customStopLossPct else account.stopLossPct
 
             if (pnlPct <= -abs(effStopPct)) {
@@ -882,15 +1579,6 @@ class TradingViewModel(
                     orderType = "STOP_LOSS",
                     confidence = pos.aiConfidence,
                     reason = "Auto-Sell Stop-Loss (${"%+.2f".format(pnlPct)}% <= -${"%.2f".format(effStopPct)}%)"
-                )
-            } else if (account.autoSellTargetPct > 0.0 && pnlPct >= account.autoSellTargetPct) {
-                executeSellOrderInternal(
-                    symbol = pos.symbol,
-                    priceUsd = curPrice,
-                    sellAll = true,
-                    orderType = "TAKE_PROFIT",
-                    confidence = pos.aiConfidence,
-                    reason = "Auto-Sell Target (${"%+.2f".format(pnlPct)}% >= +${"%.2f".format(account.autoSellTargetPct)}%)"
                 )
             }
         }
@@ -913,7 +1601,7 @@ class TradingViewModel(
             }
 
             if (triggered) {
-                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val stamp = TimeFmt.time()
                 firestoreRepo.updatePriceAlert(
                     alert.id,
                     mapOf(
@@ -1059,7 +1747,7 @@ class TradingViewModel(
             100.0
         }
 
-        val (allowedUsd, restrictedByCryptoShield) = BotAccountLedger.allowedUsdForBuy(
+        val (allowedUsd, _) = BotAccountLedger.allowedUsdForBuy(
             account = account,
             source = fundingSource,
             isStockPurchase = isStock,
@@ -1076,20 +1764,14 @@ class TradingViewModel(
         val cappedByBuyLimit = desiredCostUsd > account.maxBuyTrade && account.maxBuyTrade <= maxAffordable
         val allocationUsd = min(desiredCostUsd, min(account.maxBuyTrade, maxAffordable))
         if (allocationUsd < 1.0) {
-            if (restrictedByCryptoShield) {
-                val msg = "Crypto-to-Stock Shield (${effPotential.roundToInt()}% <= 80%): Crypto proceeds/Crypto Bot funds in ${availInfo.sourceLabel} are held back from buying stock $symbol until gain potential exceeds 80%."
-                _statusBanner.value = msg
-                showNoticePopup("Crypto-to-Stock Shield ($symbol)", "80% GAIN SHIELD", msg, accentType = "WARNING", symbol = symbol)
+            val vaultNote = if (account.lockedGainsVaultUsd > 0.0) {
+                " (Vault Reserve \$${"%.2f".format(account.lockedGainsVaultUsd)} is locked & non-tradable)"
             } else {
-                val vaultNote = if (account.lockedGainsVaultUsd > 0.0) {
-                    " (Vault Reserve \$${"%.2f".format(account.lockedGainsVaultUsd)} is locked & non-tradable)"
-                } else {
-                    ""
-                }
-                val msg = "Insufficient tradable USD in ${availInfo.sourceLabel} (\$${"%.2f".format(allowedUsd)}) or order below \$1.00 minimum.$vaultNote"
-                _statusBanner.value = msg
-                showNoticePopup("Buy Order Rejected ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
+                ""
             }
+            val msg = "Insufficient tradable USD in Main Wallet (\$${"%.2f".format(allowedUsd)}) or order below \$1.00 minimum.$vaultNote"
+            _statusBanner.value = msg
+            showNoticePopup("Buy Order Rejected ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
             return false
         }
 
@@ -1100,7 +1782,12 @@ class TradingViewModel(
         var tradeMode = "PAPER"
         var krakenTxTag = ""
 
-        val isKrakenLiveCrypto = _krakenLiveMode.value && MarketCatalog.isCryptoSymbol(symbol)
+        val isBotLiveBuy = when (fundingSource) {
+            BotFundingSource.CRYPTO_BOT -> account.cryptoBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.EXPERT_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.DESK -> account.masterLiveRealMoney || _krakenLiveMode.value
+        }
+        val isKrakenLiveCrypto = isBotLiveBuy && MarketCatalog.isCryptoSymbol(symbol)
         if (isKrakenLiveCrypto) {
             try {
                 val orderRes = krakenClient.submitMarketOrder(
@@ -1177,7 +1864,7 @@ class TradingViewModel(
             )
         )
 
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val stamp = TimeFmt.dateTime()
         val trailNote = if (trailArmed) " +TS -${"%.2f".format(effTrailPct)}% (trig ${FormatUtils.formatPriceUsd(newTrigger)})" else ""
         firestoreRepo.recordTrade(
             symbol = symbol,
@@ -1245,6 +1932,61 @@ class TradingViewModel(
         }
     }
 
+    fun executeSellPercentage(
+        rawSymbol: String,
+        percent: Double
+    ) {
+        val sym = MarketCatalog.cleanSymbol(rawSymbol)
+        val cleanPct = percent.coerceIn(0.1, 100.0)
+        val pos = positionsState.value.firstOrNull { it.symbol == sym }
+        val heldQty = pos?.quantity ?: 0.0
+        if (heldQty <= 0.0) {
+            _statusBanner.value = "You hold 0 units of $sym to sell."
+            return
+        }
+        val sellAll = cleanPct >= 99.99
+        val unitsToSell = if (sellAll) heldQty else heldQty * (cleanPct / 100.0)
+        executeSellOrder(
+            rawSymbol = sym,
+            customUnits = unitsToSell,
+            sellAll = sellAll,
+            reason = "Sell ${"%.1f".format(cleanPct)}% of shares"
+        )
+    }
+
+    fun setPositionTargetGain(symbol: String, targetGainPct: Double) {
+        val sym = MarketCatalog.cleanSymbol(symbol)
+        val cleanPct = targetGainPct.coerceIn(0.0, 5000.0)
+        viewModelScope.launch {
+            val pos = positionsState.value.firstOrNull { it.symbol == sym }
+            val triggerPrice = if (pos != null && pos.entryPriceUsd > 0.0 && cleanPct > 0.0) {
+                pos.entryPriceUsd * (1.0 + cleanPct / 100.0)
+            } else {
+                0.0
+            }
+            firestoreRepo.updatePositionFields(
+                sym,
+                mapOf(
+                    "targetGainPct" to cleanPct,
+                    "targetGainTriggerUsd" to triggerPrice
+                )
+            )
+            if (cleanPct > 0.0) {
+                val triggerTag = if (triggerPrice > 0.0) " (Trigger ${FormatUtils.formatPriceUsd(triggerPrice)})" else ""
+                _statusBanner.value = "$sym Target Gain Sell armed at +${"%.1f".format(cleanPct)}%$triggerTag."
+                showNoticePopup(
+                    title = "TARGET GAIN SELL ARMED",
+                    categoryTag = "TARGET ORDERS",
+                    body = "Position $sym will automatically sell when price reaches +${"%.1f".format(cleanPct)}% gain${if (triggerPrice > 0.0) " at ${FormatUtils.formatPriceUsd(triggerPrice)}" else ""}. 30% of profits will be diverted into your Vault.",
+                    accentType = "SUCCESS",
+                    symbol = sym
+                )
+            } else {
+                _statusBanner.value = "$sym Target Gain Sell cleared."
+            }
+        }
+    }
+
     private suspend fun executeSellOrderInternal(
         symbol: String,
         priceUsd: Double,
@@ -1294,7 +2036,13 @@ class TradingViewModel(
 
         var tradeMode = "PAPER"
         var krakenTxTag = ""
-        val isKrakenLiveCrypto = _krakenLiveMode.value && MarketCatalog.isCryptoSymbol(symbol)
+        val sellSource = BotAccountLedger.resolveSourceBot(reason)
+        val isBotLiveSell = when (sellSource) {
+            BotFundingSource.CRYPTO_BOT -> account.cryptoBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.EXPERT_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.DESK -> account.masterLiveRealMoney || _krakenLiveMode.value
+        }
+        val isKrakenLiveCrypto = isBotLiveSell && MarketCatalog.isCryptoSymbol(symbol)
         if (isKrakenLiveCrypto) {
             try {
                 val orderRes = krakenClient.submitMarketOrder(
@@ -1322,7 +2070,7 @@ class TradingViewModel(
         val entryBasis = pos?.entryPriceUsd?.takeIf { it > 0.0 } ?: priceUsd
         val realizedPnlUsd = (priceUsd - entryBasis) * qtyToSell - feeUsd
         val vaultDivertUsd = if (realizedPnlUsd > 0.0) {
-            (realizedPnlUsd * 0.10).coerceIn(0.0, netProceedsUsd)
+            (realizedPnlUsd * AiFullControlPreferences.VAULT_RESERVE_RATE).coerceIn(0.0, netProceedsUsd)
         } else {
             0.0
         }
@@ -1361,11 +2109,11 @@ class TradingViewModel(
         )
 
         val vaultReasonTag = if (vaultDivertUsd >= 0.005) {
-            " [10% Vault +\$${"%.2f".format(vaultDivertUsd)} Locked]"
+            " [30% Vault +\$${"%.2f".format(vaultDivertUsd)} Locked]"
         } else {
             ""
         }
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val stamp = TimeFmt.dateTime()
         firestoreRepo.recordTrade(
             symbol = symbol,
             action = "SELL",
@@ -1386,7 +2134,7 @@ class TradingViewModel(
         val msg = "$tradeMode $orderType SELL ${FormatUtils.formatUnits(qtyToSell)} $symbol (\$${"%.2f".format(grossUsd)}, P/L ${"%+.2f".format(realizedPnlUsd)}) @ ${FormatUtils.formatPriceUsd(priceUsd)}$vaultReasonTag$sellLimitTag"
         _statusBanner.value = msg
         val vaultPopupLine = if (vaultDivertUsd > 0.0) {
-            "\n10% Gain Reserved to Non-Tradable Vault: +\$${"%.2f".format(vaultDivertUsd)} (Vault Total: \$${"%.2f".format(newVaultUsd)})"
+            "\n30% Gain Reserved to Non-Tradable Vault: +\$${"%.2f".format(vaultDivertUsd)} (Vault Total: \$${"%.2f".format(newVaultUsd)})"
         } else {
             ""
         }
@@ -1457,7 +2205,7 @@ class TradingViewModel(
                 )
             )
 
-            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val stamp = TimeFmt.dateTime()
             firestoreRepo.recordTrade(
                 symbol = sym,
                 action = "TRAIL-STOP",
@@ -1596,10 +2344,10 @@ class TradingViewModel(
 
     fun resetPaperAccountTo1000() {
         viewModelScope.launch {
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val today = TimeFmt.date()
             firestoreRepo.updateAccountFields(
                 mapOf(
-                    "cashUsd" to 600.0,
+                    "cashUsd" to 1000.0,
                     "cashEur" to 0.0,
                     "cashGbp" to 0.0,
                     "cashJpy" to 0.0,
@@ -1613,8 +2361,8 @@ class TradingViewModel(
                     "dailyLossLimit" to 50.0,
                     "autoTradeEnabled" to false,
                     "jointBotAccountEnabled" to false,
-                    "cryptoBotCashUsd" to 200.0,
-                    "expertBotCashUsd" to 200.0,
+                    "cryptoBotCashUsd" to 0.0,
+                    "expertBotCashUsd" to 0.0,
                     "jointBotCashUsd" to 0.0,
                     "cryptoBotIncomeUsd" to 0.0,
                     "expertBotIncomeUsd" to 0.0,
@@ -1641,152 +2389,9 @@ class TradingViewModel(
                 holdingsUsd = 0.0,
                 timeLabel = "Reset \$1K"
             )
-            val msg = "Paper account reset to \$1,000.00 (\$600 Main Wallet + \$200 Crypto Bot + \$200 Expert Bot; separate bot incomes zeroed)."
+            val msg = "Paper account reset to \$1,000.00 unified Main Wallet cash (bot incomes zeroed)."
             _statusBanner.value = msg
             showNoticePopup("Paper Account Reset (\$1,000)", "PAPER ACCOUNT", msg, accentType = "SUCCESS")
-        }
-    }
-
-    fun toggleJointBotAccount() {
-        viewModelScope.launch {
-            val acc = accountState.value
-            val enableJoint = !acc.jointBotAccountEnabled
-            val updates = mutableMapOf<String, Any>("jointBotAccountEnabled" to enableJoint)
-            val totalBotLiquidity = BotAccountLedger.round2(
-                max(0.0, acc.cryptoBotCashUsd + acc.expertBotCashUsd + acc.jointBotCashUsd)
-            )
-            if (enableJoint) {
-                val mergedProceeds = BotAccountLedger.round2(
-                    min(
-                        BotAccountLedger.totalTradableUsdIncludingBots(acc),
-                        max(acc.cryptoProceedsPoolUsd, acc.cryptoBotCashUsd)
-                    )
-                )
-                updates["jointBotCashUsd"] = totalBotLiquidity
-                updates["cryptoBotCashUsd"] = 0.0
-                updates["expertBotCashUsd"] = 0.0
-                updates["cryptoProceedsPoolUsd"] = mergedProceeds
-            } else {
-                val half = BotAccountLedger.round2(totalBotLiquidity / 2.0)
-                val remainder = BotAccountLedger.round2(max(0.0, totalBotLiquidity - half))
-                val clampedProceeds = BotAccountLedger.round2(
-                    min(acc.cryptoProceedsPoolUsd, half + acc.cashUsd)
-                )
-                updates["cryptoBotCashUsd"] = half
-                updates["expertBotCashUsd"] = remainder
-                updates["jointBotCashUsd"] = 0.0
-                updates["cryptoProceedsPoolUsd"] = clampedProceeds
-            }
-            firestoreRepo.updateAccountFields(updates)
-            val msg = if (enableJoint) {
-                "JOINT BOT ACCOUNT ENABLED (\$${"%.2f".format(totalBotLiquidity)} pooled). Crypto Bot & Expert Bot incomes remain strictly separate, and crypto funds won't buy stocks <= 80% potential."
-            } else {
-                "SEPARATE BOT ACCOUNTS RESTORED (\$${"%.2f".format(totalBotLiquidity)} split into Crypto Bot & Expert Bot accounts)."
-            }
-            _statusBanner.value = msg
-            showActionToast(
-                title = if (enableJoint) "Joint Account Active" else "Separate Bot Accounts",
-                message = msg,
-                accentType = "SUCCESS"
-            )
-        }
-    }
-
-    fun transferWalletToBotAccount(target: String, amountUsd: Double) {
-        viewModelScope.launch {
-            val acc = accountState.value
-            if (target.equals("RECLAIM_EXPERT", ignoreCase = true)) {
-                val reclaim = BotAccountLedger.round2(acc.expertBotCashUsd)
-                if (reclaim < 0.01) {
-                    _statusBanner.value = "Expert / Senate Bot cash is already in Main Wallet."
-                    return@launch
-                }
-                val newMain = BotAccountLedger.round2(acc.cashUsd + reclaim)
-                firestoreRepo.updateAccountFields(
-                    mapOf(
-                        "cashUsd" to newMain,
-                        "expertBotCashUsd" to 0.0
-                    )
-                )
-                val msg = "Reclaimed \$${"%.2f".format(reclaim)} from Expert / Senate Bot pool back into Main Wallet (\$${"%.2f".format(newMain)})."
-                _statusBanner.value = msg
-                showActionToast("Expert Bot Cash Reclaimed", msg, "SUCCESS")
-                return@launch
-            }
-
-            if (target.equals("RECLAIM_TO_WALLET", ignoreCase = true)) {
-                val reclaim = BotAccountLedger.round2(
-                    acc.cryptoBotCashUsd + acc.expertBotCashUsd + acc.jointBotCashUsd
-                )
-                if (reclaim < 0.01) {
-                    _statusBanner.value = "All idle bot account cash is already in Main Wallet."
-                    return@launch
-                }
-                val newMain = BotAccountLedger.round2(acc.cashUsd + reclaim)
-                firestoreRepo.updateAccountFields(
-                    mapOf(
-                        "cashUsd" to newMain,
-                        "cryptoBotCashUsd" to 0.0,
-                        "expertBotCashUsd" to 0.0,
-                        "jointBotCashUsd" to 0.0,
-                        "jointBotAccountEnabled" to false
-                    )
-                )
-                val msg = "Reclaimed \$${"%.2f".format(reclaim)} from bot pools back into Main Wallet (\$${"%.2f".format(newMain)})."
-                _statusBanner.value = msg
-                showActionToast("Bot Funds Reclaimed", msg, "SUCCESS")
-                return@launch
-            }
-
-            if (amountUsd < 1.0) {
-                _statusBanner.value = "Minimum bot transfer is \$1.00 USD."
-                return@launch
-            }
-            val transfer = BotAccountLedger.round2(min(amountUsd, acc.cashUsd))
-            if (transfer < 1.0) {
-                val msg = "Insufficient Main Wallet USD (\$${"%.2f".format(acc.cashUsd)}) to fund bot account."
-                _statusBanner.value = msg
-                showNoticePopup("Insufficient Main Wallet Cash", "BOT TRANSFER", msg, accentType = "WARNING")
-                return@launch
-            }
-
-            val newMain = BotAccountLedger.round2(max(0.0, acc.cashUsd - transfer))
-            val updates = mutableMapOf<String, Any>("cashUsd" to newMain)
-            val destLabel: String
-            when (target.uppercase()) {
-                "CRYPTO" -> {
-                    if (acc.jointBotAccountEnabled) {
-                        updates["jointBotCashUsd"] = BotAccountLedger.round2(acc.jointBotCashUsd + transfer)
-                        destLabel = "Joint Bot Account (Crypto)"
-                    } else {
-                        updates["cryptoBotCashUsd"] = BotAccountLedger.round2(acc.cryptoBotCashUsd + transfer)
-                        destLabel = "Crypto Bot Account"
-                    }
-                }
-                "EXPERT" -> {
-                    if (acc.jointBotAccountEnabled) {
-                        updates["jointBotCashUsd"] = BotAccountLedger.round2(acc.jointBotCashUsd + transfer)
-                        destLabel = "Joint Bot Account (Expert)"
-                    } else {
-                        updates["expertBotCashUsd"] = BotAccountLedger.round2(acc.expertBotCashUsd + transfer)
-                        destLabel = "Expert Bot Account"
-                    }
-                }
-                else -> {
-                    val pooled = BotAccountLedger.round2(
-                        acc.jointBotCashUsd + acc.cryptoBotCashUsd + acc.expertBotCashUsd + transfer
-                    )
-                    updates["jointBotAccountEnabled"] = true
-                    updates["jointBotCashUsd"] = pooled
-                    updates["cryptoBotCashUsd"] = 0.0
-                    updates["expertBotCashUsd"] = 0.0
-                    destLabel = "Joint Bot Account"
-                }
-            }
-            firestoreRepo.updateAccountFields(updates)
-            val msg = "Transferred \$${"%.2f".format(transfer)} Main Wallet -> $destLabel."
-            _statusBanner.value = msg
-            showActionToast("Funded $destLabel", msg, "SUCCESS")
         }
     }
 
@@ -1851,9 +2456,9 @@ class TradingViewModel(
         enteredPin: String = ""
     ) {
         if (!ownerConfirmed) {
-            val msg = "Owner confirmation required: check the owner confirmation box to transfer from the 10% Vault."
+            val msg = "Owner confirmation required: check the owner confirmation box to transfer from the 30% Vault."
             _statusBanner.value = msg
-            showNoticePopup("Owner Confirmation Required", "10% GAINS VAULT", msg, accentType = "WARNING")
+            showNoticePopup("Owner Confirmation Required", "30% GAINS VAULT", msg, accentType = "WARNING")
             return
         }
         viewModelScope.launch {
@@ -1861,14 +2466,14 @@ class TradingViewModel(
             if (acc.biometricLockEnabled && !BiometricSecurityHelper.verifyPin(appContext, enteredPin.trim())) {
                 val msg = "Owner PIN verification failed. Only the account owner can unlock Vault funds."
                 _statusBanner.value = msg
-                showNoticePopup("Owner PIN Required", "10% GAINS VAULT", msg, accentType = "WARNING")
+                showNoticePopup("Owner PIN Required", "30% GAINS VAULT", msg, accentType = "WARNING")
                 return@launch
             }
             val availVault = acc.lockedGainsVaultUsd
             if (availVault < 0.01) {
-                val msg = "Your 10% Gains Vault balance is $0.00. Close profitable trades first to build your reserve."
+                val msg = "Your 30% Gains Vault balance is $0.00. Close profitable trades first to build your reserve."
                 _statusBanner.value = msg
-                showNoticePopup("Vault Empty", "10% GAINS VAULT", msg, accentType = "INFO")
+                showNoticePopup("Vault Empty", "30% GAINS VAULT", msg, accentType = "INFO")
                 return@launch
             }
             if (amountUsd < 0.01) {
@@ -1896,12 +2501,12 @@ class TradingViewModel(
                     fieldKey to newTargetBal
                 )
             )
-            val summary = "Owner transferred $${"%.2f".format(transferUsd)} USD from 10% Gains Vault -> ${targetCurrency.symbol}${"%.2f".format(creditAmount)} ${targetCurrency.code} Wallet. Remaining Vault: $${"%.2f".format(newVaultUsd)}."
+            val summary = "Owner transferred $${"%.2f".format(transferUsd)} USD from 30% Gains Vault -> ${targetCurrency.symbol}${"%.2f".format(creditAmount)} ${targetCurrency.code} Wallet. Remaining Vault: $${"%.2f".format(newVaultUsd)}."
             _statusBanner.value = summary
             showNoticePopup(
                 title = "Owner Vault Transfer Complete",
                 categoryTag = "VAULT TRANSFER",
-                body = "$summary\n\nAll automated bots remain permanently blocked from touching Vault reserves.",
+                body = "$summary\n\nAll automated bots remain permanently blocked from touching Vault reserves unless you apply the Weekly AI Reinvest Plan.",
                 accentType = "SUCCESS"
             )
         }
@@ -2045,7 +2650,7 @@ class TradingViewModel(
                 )
             )
 
-            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val stamp = TimeFmt.dateTime()
             val exchangeReason = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> $sym$krakenTxTag"
             firestoreRepo.recordTrade(
                 symbol = sym,
@@ -2264,7 +2869,7 @@ class TradingViewModel(
                         )
                     }
                     if (filled) {
-                        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                        val stamp = TimeFmt.dateTime()
                         firestoreRepo.updateLimitOrder(
                             order.id,
                             mapOf(
@@ -2321,32 +2926,87 @@ class TradingViewModel(
         }
     }
 
+    private var preKillAutoTradeEnabled: Boolean = true
+
     fun toggleKillSwitch() {
+        val acc = accountState.value
+        if (acc.killSwitchActive) {
+            resumeTradingDesk(restoreAutoTrade = true)
+        } else {
+            activateKillSwitch()
+        }
+    }
+
+    fun activateKillSwitch() {
         viewModelScope.launch {
             val acc = accountState.value
-            val nowKilled = !acc.killSwitchActive
-            val updates = mutableMapOf<String, Any>("killSwitchActive" to nowKilled)
-            if (nowKilled) {
-                updates["autoTradeEnabled"] = false
-            } else {
-                AutoTradeCoordinator.startIfEnabled(appContext)
-            }
+            preKillAutoTradeEnabled = acc.autoTradeEnabled
+            val updates = mutableMapOf<String, Any>(
+                "killSwitchActive" to true,
+                "autoTradeEnabled" to false
+            )
             firestoreRepo.updateAccountFields(updates)
-            val msg = if (nowKilled) {
-                "KILL SWITCH ACTIVE: Auto-trading halted. Tap UNLOCK to resume."
-            } else {
-                "KILL SWITCH CLEARED: Trading desk unlocked."
-            }
+            val msg = "KILL SWITCH ACTIVE: Trading desk paused. Hit by accident? Tap 'TURN BACK ON' anytime to instantly resume."
             _statusBanner.value = msg
-            showNoticePopup(
-                title = if (nowKilled) "Trading Kill Switch Activated" else "Trading Desk Unlocked",
+            val popup = SystemNoticePopup(
+                title = "Trading Kill Switch Activated",
                 categoryTag = "SECURITY GUARD",
-                body = msg,
-                accentType = if (nowKilled) "ERROR" else "SUCCESS"
+                body = "Trading has been halted.\n\nDid you hit this by accident? Tap 'TURN BACK ON NOW' below to immediately unlock your trading desk and resume all automated trading without losing your settings.",
+                accentType = "WARNING"
+            )
+            showNoticePopup(
+                title = popup.title,
+                categoryTag = popup.categoryTag,
+                body = popup.body,
+                accentType = popup.accentType,
+                bypassFilter = true
+            )
+            showActionToast(
+                title = "Kill Switch Activated",
+                message = "Hit by accident? Tap to turn trading back on immediately",
+                accentType = "WARNING",
+                linkedPopup = popup
             )
             if (acc.pushAlertsEnabled) {
                 AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Security", msg)
             }
+        }
+    }
+
+    fun resumeTradingDesk(restoreAutoTrade: Boolean = true) {
+        viewModelScope.launch {
+            val shouldRestoreAuto = restoreAutoTrade || preKillAutoTradeEnabled || _fullAiControlEnabled.value
+            val updates = mutableMapOf<String, Any>(
+                "killSwitchActive" to false,
+                "autoTradeEnabled" to shouldRestoreAuto
+            )
+            firestoreRepo.updateAccountFields(updates)
+            if (shouldRestoreAuto) {
+                AutoTradeCoordinator.startIfEnabled(appContext)
+                if (_fullAiControlEnabled.value) {
+                    runPreAssessmentFullControlSweepNow()
+                }
+            }
+            val msg = "TRADING DESK RESTORED: Kill switch turned off and trading resumed."
+            _statusBanner.value = msg
+            val activeNotice = _activeNoticePopup.value
+            if (activeNotice != null && (activeNotice.categoryTag.contains("SECURITY", ignoreCase = true) ||
+                    activeNotice.title.contains("Kill Switch", ignoreCase = true))
+            ) {
+                dismissNoticePopup()
+            }
+            showActionToast(
+                title = "Trading Desk Resumed",
+                message = "Kill switch turned off. All bots and trading active.",
+                accentType = "SUCCESS"
+            )
+            showNoticePopup(
+                title = "Trading Desk Unlocked",
+                categoryTag = "SECURITY GUARD",
+                body = "Kill switch successfully turned off. Your trading desk, automated bots, and safety stops are fully active again.",
+                accentType = "SUCCESS",
+                bypassFilter = true
+            )
         }
     }
 
@@ -2385,6 +3045,13 @@ class TradingViewModel(
             )
             _dlTelemetryMap.value = _dlTelemetryMap.value + (sym to dlTelemetry)
 
+            val plainSummary = SimpleAiOutlookHelper.buildFromTelemetry(
+                symbol = sym,
+                telemetry = dlTelemetry,
+                quote = quote,
+                position = pos
+            )
+
             if (!fuseWithGemini) {
                 val localDecision = AiDecisionResult(
                     action = dlTelemetry.neuralSignal,
@@ -2393,19 +3060,24 @@ class TradingViewModel(
                     rewardPct = dlTelemetry.optimalTakeProfitPct,
                     rewardToRisk = dlTelemetry.rewardToRisk,
                     suggestedUsd = dlTelemetry.suggestedUsd,
-                    plan = dlTelemetry.tacticalSummary,
-                    riskNote = "Vol Regime: ${dlTelemetry.volatilityRegime} (${"%.1f".format(dlTelemetry.annualizedVolPct)}% ann. vol) • Half-Kelly ${"%.1f".format(dlTelemetry.kellyAllocationPct)}%",
-                    reason = "DL MLP [${_deskGrowthHorizon.value.label}] (${"%.1f".format(dlTelemetry.trainingAccuracyPct)}% val acc): P(Bull)=${(dlTelemetry.bullishProb * 100).roundToInt()}%, ST=${dlTelemetry.shortTermScorePct}/100, LT=${dlTelemetry.longTermScorePct}/100.",
+                    plan = plainSummary.simplePlan,
+                    riskNote = plainSummary.whatAiSees,
+                    reason = plainSummary.simpleWhyBullets.joinToString(" • "),
                     timeLabel = dlTelemetry.timeLabel,
-                    shortTermOutlook = "Short-Term Score ${dlTelemetry.shortTermScorePct}/100 (${"%+.2f".format(dlTelemetry.projectedShortTermPct)}%)",
-                    longTermOutlook = "Long-Term Score ${dlTelemetry.longTermScorePct}/100 (${"%+.1f".format(dlTelemetry.projectedLongTermPct)}%)",
-                    deepReasoningSteps = dlTelemetry.deepReasoningSteps,
+                    shortTermOutlook = plainSummary.shortTermSimple,
+                    longTermOutlook = plainSummary.longTermSimple,
+                    deepReasoningSteps = plainSummary.simpleWhyBullets,
                     growthHorizonLabel = _deskGrowthHorizon.value.label
                 )
                 saveAiDecisionToPosition(sym, localDecision)
                 _statusBanner.value =
-                    "DL AGENT ($sym • ${_deskGrowthHorizon.value.shortBadge}): ${dlTelemetry.neuralSignal} • ST ${dlTelemetry.shortTermScorePct} / LT ${dlTelemetry.longTermScorePct}"
+                    "TRAINING AI ($sym): ${plainSummary.plainVerdict} (${plainSummary.confidencePct}% confidence) • ${plainSummary.simplePlan}"
                 return@launch
+            }
+
+            if (_fullAiControlEnabled.value && !account.killSwitchActive) {
+                val preReport = applyPreAssessmentFullControlTuning()
+                runTrainingAiOnPreAssessmentResultsInternal(preReport, executeTrades = true)
             }
 
             askGeminiForSymbol(sym)
@@ -2683,7 +3355,7 @@ class TradingViewModel(
                     if (ok) buysFilled++
                 }
             }
-            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val stamp = TimeFmt.time()
             _profitBotLogs.value = (listOf("[$stamp] Cloned ${profile.investorName} ($buysFilled buys, $${"%.0f".format(deployBudget)})") + _profitBotLogs.value).take(25)
             _statusBanner.value = "Cloned ${profile.investorName} portfolio ($buysFilled positions funded)."
         }
@@ -2694,7 +3366,11 @@ class TradingViewModel(
         executeTrades: Boolean = true,
         fromBackgroundTimer: Boolean = false
     ) {
-        val profile = InvestorPortfoliosCatalog.findProfile(investorId)
+        if (_fullAiControlEnabled.value) {
+            applyPreAssessmentFullControlTuning()
+        }
+        val effectiveInvestorId = if (_fullAiControlEnabled.value) _activeInvestorId.value else investorId
+        val profile = InvestorPortfoliosCatalog.findProfile(effectiveInvestorId)
         _activeInvestorId.value = profile.id
         ProfitFirstBotPreferences.setActiveInvestorId(appContext, profile.id)
 
@@ -2820,7 +3496,7 @@ class TradingViewModel(
                     }
                 }
 
-                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val stamp = TimeFmt.time()
                 val logLine = if (executedNotes.isNotEmpty()) {
                     "[$stamp] ${profile.investorName} Profit-Bot: ${executedNotes.joinToString(" -> ")}"
                 } else {
@@ -2897,6 +3573,319 @@ class TradingViewModel(
                 }
             }
         }
+    }
+
+    fun refreshAiBotWatchlist() {
+        val quotes = _quotesMap.value
+        val positions = positionsState.value
+        val account = accountState.value
+        val totalEq = totalEquityInUsd(account, positions, quotes)
+        val items = mutableListOf<AiBotWatchlistItem>()
+
+        // 1. Outside-portfolio crypto opportunities found by Crypto Bot & Prometheus
+        val cryptoOutside = listOf("SOL", "ADA", "DOT", "AVAX", "NEAR", "AAVE", "ARB", "LINK", "DOGE")
+        for (sym in cryptoOutside) {
+            val q = quotes[sym] ?: continue
+            val dl = _dlTelemetryMap.value[sym] ?: PrometheusTradingAgent.runOnlineTrainingAndInference(
+                quote = q,
+                position = null,
+                account = account,
+                totalEquityUsd = totalEq,
+                availableCashUsd = account.cryptoBotCashUsd.takeIf { it > 0.0 } ?: account.cashUsd
+            )
+            if (dl.gainPotentialPct >= 58 || dl.bullishProb >= 0.46) {
+                items.add(
+                    AiBotWatchlistItem(
+                        symbol = sym,
+                        name = q.sourceName,
+                        category = "CRYPTO",
+                        priceUsd = q.priceUsd,
+                        change24hPct = q.change24hPct,
+                        addedByBot = "Crypto Bot & Prometheus",
+                        potentialPct = dl.gainPotentialPct,
+                        shortTermScorePct = dl.shortTermScorePct,
+                        longTermScorePct = dl.longTermScorePct,
+                        reason = "Momentum breakout candidate with ${dl.gainPotentialPct}% potential & +${"%.1f".format(Locale.US, dl.optimalTakeProfitPct)}% target.",
+                        isFractionalSupported = true,
+                        addedTimeLabel = TimeFmt.time()
+                    )
+                )
+            }
+        }
+
+        // 2. Outside-portfolio stock opportunities found by Expert Bot & Prometheus
+        val stockOutside = listOf("NVDA", "PLTR", "TSLA", "AAPL", "MSFT", "AMD", "AMZN", "GOOGL", "META", "COST")
+        for (sym in stockOutside) {
+            val q = quotes[sym] ?: continue
+            val dl = _dlTelemetryMap.value[sym] ?: PrometheusTradingAgent.runOnlineTrainingAndInference(
+                quote = q,
+                position = null,
+                account = account,
+                totalEquityUsd = totalEq,
+                availableCashUsd = account.expertBotCashUsd.takeIf { it > 0.0 } ?: account.cashUsd
+            )
+            if (dl.gainPotentialPct >= 58 || dl.bullishProb >= 0.46) {
+                items.add(
+                    AiBotWatchlistItem(
+                        symbol = sym,
+                        name = q.sourceName,
+                        category = "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = q.change24hPct,
+                        addedByBot = "Expert Bot & Prometheus",
+                        potentialPct = dl.gainPotentialPct,
+                        shortTermScorePct = dl.shortTermScorePct,
+                        longTermScorePct = dl.longTermScorePct,
+                        reason = "Long/short term secular leader with R:R ${"%.2f".format(Locale.US, dl.rewardToRisk)}x & ${dl.gainPotentialPct}% potential.",
+                        isFractionalSupported = true,
+                        addedTimeLabel = TimeFmt.time()
+                    )
+                )
+            }
+        }
+
+        _aiBotWatchlist.value = items.sortedByDescending { it.potentialPct }
+    }
+
+    fun executeFractionalBuyFromWatchlist(
+        symbol: String,
+        customUsdAmount: Double = 25.0,
+        fundingSource: BotFundingSource = BotFundingSource.DESK
+    ) {
+        viewModelScope.launch {
+            val asset = MarketCatalog.findAsset(symbol)
+            firestoreRepo.upsertPositionIfAbsent(symbol, asset.name, asset.category)
+            executeBuyOrder(
+                rawSymbol = symbol,
+                customUsdAmount = customUsdAmount,
+                reason = "[AI-BOT WATCHLIST • ${fundingSource.label}] Fractional share purchase ($${"%.2f".format(Locale.US, customUsdAmount)})"
+            )
+        }
+    }
+
+    fun setCryptoTradeHorizon(horizon: CryptoTradeHorizon) {
+        val updated = _cryptoBotConfig.value.copy(tradeHorizon = horizon)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        _statusBanner.value = "Crypto Bot trade horizon set to ${horizon.label}."
+    }
+
+    fun toggleCryptoAllowLongTrades() {
+        val updated = _cryptoBotConfig.value.copy(allowLongTrades = !_cryptoBotConfig.value.allowLongTrades)
+        _cryptoBotConfig.value = updated
+        CryptoFastBotPreferences.save(appContext, updated)
+        val stateLabel = if (updated.allowLongTrades) "ENABLED" else "DISABLED"
+        _statusBanner.value = "Crypto Bot long trades $stateLabel."
+    }
+
+    fun refreshTradeDiscoverySetups() {
+        val quotes = _quotesMap.value
+        val setups = mutableListOf<TradeDiscoverySetup>()
+
+        for (asset in MarketCatalog.ALL_ASSETS) {
+            val q = quotes[asset.symbol] ?: continue
+            val rsi = q.rsi14 ?: 50.0
+            val volRatio = q.volumeRatio
+            val chg = q.change24hPct
+            val dl = _dlTelemetryMap.value[asset.symbol]
+
+            val isCrypto = MarketCatalog.isCryptoSymbol(asset.symbol)
+            val basePotential = dl?.gainPotentialPct ?: ((chg * 4.0) + (volRatio * 20.0)).roundToInt().coerceIn(40, 95)
+            val rr = dl?.rewardToRisk ?: if (chg >= 0.0) 2.1 else 1.4
+            val winProb = dl?.let { (it.bullishProb * 100).roundToInt() } ?: if (chg >= 0.0) 65 else 48
+
+            // 1. SWING TRADES
+            if (rsi in 38.0..66.0 && volRatio >= 0.85) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.SWING,
+                        targetGainPct = if (isCrypto) 8.5 else 6.2,
+                        stopLossPct = if (isCrypto) 2.8 else 2.1,
+                        rewardToRisk = max(1.8, rr),
+                        winProbabilityPct = max(55, winProb),
+                        potentialScorePct = basePotential,
+                        rationale = "Healthy RSI ${"%.1f".format(Locale.US, rsi)} with sustained ${"%.2f".format(Locale.US, volRatio)}x volume. Ideal multi-day swing momentum setup.",
+                        catalystTag = "SWING MOMENTUM",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 2. DAY & SCALPS
+            if (volRatio >= 1.05 || abs(chg) >= 1.2) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.DAY_SCALP,
+                        targetGainPct = if (isCrypto) 2.6 else 1.8,
+                        stopLossPct = if (isCrypto) 1.2 else 0.9,
+                        rewardToRisk = 2.1,
+                        winProbabilityPct = winProb,
+                        potentialScorePct = basePotential,
+                        rationale = "High intraday liquidity and fast movement. Tight stops allow rapid scalping cycles.",
+                        catalystTag = "DAY SCALP",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 3. LONG RUNNERS
+            if (basePotential >= 68 || asset.symbol in listOf("NVDA", "PLTR", "MSFT", "BTC", "SOL", "ETH", "AAPL")) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.LONG_RUNNER,
+                        targetGainPct = if (isCrypto) 22.0 else 14.5,
+                        stopLossPct = if (isCrypto) 4.5 else 3.2,
+                        rewardToRisk = max(2.5, rr),
+                        winProbabilityPct = max(60, winProb),
+                        potentialScorePct = max(75, basePotential),
+                        rationale = "Secular category leader with massive structural tailwinds and multi-quarter compounding outlook.",
+                        catalystTag = "SECULAR LEADER",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 4. BREAKOUTS
+            if (volRatio >= 1.20 && chg >= 1.0) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.BREAKOUT,
+                        targetGainPct = if (isCrypto) 11.0 else 7.8,
+                        stopLossPct = if (isCrypto) 2.9 else 2.0,
+                        rewardToRisk = max(2.2, rr),
+                        winProbabilityPct = max(58, winProb),
+                        potentialScorePct = basePotential + 5,
+                        rationale = "Strong volume surge (${"%.2f".format(Locale.US, volRatio)}x) pushing price through resistance levels.",
+                        catalystTag = "VOLUME BREAKOUT",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 5. DIP BUYS
+            if (rsi <= 44.0 || chg <= -1.4) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.DIP_BUY,
+                        targetGainPct = if (isCrypto) 7.5 else 5.2,
+                        stopLossPct = if (isCrypto) 2.4 else 1.8,
+                        rewardToRisk = 2.4,
+                        winProbabilityPct = 62,
+                        potentialScorePct = 78,
+                        rationale = "Oversold RSI condition (${"%.1f".format(Locale.US, rsi)}) primed for mean-reversion snapback.",
+                        catalystTag = "OVERSOLD BOUNCE",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 6. DEFENSIVE VALUE
+            if (asset.symbol in listOf("BRK-B", "COST", "JPM", "WMT", "SPY", "GLD", "V", "UNH", "BTC")) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.DEFENSIVE_VALUE,
+                        targetGainPct = 5.0,
+                        stopLossPct = 1.9,
+                        rewardToRisk = 2.6,
+                        winProbabilityPct = 72,
+                        potentialScorePct = 70,
+                        rationale = "Deep moat, fortress balance sheet and defensive anchor against market turbulence.",
+                        catalystTag = "FORTRESS MOAT",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = true
+                    )
+                )
+            }
+
+            // 7. FRACTIONAL BUDGET TRADES
+            setups.add(
+                TradeDiscoverySetup(
+                    symbol = asset.symbol,
+                    name = asset.name,
+                    category = if (isCrypto) "CRYPTO" else "STOCK",
+                    priceUsd = q.priceUsd,
+                    change24hPct = chg,
+                    archetype = TradeArchetype.FRACTIONAL,
+                    targetGainPct = 6.0,
+                    stopLossPct = 2.0,
+                    rewardToRisk = 3.0,
+                    winProbabilityPct = 64,
+                    potentialScorePct = basePotential,
+                    rationale = "Invest any custom amount ($10, $25, $50) with instant fractional unit execution.",
+                    catalystTag = "FRACTIONAL SHARE",
+                    volumeRatio = volRatio,
+                    rsi14 = rsi,
+                    isFractionalAvailable = true
+                )
+            )
+
+            // 8. SHORT HEDGE
+            if (rsi >= 72.0 || chg >= 4.5 || (dl != null && dl.bearishProb > 0.60)) {
+                setups.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = q.priceUsd,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.SHORT_HEDGE,
+                        targetGainPct = 5.5,
+                        stopLossPct = 2.2,
+                        rewardToRisk = 2.5,
+                        winProbabilityPct = 59,
+                        potentialScorePct = 68,
+                        rationale = "Overextended upside (RSI ${"%.1f".format(Locale.US, rsi)}) creates favorable risk-reward for downside protection.",
+                        catalystTag = "OVERBOUGHT HEDGE",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi,
+                        isFractionalAvailable = false
+                    )
+                )
+            }
+        }
+
+        _tradeDiscoveryList.value = setups.sortedByDescending { it.potentialScorePct }
     }
 
     fun computeLivePnlSummary(
@@ -3069,6 +4058,9 @@ class TradingViewModel(
     }
 
     fun runCryptoFastBotCycle(fromTimer: Boolean = false) {
+        if (_fullAiControlEnabled.value) {
+            applyPreAssessmentFullControlTuning()
+        }
         val cfg = _cryptoBotConfig.value
         viewModelScope.launch {
             val account = accountState.value
@@ -3134,7 +4126,7 @@ class TradingViewModel(
                 }
             }
 
-            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val stamp = TimeFmt.time()
             val topSig = signals.firstOrNull()
             val logEntry = if (events.isNotEmpty()) {
                 "[$stamp] ${cfg.strategy.label}: ${events.joinToString(" | ")}"
@@ -3187,7 +4179,7 @@ class TradingViewModel(
             }
             val msg = "Flattened $closedCount crypto position(s)."
             _statusBanner.value = msg
-            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val stamp = TimeFmt.time()
             _cryptoBotLogs.value = (listOf("[$stamp] FLATTENED $closedCount crypto positions") + _cryptoBotLogs.value).take(25)
         }
     }
@@ -3264,13 +4256,22 @@ class TradingViewModel(
                 val rsiStr = quote.rsi14?.let { "%.1f".format(it) } ?: "N/A"
                 val confPct = (decision.confidence * 100).roundToInt()
 
+                val plainVerdict = SimpleAiOutlookHelper.plainActionLabel(decision.action)
+                val simplePlanText = SimpleAiOutlookHelper.simplifyRawAiText(
+                    rawText = decision.plan,
+                    action = decision.action,
+                    symbol = sym,
+                    rewardPct = decision.rewardPct,
+                    riskPct = decision.riskPct
+                )
+
                 _advisorHeadline.value =
-                    "AI SUMMARY ($sym • ${horizon.shortBadge}): ${decision.action} ($confPct% confidence)\n" +
-                        "Suggested Trade: \$${"%.2f".format(decision.suggestedUsd)} • Target +${"%.1f".format(decision.rewardPct)}% / Stop -${"%.1f".format(decision.riskPct)}%\n" +
-                        "Plan: ${decision.plan}"
+                    "EASY AI ADVISORY ($sym): $plainVerdict ($confPct% confidence)\n" +
+                        "Suggested Amount: \$${"%.2f".format(decision.suggestedUsd)} • Profit Goal +${"%.1f".format(decision.rewardPct)}% / Safety Stop -${"%.1f".format(decision.riskPct)}%\n" +
+                        "Simple Plan: $simplePlanText"
 
                 _statusBanner.value =
-                    "AI SIGNAL ($sym • ${horizon.shortBadge}): ${decision.action} ($confPct% conf • Target +${"%.1f".format(decision.rewardPct)}%)"
+                    "EASY AI OUTLOOK ($sym): $plainVerdict ($confPct% confidence • Profit Goal +${"%.1f".format(decision.rewardPct)}%)"
 
                 val fullBody = buildString {
                     appendLine("Horizon Focus: ${horizon.label} (${horizon.category.label})")
@@ -3411,6 +4412,17 @@ class TradingViewModel(
                 showNoticePopup("Kill Switch Active", "SECURITY GUARD", msg, accentType = "WARNING")
             }
             return
+        }
+        if (_fullAiControlEnabled.value) {
+            val preReport = applyPreAssessmentFullControlTuning()
+            if (positionsState.value.isEmpty()) {
+                viewModelScope.launch {
+                    for (sym in preReport.suggestedActionSymbols) {
+                        val asset = MarketCatalog.findAsset(sym)
+                        firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                    }
+                }
+            }
         }
         val positions = positionsState.value
         if (positions.isEmpty()) {
@@ -3589,7 +4601,7 @@ class TradingViewModel(
             try {
                 val items = buildScreenerItems()
                 val text = aiRepo.analyzeMarketScreener(items, growthHorizon = _deskGrowthHorizon.value, context = appContext)
-                val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val stamp = TimeFmt.time()
                 _screenerAiSummary.value = "GEMINI TOP 10 PICKS ($stamp)\n$text"
                 _statusBanner.value = "Gemini Top 10 Momentum Screener completed."
                 showNoticePopup(

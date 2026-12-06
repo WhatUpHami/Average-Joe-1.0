@@ -32,10 +32,7 @@ data class KrakenBalanceSnapshot(
 )
 
 class KrakenExchangeClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = HttpClients.shared
 ) {
     companion object {
         private const val KRAKEN_BASE_URL = "https://api.kraken.com"

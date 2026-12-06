@@ -87,10 +87,10 @@ object CustomApiPreferences {
     fun getCustomAiKey(ctx: Context) = get(ctx, KEY_CUSTOM_KEY)
     fun getCustomAiModel(ctx: Context) = get(ctx, KEY_CUSTOM_MODEL, "gpt-4o")
 
-    fun isDualModelEnabled(ctx: Context): Boolean = get(ctx, KEY_DUAL_MODEL_ENABLED, "false").toBoolean()
+    fun isDualModelEnabled(ctx: Context): Boolean = get(ctx, KEY_DUAL_MODEL_ENABLED, "true").toBoolean()
     fun setDualModelEnabled(ctx: Context, enabled: Boolean) = save(ctx, KEY_DUAL_MODEL_ENABLED, enabled.toString())
 
-    fun getSecondaryAiProvider(ctx: Context) = get(ctx, KEY_SECONDARY_AI_PROVIDER, "anthropic")
+    fun getSecondaryAiProvider(ctx: Context) = get(ctx, KEY_SECONDARY_AI_PROVIDER, "gemini_critic")
     fun setSecondaryAiProvider(ctx: Context, provider: String) = save(ctx, KEY_SECONDARY_AI_PROVIDER, provider)
 }
 
@@ -109,11 +109,6 @@ fun CustomApiKeysCard(
     var openAiKey by remember { mutableStateOf(CustomApiPreferences.getOpenAiKey(context)) }
     var anthropicKey by remember { mutableStateOf(CustomApiPreferences.getAnthropicKey(context)) }
     var deepSeekKey by remember { mutableStateOf(CustomApiPreferences.getDeepSeekKey(context)) }
-    var customUrl by remember { mutableStateOf(CustomApiPreferences.getCustomAiUrl(context)) }
-    var customKey by remember { mutableStateOf(CustomApiPreferences.getCustomAiKey(context)) }
-    var customModel by remember { mutableStateOf(CustomApiPreferences.getCustomAiModel(context)) }
-    var alpacaKey by remember { mutableStateOf(CustomApiPreferences.getAlpacaKey(context)) }
-    var alpacaSecret by remember { mutableStateOf(CustomApiPreferences.getAlpacaSecret(context)) }
     var savedFeedback by remember { mutableStateOf(false) }
 
     Surface(
@@ -172,7 +167,10 @@ fun CustomApiKeysCard(
                 }
                 Switch(
                     checked = dualModelEnabled,
-                    onCheckedChange = { dualModelEnabled = it },
+                    onCheckedChange = {
+                        dualModelEnabled = it
+                        CustomApiPreferences.setDualModelEnabled(context, it)
+                    },
                     colors = SwitchDefaults.colors(checkedThumbColor = SeafoamCyan, checkedTrackColor = SeafoamCyan.copy(alpha = 0.4f)),
                     modifier = Modifier.testTag("switch_dual_model")
                 )
@@ -194,7 +192,7 @@ fun CustomApiKeysCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val providers = listOf(
-                    "gemini" to "Google Gemini",
+                    "gemini" to "Gemini 4 Hydrogen (Built-In)",
                     "openai" to "OpenAI GPT-4o",
                     "anthropic" to "Claude 3.5",
                     "deepseek" to "DeepSeek R1",
@@ -203,7 +201,10 @@ fun CustomApiKeysCard(
                 for ((id, label) in providers) {
                     FilterChip(
                         selected = activeProvider == id,
-                        onClick = { activeProvider = id },
+                        onClick = {
+                            activeProvider = id
+                            CustomApiPreferences.setActiveAiProvider(context, id)
+                        },
                         label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SeafoamCyan.copy(alpha = 0.25f),
@@ -230,15 +231,18 @@ fun CustomApiKeysCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val secProviders = listOf(
+                        "gemini_critic" to "Gemini 3.5 Risk Critic (Built-In)",
                         "anthropic" to "Claude 3.5 Sonnet",
                         "openai" to "OpenAI GPT-4o",
-                        "deepseek" to "DeepSeek R1",
-                        "gemini" to "Google Gemini"
+                        "deepseek" to "DeepSeek R1"
                     )
                     for ((id, label) in secProviders) {
                         FilterChip(
                             selected = secondaryProvider == id,
-                            onClick = { secondaryProvider = id },
+                            onClick = {
+                                secondaryProvider = id
+                                CustomApiPreferences.setSecondaryAiProvider(context, id)
+                            },
                             label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Color(0xFFFFB74D).copy(alpha = 0.25f),

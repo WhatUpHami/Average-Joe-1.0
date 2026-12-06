@@ -523,7 +523,22 @@ fun InvestorPortfoliosScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SnowTextPrimary
                                         )
-                                         if (profitBotReport.plans.isNotEmpty()) {
+                                        if (profitBotReport.plans.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "SIMPLE AI OUTLOOK (WHAT THE BOT WILL DO):",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SeafoamCyan,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            for (plan in profitBotReport.plans.take(3)) {
+                                                Text(
+                                                    text = "• ${com.example.data.SimpleAiOutlookHelper.simplifyExpertBotPlan(plan)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SnowTextPrimary
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.height(6.dp))
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -551,16 +566,6 @@ fun InvestorPortfoliosScreen(
                                                         }
                                                     }
                                                 }
-                                            }
-                                        }
-                                        if (profitBotReport.cryptoProtectedNotes.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            for (note in profitBotReport.cryptoProtectedNotes) {
-                                                Text(
-                                                    text = "Shield (>80% Rule): $note",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = HoneyAmber
-                                                )
                                             }
                                         }
                                     }
@@ -661,6 +666,8 @@ fun InvestorPortfoliosScreen(
                         summary = expertBotPnlSummary,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
+                        selectedInterval = selectedPnlInterval,
+                        onSelectInterval = { selectedPnlInterval = it },
                         onOpenTickerWindow = onOpenStockDetail,
                         onRefreshLivePull = onRefreshLivePull
                     )

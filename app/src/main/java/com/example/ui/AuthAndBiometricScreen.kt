@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -150,7 +151,8 @@ fun GoogleSignInGateScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(OceanBgApp)
-            .padding(20.dp),
+            .systemBarsPadding()
+            .padding(top = 28.dp, bottom = 20.dp, start = 20.dp, end = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -423,41 +425,6 @@ fun GoogleSignInGateScreen(
     }
 }
 
-@Composable
-private fun FeatureRowBadge(
-    badge: String,
-    badgeColor: androidx.compose.ui.graphics.Color,
-    text: String
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .width(78.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(badgeColor.copy(alpha = 0.16f))
-                .border(1.dp, badgeColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = badge,
-                style = MaterialTheme.typography.labelSmall,
-                color = badgeColor,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = SnowTextPrimary,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
 
 @Composable
 fun BiometricOrPinLockScreen(

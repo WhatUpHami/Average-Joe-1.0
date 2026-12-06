@@ -109,12 +109,9 @@ fun CryptoFastBotScreen(
     onSelectCryptoGrowthHorizon: (GrowthHorizonOption) -> Unit = {}
 ) {
     var activeSubTab by remember { mutableStateOf(CryptoBotSubTab.SIGNALS_BOT) }
+    var selectedPnlInterval by remember { mutableStateOf(PnlViewInterval.LIVE) }
 
     val heldCrypto = positions.filter { MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 }
-    val heldCryptoUsd = heldCrypto.sumOf { pos ->
-        val px = quotesMap[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
-        pos.quantity * px
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -173,6 +170,8 @@ fun CryptoFastBotScreen(
                 summary = cryptoBotPnlSummary,
                 displayCurrency = displayCurrency,
                 fxRates = fxRates,
+                selectedInterval = selectedPnlInterval,
+                onSelectInterval = { selectedPnlInterval = it },
                 onOpenTickerWindow = onOpenCoinWindow,
                 onRefreshLivePull = onRefreshLivePull
             )
@@ -859,6 +858,15 @@ private fun CryptoSignalCard(
             )
 
             Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = com.example.data.SimpleAiOutlookHelper.simplifyCryptoSignal(signal),
+                style = MaterialTheme.typography.bodySmall,
+                color = SnowTextPrimary,
+                fontWeight = FontWeight.Medium
+            )
+
+            Spacer(modifier = Modifier.height(2.dp))
 
             Text(
                 text = "Score ${signal.score}/100 • RSI ${"%.0f".format(signal.rsi14)} • DL Bull ${signal.dlBullishPct}% • Vol ${"%.1f".format(signal.volumeRatio)}x",

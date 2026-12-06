@@ -1,7 +1,7 @@
 package com.example.data
 
 import android.content.Context
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -35,7 +35,8 @@ data class ProfitBotTradePlan(
     val confidence: Double,
     val reason: String,
     val gainPotentialPct: Int = 50,
-    val usedCryptoFunds: Boolean = false
+    val usedCryptoFunds: Boolean = false,
+    val isOutsidePortfolioFractional: Boolean = false
 )
 
 data class ProfitBotReport(
@@ -145,8 +146,8 @@ data class ExpertBotPreset(
 object ExpertBotPresetCatalog {
     val PRESETS = listOf(
         ExpertBotPreset(
-            id = "buffett_shield",
-            name = "Buffett Shield Bot",
+            id = "buffett_value",
+            name = "Buffett Value Bot",
             subtitle = "Conservative • Quality moat dip accumulation",
             investorId = "buffett",
             aggression = BotAggressionLevel.CONSERVATIVE,
@@ -273,11 +274,8 @@ object ProfitFirstDlBotEngine {
     ): ProfitBotReport {
         val fundingAvail = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT)
         val basketSymbols = profile.holdings.map { it.symbol }
-        val opportunisticSymbols = if (allowCrossMarketAlpha) {
-            listOf("BTC", "NVDA", "SOL", "TSLA", "PLTR", "ETH", "AAPL", "QQQ")
-        } else {
-            emptyList()
-        }
+        // Scan high-gain long/short term leaders outside the base portfolio for fractional investments
+        val opportunisticSymbols = listOf("NVDA", "PLTR", "TSLA", "AAPL", "MSFT", "AMD", "AMZN", "GOOGL", "META", "COST", "SPY", "QQQ", "BTC", "ETH", "SOL")
         val candidateSymbols = (basketSymbols + opportunisticSymbols).distinct()
 
         data class ScoredCandidate(
@@ -345,7 +343,6 @@ object ProfitFirstDlBotEngine {
 
         val sortedByProfit = scored.sortedByDescending { it.profitScore }
         val plans = ArrayList<ProfitBotTradePlan>()
-        val protectedNotes = ArrayList<String>()
 
         // 1. Sell any held assets turning Bearish or trailing severely behind top profit alpha
         val topLeader = sortedByProfit.firstOrNull()
@@ -362,35 +359,18 @@ object ProfitFirstDlBotEngine {
             BotAggressionLevel.TURBO_MAX -> -0.02
         }
 
-        var reclaimedNonCryptoCash = 0.0
-        var reclaimedCryptoCash = 0.0
+        var reclaimedCash = 0.0
         for (cand in sortedByProfit) {
             if (cand.heldValueUsd < 5.0) continue
-            val isHeldCrypto = MarketCatalog.isCryptoSymbol(cand.symbol)
             val isBearish = cand.dl.bearishProb > cand.dl.bullishProb + bearishEdgeGate || cand.dl.predictedReturnPct < -0.25
             val severelyUnderperformsLeader = topLeader != null &&
                 topLeader.symbol != cand.symbol &&
                 (topLeader.profitScore - cand.profitScore) >= rotationGapRequired &&
                 cand.dl.bullishProb < 0.46
 
-            // Guardrail: do not rotate held crypto into a stock unless that stock's gain potential > 80%
-            val leaderIsStock = topLeader != null && !MarketCatalog.isCryptoSymbol(topLeader.symbol)
-            if (isHeldCrypto && !isBearish && severelyUnderperformsLeader && leaderIsStock &&
-                topLeader!!.dl.gainPotentialPct <= BotAccountLedger.CRYPTO_FOR_STOCK_MIN_GAIN_POTENTIAL_PCT
-            ) {
-                protectedNotes.add(
-                    "Kept ${cand.symbol} (crypto protected: ${topLeader.symbol} potential ${topLeader.dl.gainPotentialPct}% <= 80%)"
-                )
-                continue
-            }
-
             if (isBearish || severelyUnderperformsLeader) {
                 val sellUsd = min(cand.heldValueUsd, account.maxSellTrade)
-                if (isHeldCrypto) {
-                    reclaimedCryptoCash += sellUsd
-                } else {
-                    reclaimedNonCryptoCash += sellUsd
-                }
+                reclaimedCash += sellUsd
                 plans.add(
                     ProfitBotTradePlan(
                         symbol = cand.symbol,
@@ -412,11 +392,8 @@ object ProfitFirstDlBotEngine {
             }
         }
 
-        // 2. Deploy capital into top Profit-Alpha leaders, respecting the >80% crypto-for-stock rule
-        val baseNonCryptoPool = min(availableCashUsd, fundingAvail.nonCryptoUsd)
-        val baseCryptoPool = max(0.0, availableCashUsd - baseNonCryptoPool)
-        var budgetNonCryptoLeft = max(0.0, (baseNonCryptoPool + reclaimedNonCryptoCash * 0.85) * aggression.capitalDeployPct)
-        var budgetCryptoLeft = max(0.0, (baseCryptoPool + reclaimedCryptoCash * 0.85) * aggression.capitalDeployPct)
+        // 2. Deploy capital from unified Main Wallet into top Profit-Alpha leaders
+        var budgetLeft = max(0.0, (availableCashUsd + reclaimedCash * 0.85) * aggression.capitalDeployPct)
 
         val minBullAdvantage = when (aggression) {
             BotAggressionLevel.CONSERVATIVE -> 0.06
@@ -430,10 +407,16 @@ object ProfitFirstDlBotEngine {
             BotAggressionLevel.AGGRESSIVE -> 3
             BotAggressionLevel.TURBO_MAX -> 3
         }
+        // Filter with strict win-to-loss ratio criteria: high mathematical expectation & tight downside
         val topBuys = sortedByProfit
             .filter {
-                (it.dl.bullishProb >= it.dl.bearishProb + minBullAdvantage) &&
-                    (it.dl.predictedReturnPct > (if (aggression == BotAggressionLevel.CONSERVATIVE) 0.1 else -0.35))
+                val rsiVal = it.quote.rsi14 ?: 50.0
+                val highWinRatioExpected = it.dl.rewardToRisk >= 1.45 &&
+                    (it.dl.bullishProb >= it.dl.bearishProb + max(0.04, minBullAdvantage)) &&
+                    it.dl.gainPotentialPct >= 60 &&
+                    rsiVal <= 72.0 &&
+                    it.dl.predictedReturnPct > 0.0
+                highWinRatioExpected
             }
             .take(maxBuysCount + 2)
 
@@ -441,22 +424,7 @@ object ProfitFirstDlBotEngine {
         var addedBuys = 0
         for ((rank, cand) in topBuys.withIndex()) {
             if (addedBuys >= maxBuysCount) break
-            val isStock = !MarketCatalog.isCryptoSymbol(cand.symbol)
-            val unlockedBy80Rule = cand.dl.gainPotentialPct > BotAccountLedger.CRYPTO_FOR_STOCK_MIN_GAIN_POTENTIAL_PCT
-            val eligibleBudget = if (!isStock || unlockedBy80Rule) {
-                budgetNonCryptoLeft + budgetCryptoLeft
-            } else {
-                budgetNonCryptoLeft
-            }
-
-            if (eligibleBudget < 2.0) {
-                if (isStock && !unlockedBy80Rule && budgetCryptoLeft >= 2.0) {
-                    protectedNotes.add(
-                        "Shielded crypto cash from ${cand.symbol} (Gain Pot ${cand.dl.gainPotentialPct}% <= 80%)"
-                    )
-                }
-                continue
-            }
+            if (budgetLeft < 2.0) continue
 
             val weightShare = when {
                 topBuys.size == 1 -> 1.0
@@ -464,24 +432,15 @@ object ProfitFirstDlBotEngine {
                 rank == 1 -> 0.30
                 else -> 0.18
             }
-            val rawBuy = min(singleBuyCap, eligibleBudget * weightShare)
+            val rawBuy = min(singleBuyCap, budgetLeft * weightShare)
             val buyUsd = ((rawBuy * 100.0).roundToInt() / 100.0).coerceAtLeast(0.0)
             if (buyUsd >= 2.0) {
-                val spendFromNonCrypto = min(budgetNonCryptoLeft, buyUsd)
-                val spendFromCrypto = max(0.0, buyUsd - spendFromNonCrypto)
-                budgetNonCryptoLeft = max(0.0, budgetNonCryptoLeft - spendFromNonCrypto)
-                budgetCryptoLeft = max(0.0, budgetCryptoLeft - spendFromCrypto)
-                val touchedCrypto = spendFromCrypto > 0.01
-
-                if (isStock && touchedCrypto) {
-                    protectedNotes.add(
-                        "Unlocked crypto funds for ${cand.symbol}: Gain Pot ${cand.dl.gainPotentialPct}% > 80%"
-                    )
-                }
-
+                budgetLeft = max(0.0, budgetLeft - buyUsd)
                 addedBuys++
-                val sourceTag = if (cand.inBasePortfolio) profile.investorName else "Cross-Market Alpha"
-                val effTrail = (cand.dl.optimalTrailStopPct * aggression.trailWidthMultiplier).coerceIn(1.2, 8.5)
+                val isOutside = !cand.inBasePortfolio
+                val sourceTag = if (cand.inBasePortfolio) profile.investorName else "Outside Portfolio Fractional Alpha"
+                // Tighter trailing stop ensures high win-to-loss ratio by cutting losers fast
+                val effTrail = (cand.dl.optimalTrailStopPct * aggression.trailWidthMultiplier).coerceIn(1.2, 3.8)
                 plans.add(
                     ProfitBotTradePlan(
                         symbol = cand.symbol,
@@ -491,10 +450,15 @@ object ProfitFirstDlBotEngine {
                         profitScore = (cand.profitScore * 10.0).roundToInt() / 10.0,
                         expectedReturnPct = cand.dl.predictedReturnPct,
                         bullishProbPct = (cand.dl.bullishProb * 100.0).roundToInt(),
-                        confidence = max(cand.dl.confidence, if (aggression == BotAggressionLevel.CONSERVATIVE) 0.65 else 0.55),
+                        confidence = max(cand.dl.confidence, if (aggression == BotAggressionLevel.CONSERVATIVE) 0.68 else 0.58),
                         gainPotentialPct = cand.dl.gainPotentialPct,
-                        usedCryptoFunds = touchedCrypto,
-                        reason = "#${rank + 1} [${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] ($sourceTag) • Pot ${cand.dl.gainPotentialPct}% • Trail -${"%.1f".format(effTrail)}%"
+                        usedCryptoFunds = false,
+                        isOutsidePortfolioFractional = isOutside,
+                        reason = if (cand.inBasePortfolio) {
+                            "#${rank + 1} [${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] (${profile.investorName}) • Pot ${cand.dl.gainPotentialPct}% • Trail -${"%.1f".format(effTrail)}%"
+                        } else {
+                            "#${rank + 1} [PROMETHEUS • OUTSIDE FRACTIONAL] ($sourceTag) • Pot ${cand.dl.gainPotentialPct}% • R:R ${"%.2f".format(cand.dl.rewardToRisk)}x • Trail -${"%.1f".format(effTrail)}%"
+                        }
                     )
                 )
             }
@@ -502,15 +466,14 @@ object ProfitFirstDlBotEngine {
 
         val topSym = topBuys.firstOrNull()?.symbol ?: profile.holdings.first().symbol
         val projRet = ((topBuys.map { it.dl.optimalTakeProfitPct }.average().takeIf { !it.isNaN() } ?: 4.2) * aggression.takeProfitMultiplier)
-        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val stamp = TimeFmt.time()
 
-        val shieldNote = if (protectedNotes.isNotEmpty()) " • ${protectedNotes.first()}" else ""
         val summary = if (plans.isEmpty()) {
-            "[${aggression.label} • ${growthHorizon.shortBadge}] Positions optimal for ${profile.investorName} (${botMode.label}).$shieldNote"
+            "[${aggression.label} • ${growthHorizon.shortBadge}] Positions optimal for ${profile.investorName} (${botMode.label})."
         } else {
             val buysCount = plans.count { it.action == "BUY" }
             val sellsCount = plans.count { it.action == "SELL" }
-            "[${aggression.label} • ${growthHorizon.shortBadge}] Targeting $topSym (${botMode.label}): $buysCount buys, $sellsCount rotations.$shieldNote"
+            "[${aggression.label} • ${growthHorizon.shortBadge}] Targeting $topSym (${botMode.label}): $buysCount buys, $sellsCount rotations."
         }
 
         return ProfitBotReport(
@@ -521,7 +484,7 @@ object ProfitFirstDlBotEngine {
             headlineSummary = summary,
             plans = plans,
             timeLabel = stamp,
-            cryptoProtectedNotes = protectedNotes.distinct()
+            cryptoProtectedNotes = emptyList()
         )
     }
 }

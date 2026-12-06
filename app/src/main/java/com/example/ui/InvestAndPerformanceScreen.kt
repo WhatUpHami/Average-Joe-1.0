@@ -38,7 +38,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
+import com.example.data.EquityPoint
 import com.example.data.FormatUtils
+import com.example.data.LivePnlSummary
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
@@ -65,6 +67,8 @@ fun InvestAndPerformanceScreen(
     positions: List<PortfolioPosition>,
     quotesMap: Map<String, MarketQuoteSummary>,
     trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint> = emptyList(),
+    livePnlSummary: LivePnlSummary? = null,
     fxRates: Map<String, Double>,
     last5mSyncEpochSec: Long,
     totalCashUsd: Double,
@@ -99,6 +103,8 @@ fun InvestAndPerformanceScreen(
 
     var activeSubTab by remember { mutableStateOf("HOLDINGS") } // HOLDINGS or PERF
     var holdingsFilter by remember { mutableStateOf("ALL") } // ALL, CRYPTO, STOCKS, GAINS, LOSSES, TECH & AI, ETFS
+    var selectedPnlInterval by remember { mutableStateOf(PnlViewInterval.LIVE) }
+    var selectedPnlFilter by remember { mutableStateOf("ALL") }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
     LaunchedEffect(Unit) {
@@ -446,6 +452,32 @@ fun InvestAndPerformanceScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (livePnlSummary != null) {
+                    livePnlSummaryItems(
+                        summary = livePnlSummary,
+                        trades = trades,
+                        equityHistory = equityHistory,
+                        totalEquityUsd = totalEquityUsd,
+                        selectedInterval = selectedPnlInterval,
+                        onSelectInterval = { selectedPnlInterval = it },
+                        selectedFilter = selectedPnlFilter,
+                        displayCurrency = displayCurrency,
+                        fxRates = fxRates,
+                        onSelectFilter = { selectedPnlFilter = it },
+                        onOpenTickerWindow = onOpenStockDetail
+                    )
+                }
+
+                item {
+                    DeepLearningTelemetryCard(
+                        account = account,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        trades = trades,
+                        equityHistory = equityHistory
+                    )
+                }
+
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),

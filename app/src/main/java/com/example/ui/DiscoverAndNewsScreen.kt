@@ -42,16 +42,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
 import com.example.data.AccountAssetTotals
 import com.example.data.FormatUtils
 import com.example.data.MarketCatalog
+import com.example.data.MarketDataRepository
 import com.example.data.MarketNewsItem
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.PriceAlert
 import com.example.data.ScreenerItem
 import com.example.data.SupportedCurrency
+import com.example.data.TradeArchetype
+import com.example.data.TradeDiscoverySetup
 import com.example.data.TradeRecord
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
@@ -104,17 +111,22 @@ fun DiscoverAndNewsScreen(
     fxRates: Map<String, Double> = emptyMap(),
     last1mSyncLabel: String = "Live 1m",
     next1mRefreshSec: Int = 60,
-    onRemoveSymbol: (String) -> Unit = {}
+    onRemoveSymbol: (String) -> Unit = {},
+    tradeDiscoveryList: List<TradeDiscoverySetup> = emptyList()
 ) {
-    var activeSubTab by remember { mutableStateOf("WATCHLIST") } // WATCHLIST, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
+    var activeSubTab by remember { mutableStateOf("WATCHLIST") } // WATCHLIST, DISCOVER_TRADES, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
+    var selectedTradeArchetype by remember { mutableStateOf(TradeArchetype.ALL) }
+    var selectedDiscoveryMarket by remember { mutableStateOf("ALL") } // ALL, CRYPTO, STOCK
 
     // Alert creation form state
     var alertSymbolInput by remember { mutableStateOf("BTC") }
     var alertCondition by remember { mutableStateOf("PRICE_ABOVE") }
     var alertThresholdInput by remember { mutableStateOf("98000.0") }
     var alertNoteInput by remember { mutableStateOf("Kraken breakout alert") }
+    var selectedNewsSource by remember { mutableStateOf("ALL") }
+    var showSourcesDirectory by remember { mutableStateOf(false) }
 
     val filteredCatalog = remember(activeSubTab, searchQuery, selectedCategory) {
         val q = searchQuery.trim().uppercase()
@@ -152,6 +164,14 @@ fun DiscoverAndNewsScreen(
                 modifier = Modifier
                     .width(98.dp)
                     .testTag("discover_subtab_watchlist")
+            )
+            DeskActionButton(
+                label = "DISCOVER TRADES",
+                bgColor = if (activeSubTab == "DISCOVER_TRADES") IndigoPrimary else OceanBgCardAlt,
+                onClick = { activeSubTab = "DISCOVER_TRADES" },
+                modifier = Modifier
+                    .width(136.dp)
+                    .testTag("discover_subtab_discover_trades")
             )
             DeskActionButton(
                 label = "CRYPTO",
@@ -213,6 +233,23 @@ fun DiscoverAndNewsScreen(
                         activeSubTab = targetTab
                         selectedCategory = "ALL"
                     }
+                )
+            }
+
+            "DISCOVER_TRADES" -> {
+                DiscoverTradesContent(
+                    discoveryList = tradeDiscoveryList,
+                    quotesMap = quotesMap,
+                    selectedArchetype = selectedTradeArchetype,
+                    onSelectArchetype = { selectedTradeArchetype = it },
+                    selectedMarket = selectedDiscoveryMarket,
+                    onSelectMarket = { selectedDiscoveryMarket = it },
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onBuy = onBuyWithTrail,
+                    onAskAi = onAskAi,
+                    onOpenDetail = onOpenStockDetail,
+                    onAddSymbol = onAddSymbol
                 )
             }
 
@@ -493,6 +530,14 @@ fun DiscoverAndNewsScreen(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
+                                Text(
+                                    text = com.example.data.SimpleAiOutlookHelper.simplifyScreenerItem(item),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SeafoamCyan
+                                )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
                                 LinearProgressIndicator(
                                     progress = { (item.momentumScore / 100.0).toFloat().coerceIn(0.05f, 1f) },
                                     color = if (item.change24hPct >= 0.0) EmeraldGreen else HoneyAmber,
@@ -670,30 +715,176 @@ fun DiscoverAndNewsScreen(
                         }
                     }
 
-                    // 2. Live Financial News Feed Header
+                    // 2. Live Financial News Feed Header + News Sources Access Hub
+                    val sourceCounts = newsFeed.groupingBy { it.publisher }.eachCount()
+                    val activePublishers = sourceCounts.keys.sorted()
+                    val filteredNewsFeed = if (selectedNewsSource == "ALL") {
+                        newsFeed
+                    } else {
+                        newsFeed.filter { it.publisher.equals(selectedNewsSource, ignoreCase = true) }
+                    }
+                    val totalCatalogSourcesCount = MarketDataRepository.NEWS_SOURCES_CATALOG.size
+                    val combinedUniqueSourceCount = (MarketDataRepository.NEWS_SOURCES_CATALOG.map { it.publisherName } + activePublishers)
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                        .size
+
                     item {
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = OceanBgCard,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(top = 6.dp)
+                                .border(1.dp, SeafoamCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .testTag("news_sources_hub_card")
                         ) {
-                            Text(
-                                text = "LIVE FINANCIAL MARKET NEWS FEED",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = SeafoamCyan
-                            )
-                            DeskActionButton(
-                                label = "REFRESH NEWS",
-                                bgColor = OceanBgCardAlt,
-                                onClick = onRefreshNews,
-                                modifier = Modifier.width(114.dp)
-                            )
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "LIVE FINANCIAL MARKET NEWS FEED",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SeafoamCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "$combinedUniqueSourceCount Connected News Sources • ${activePublishers.size} Publishers in Feed (${newsFeed.size} Articles)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldGreen,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        DeskActionButton(
+                                            label = if (showSourcesDirectory) "HIDE SOURCES ($totalCatalogSourcesCount)" else "SOURCES ($totalCatalogSourcesCount)",
+                                            bgColor = IndigoPrimary,
+                                            onClick = { showSourcesDirectory = !showSourcesDirectory },
+                                            modifier = Modifier
+                                                .width(118.dp)
+                                                .testTag("toggle_news_sources_button")
+                                        )
+                                        DeskActionButton(
+                                            label = "REFRESH",
+                                            bgColor = OceanBgCardAlt,
+                                            onClick = onRefreshNews,
+                                            modifier = Modifier.width(82.dp)
+                                        )
+                                    }
+                                }
+
+                                if (showSourcesDirectory) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "ACTIVE NEWS FEED SOURCES DIRECTORY ($totalCatalogSourcesCount CONFIGURED FEEDS)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = HoneyAmber,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    for (src in MarketDataRepository.NEWS_SOURCES_CATALOG) {
+                                        val countInFeed = sourceCounts[src.publisherName] ?: 0
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(OceanBgCardAlt)
+                                                .clickable {
+                                                    selectedNewsSource = if (selectedNewsSource.equals(src.publisherName, ignoreCase = true)) {
+                                                        "ALL"
+                                                    } else {
+                                                        src.publisherName
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = src.publisherName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = SnowTextPrimary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${src.category} • ${src.feedType}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SlateTextSecondary
+                                                )
+                                            }
+                                            Text(
+                                                text = "$countInFeed articles",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (countInFeed > 0) EmeraldGreen else SlateTextSecondary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // Interactive Publisher Filter Chips
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val allSelected = selectedNewsSource == "ALL"
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (allSelected) SeafoamCyan else OceanBgCardAlt)
+                                            .clickable { selectedNewsSource = "ALL" }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("news_source_chip_all")
+                                    ) {
+                                        Text(
+                                            text = "ALL SOURCES (${newsFeed.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (allSelected) Color(0xFF04141C) else SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    for (publisher in activePublishers) {
+                                        val isSelected = selectedNewsSource.equals(publisher, ignoreCase = true)
+                                        val count = sourceCounts[publisher] ?: 0
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(if (isSelected) SeafoamCyan else OceanBgCardAlt)
+                                                .border(
+                                                    1.dp,
+                                                    if (isSelected) SeafoamCyan else OceanBorderSubtle,
+                                                    RoundedCornerShape(7.dp)
+                                                )
+                                                .clickable {
+                                                    selectedNewsSource = if (isSelected) "ALL" else publisher
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "$publisher ($count)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isSelected) Color(0xFF04141C) else SnowTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    items(newsFeed, key = { it.id }) { news ->
+                    items(filteredNewsFeed, key = { it.id }) { news ->
                         val sentimentColor = when (news.sentimentTag.uppercase()) {
                             "BULLISH" -> EmeraldGreen
                             "RISK WATCH" -> CoralRed
@@ -712,7 +903,7 @@ fun DiscoverAndNewsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                         AssetLogoIcon(symbol = news.relatedSymbol, size = 22.dp)
                                         Spacer(modifier = Modifier.width(6.dp))
                                         ExchangeTagPill(exchange = MarketCatalog.getExchangeLabel(news.relatedSymbol))
@@ -771,3 +962,552 @@ fun DiscoverAndNewsScreen(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiscoverTradesContent(
+    discoveryList: List<TradeDiscoverySetup>,
+    quotesMap: Map<String, MarketQuoteSummary>,
+    selectedArchetype: TradeArchetype,
+    onSelectArchetype: (TradeArchetype) -> Unit,
+    selectedMarket: String,
+    onSelectMarket: (String) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onBuy: (String) -> Unit,
+    onAskAi: (String) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onAddSymbol: (String) -> Unit
+) {
+    val activeSetups = remember(discoveryList, quotesMap) {
+        if (discoveryList.isNotEmpty()) {
+            discoveryList
+        } else {
+            val list = mutableListOf<TradeDiscoverySetup>()
+            for (asset in MarketCatalog.ALL_ASSETS) {
+                val q = quotesMap[asset.symbol]
+                val px = q?.priceUsd ?: MarketCatalog.getBaselinePrice(asset.symbol)
+                val chg = q?.change24hPct ?: 0.5
+                val rsi = q?.rsi14 ?: 50.0
+                val volRatio = q?.volumeRatio ?: 1.1
+                val isCrypto = MarketCatalog.isCryptoSymbol(asset.symbol)
+
+                list.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = px,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.SWING,
+                        targetGainPct = if (isCrypto) 8.5 else 6.2,
+                        stopLossPct = if (isCrypto) 2.8 else 2.1,
+                        rewardToRisk = 2.4,
+                        winProbabilityPct = 66,
+                        potentialScorePct = 82,
+                        rationale = "Multi-day swing wave with healthy RSI ${"%.1f".format(Locale.US, rsi)} and ${"%.2f".format(Locale.US, volRatio)}x volume.",
+                        catalystTag = "SWING MOMENTUM",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi
+                    )
+                )
+
+                if (volRatio >= 1.05 || abs(chg) >= 1.0) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.DAY_SCALP,
+                            targetGainPct = if (isCrypto) 2.5 else 1.8,
+                            stopLossPct = if (isCrypto) 1.2 else 0.9,
+                            rewardToRisk = 2.1,
+                            winProbabilityPct = 64,
+                            potentialScorePct = 78,
+                            rationale = "High micro volatility and tight spreads, suitable for fast intraday profit capture.",
+                            catalystTag = "DAY SCALP",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi
+                        )
+                    )
+                }
+
+                if (asset.symbol in listOf("NVDA", "PLTR", "MSFT", "BTC", "SOL", "ETH", "AAPL", "AMZN", "META")) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.LONG_RUNNER,
+                            targetGainPct = if (isCrypto) 24.0 else 16.0,
+                            stopLossPct = if (isCrypto) 4.5 else 3.2,
+                            rewardToRisk = 3.2,
+                            winProbabilityPct = 74,
+                            potentialScorePct = 94,
+                            rationale = "Secular AI & crypto compounder with large long-term upside and low drawdown risk.",
+                            catalystTag = "SECULAR LEADER",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi
+                        )
+                    )
+                }
+
+                if (volRatio >= 1.15 && chg >= 0.8) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.BREAKOUT,
+                            targetGainPct = if (isCrypto) 11.5 else 8.2,
+                            stopLossPct = if (isCrypto) 2.9 else 2.0,
+                            rewardToRisk = 2.5,
+                            winProbabilityPct = 68,
+                            potentialScorePct = 88,
+                            rationale = "Volume surge pushing through overhead resistance with momentum confirmation.",
+                            catalystTag = "VOLUME BREAKOUT",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi
+                        )
+                    )
+                }
+
+                if (rsi <= 45.0 || chg <= -1.0) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.DIP_BUY,
+                            targetGainPct = if (isCrypto) 7.8 else 5.4,
+                            stopLossPct = if (isCrypto) 2.2 else 1.6,
+                            rewardToRisk = 2.8,
+                            winProbabilityPct = 70,
+                            potentialScorePct = 85,
+                            rationale = "Oversold condition primed for mean-reversion snapback.",
+                            catalystTag = "OVERSOLD BOUNCE",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi
+                        )
+                    )
+                }
+
+                if (asset.symbol in listOf("BRK-B", "COST", "JPM", "WMT", "SPY", "GLD", "V", "UNH", "BTC")) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.DEFENSIVE_VALUE,
+                            targetGainPct = 5.2,
+                            stopLossPct = 1.8,
+                            rewardToRisk = 2.7,
+                            winProbabilityPct = 76,
+                            potentialScorePct = 80,
+                            rationale = "Defensive anchor with pristine balance sheet and resilient cash flow.",
+                            catalystTag = "FORTRESS MOAT",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi
+                        )
+                    )
+                }
+
+                list.add(
+                    TradeDiscoverySetup(
+                        symbol = asset.symbol,
+                        name = asset.name,
+                        category = if (isCrypto) "CRYPTO" else "STOCK",
+                        priceUsd = px,
+                        change24hPct = chg,
+                        archetype = TradeArchetype.FRACTIONAL,
+                        targetGainPct = 7.0,
+                        stopLossPct = 2.2,
+                        rewardToRisk = 3.1,
+                        winProbabilityPct = 65,
+                        potentialScorePct = 76,
+                        rationale = "Fractional share available: invest any custom dollar amount ($10-$25+).",
+                        catalystTag = "FRACTIONAL SHARE",
+                        volumeRatio = volRatio,
+                        rsi14 = rsi
+                    )
+                )
+
+                if (rsi >= 70.0 || chg >= 3.8) {
+                    list.add(
+                        TradeDiscoverySetup(
+                            symbol = asset.symbol,
+                            name = asset.name,
+                            category = if (isCrypto) "CRYPTO" else "STOCK",
+                            priceUsd = px,
+                            change24hPct = chg,
+                            archetype = TradeArchetype.SHORT_HEDGE,
+                            targetGainPct = 5.5,
+                            stopLossPct = 2.2,
+                            rewardToRisk = 2.5,
+                            winProbabilityPct = 60,
+                            potentialScorePct = 70,
+                            rationale = "Overextended technical setup; attractive for defensive portfolio hedging.",
+                            catalystTag = "OVERBOUGHT HEDGE",
+                            volumeRatio = volRatio,
+                            rsi14 = rsi,
+                            isFractionalAvailable = false
+                        )
+                    )
+                }
+            }
+            list
+        }
+    }
+
+    val filtered = remember(activeSetups, selectedArchetype, selectedMarket, searchQuery) {
+        val q = searchQuery.trim().uppercase()
+        activeSetups.filter { s ->
+            val matchArch = selectedArchetype == TradeArchetype.ALL || s.archetype == selectedArchetype
+            val matchMarket = when (selectedMarket) {
+                "CRYPTO" -> s.category == "CRYPTO"
+                "STOCK" -> s.category == "STOCK"
+                else -> true
+            }
+            val matchQuery = q.isEmpty() ||
+                s.symbol.uppercase().contains(q) ||
+                s.name.uppercase().contains(q) ||
+                s.archetype.label.uppercase().contains(q) ||
+                s.catalystTag.uppercase().contains(q)
+            matchArch && matchMarket && matchQuery
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("discover_trades_list"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = OceanBgCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "DISCOVER TRADE OPPORTUNITIES (ALL TYPES)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Real-time AI scanner filtering setups across Swings, Scalps, Long Runners, Dips, Value, and Hedges.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateTextSecondary
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    CompactDeskInput(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        label = "Search by symbol, trade style, or catalyst",
+                        modifier = Modifier.fillMaxWidth().testTag("discover_trades_search_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (mkt in listOf("ALL" to "All Markets", "CRYPTO" to "Crypto Only", "STOCK" to "Stocks & ETFs")) {
+                            val selected = selectedMarket == mkt.first
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) SeafoamCyan else OceanBgCardAlt)
+                                    .clickable { onSelectMarket(mkt.first) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = mkt.second,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color(0xFF04141C) else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text("SELECT TRADE ARCHETYPE / HORIZON:", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (arch in TradeArchetype.entries) {
+                            val selected = selectedArchetype == arch
+                            val archColor = when (arch) {
+                                TradeArchetype.ALL -> SeafoamCyan
+                                TradeArchetype.SWING -> IndigoPrimary
+                                TradeArchetype.DAY_SCALP -> HoneyAmber
+                                TradeArchetype.LONG_RUNNER -> EmeraldGreen
+                                TradeArchetype.BREAKOUT -> SeafoamCyan
+                                TradeArchetype.DIP_BUY -> EmeraldGreen
+                                TradeArchetype.DEFENSIVE_VALUE -> HoneyAmber
+                                TradeArchetype.FRACTIONAL -> IndigoPrimary
+                                TradeArchetype.SHORT_HEDGE -> CoralRed
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) archColor else OceanBgCardAlt)
+                                    .border(1.dp, if (selected) archColor else OceanBorderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { onSelectArchetype(arch) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("archetype_pill_${arch.id.lowercase()}")
+                            ) {
+                                Text(
+                                    text = arch.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) (if (archColor == SeafoamCyan || archColor == EmeraldGreen) Color(0xFF04141C) else Color.White) else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${filtered.size} OPPORTUNITIES FOUND (${selectedArchetype.label.uppercase()})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = selectedArchetype.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+        }
+
+        items(filtered, key = { "${it.symbol}_${it.archetype.id}" }) { setup ->
+            TradeDiscoveryCard(
+                setup = setup,
+                onBuy = { onBuy(setup.symbol) },
+                onAskAi = { onAskAi(setup.symbol) },
+                onOpenDetail = { onOpenDetail(setup.symbol) },
+                onAddSymbol = { onAddSymbol(setup.symbol) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TradeDiscoveryCard(
+    setup: TradeDiscoverySetup,
+    onBuy: () -> Unit,
+    onAskAi: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onAddSymbol: () -> Unit
+) {
+    val archColor = when (setup.archetype) {
+        TradeArchetype.ALL -> SeafoamCyan
+        TradeArchetype.SWING -> IndigoPrimary
+        TradeArchetype.DAY_SCALP -> HoneyAmber
+        TradeArchetype.LONG_RUNNER -> EmeraldGreen
+        TradeArchetype.BREAKOUT -> SeafoamCyan
+        TradeArchetype.DIP_BUY -> EmeraldGreen
+        TradeArchetype.DEFENSIVE_VALUE -> HoneyAmber
+        TradeArchetype.FRACTIONAL -> IndigoPrimary
+        TradeArchetype.SHORT_HEDGE -> CoralRed
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = OceanBgCard,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(14.dp))
+            .clickable { onOpenDetail() }
+            .testTag("trade_discovery_card_${setup.symbol}_${setup.archetype.id.lowercase()}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    AssetLogoIcon(symbol = setup.symbol, size = 32.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = setup.symbol,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(OceanBgCardAlt)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = setup.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Text(
+                            text = setup.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(archColor.copy(alpha = 0.22f))
+                        .border(1.dp, archColor, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "[${setup.archetype.shortBadge}]",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = archColor,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(OceanBgInput)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = FormatUtils.formatPriceUsd(setup.priceUsd),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${"%+.2f".format(Locale.US, setup.change24hPct)}% (24h)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (setup.change24hPct >= 0.0) EmeraldGreen else CoralRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("TARGET / STOP", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                    Text(
+                        text = "+${"%.1f".format(Locale.US, setup.targetGainPct)}% / -${"%.1f".format(Locale.US, setup.stopLossPct)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("WIN PROB / R:R", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                    Text(
+                        text = "${setup.winProbabilityPct}% • ${"%.1f".format(Locale.US, setup.rewardToRisk)}x R:R",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "• ${setup.rationale}",
+                style = MaterialTheme.typography.bodySmall,
+                color = SnowTextPrimary
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DeskActionButton(
+                    label = "BUY + TRAIL",
+                    bgColor = EmeraldGreen,
+                    textColor = Color(0xFF04141C),
+                    onClick = onBuy,
+                    modifier = Modifier.weight(1.2f).testTag("trade_discovery_buy_${setup.symbol}")
+                )
+                DeskActionButton(
+                    label = "ASK AI",
+                    bgColor = SeafoamCyan,
+                    textColor = Color(0xFF04141C),
+                    onClick = onAskAi,
+                    modifier = Modifier.weight(0.9f).testTag("trade_discovery_ask_ai_${setup.symbol}")
+                )
+                DeskActionButton(
+                    label = "DETAILS",
+                    bgColor = IndigoPrimary,
+                    textColor = Color.White,
+                    onClick = onOpenDetail,
+                    modifier = Modifier.weight(0.9f).testTag("trade_discovery_detail_${setup.symbol}")
+                )
+                DeskActionButton(
+                    label = "+ WATCH",
+                    bgColor = OceanBgCardAlt,
+                    textColor = SeafoamCyan,
+                    onClick = onAddSymbol,
+                    modifier = Modifier.weight(0.9f).testTag("trade_discovery_watch_${setup.symbol}")
+                )
+            }
+        }
+    }
+}
+

@@ -60,6 +60,7 @@ import com.example.data.LimitOrder
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
+import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
@@ -154,7 +155,16 @@ fun TradeDashboardScreen(
     deskGrowthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE,
     onSelectDeskGrowthHorizon: (GrowthHorizonOption) -> Unit = {},
     trades: List<TradeRecord> = emptyList(),
-    onOpenWatchlistTab: () -> Unit = {}
+    onOpenWatchlistTab: () -> Unit = {},
+    fullAiControlEnabled: Boolean = true,
+    onToggleFullAiControl: (Boolean) -> Unit = {},
+    onRunPreAssessmentAndExecuteNow: () -> Unit = {},
+    lastWeeklyVaultAssessEpochSec: Long = 0L,
+    onTrainAndActOnAssessmentNow: (String) -> Unit = {},
+    onRunWeeklyVaultAssessmentNow: () -> Unit = {},
+    onApplyWeeklyVaultReinvestPlan: () -> Unit = {},
+    onSellPercentage: (symbol: String, percent: Double) -> Unit = { _, _ -> },
+    onSetTargetGain: (symbol: String, pct: Double) -> Unit = { _, _ -> }
 ) {
     val displayCurrency = remember(account.displayCurrency) {
         SupportedCurrency.fromCode(account.displayCurrency)
@@ -629,6 +639,8 @@ fun TradeDashboardScreen(
                             onQuickSellUnits = { units, sellAll ->
                                 onExecuteSell(pos.symbol, null, units, sellAll)
                             },
+                            onQuickSellPercent = { pct -> onSellPercentage(pos.symbol, pct) },
+                            onSetTargetGain = { pct -> onSetTargetGain(pos.symbol, pct) },
                             onSetCustomTrail = { pct -> onSetCustomTrail(pos.symbol, pct) },
                             onSetCustomStopLoss = { pct -> onSetCustomStopLoss(pos.symbol, pct) },
                             onAskAi = { onAskAi(pos.symbol) },
@@ -710,6 +722,53 @@ fun TradeDashboardScreen(
 
                 TradeSubTab.AI_RULES -> {
                     item {
+                        SimpleAiPreAssessmentAndControlCard(
+                            account = account,
+                            positions = positions,
+                            quotesMap = quotesMap,
+                            fullAiControlEnabled = fullAiControlEnabled,
+                            isAiBusy = isAiBusy,
+                            displayCurrency = displayCurrency,
+                            fxRates = fxRates,
+                            onToggleFullAiControl = onToggleFullAiControl,
+                            onRunPreAssessmentAndExecuteNow = onRunPreAssessmentAndExecuteNow
+                        )
+                    }
+
+                    item {
+                        val activeDlSym = MarketCatalog.cleanSymbol(deskSymbolInput).ifBlank { selectedDlSymbol }
+                        val activeDl = dlTelemetryMap[activeDlSym]
+                            ?: dlTelemetryMap[selectedDlSymbol]
+                            ?: dlTelemetryMap.values.firstOrNull()
+                        SimpleAdvisoryOutlookCard(
+                            rawAdvisorHeadline = advisorHeadline,
+                            activeSymbol = activeDlSym,
+                            telemetry = activeDl,
+                            quote = quotesMap[activeDlSym],
+                            account = account,
+                            positions = positions,
+                            quotesMap = quotesMap,
+                            trades = trades,
+                            onOpenAdvisorPopup = onOpenAdvisorPopup,
+                            onTrainAndActOnAssessmentNow = { onTrainAndActOnAssessmentNow(activeDlSym) }
+                        )
+                    }
+
+                    item {
+                        WeeklyGainsVaultAiAssessmentCard(
+                            account = account,
+                            positions = positions,
+                            quotesMap = quotesMap,
+                            trades = trades,
+                            displayCurrency = displayCurrency,
+                            fxRates = fxRates,
+                            lastWeeklyAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                            onRunWeeklyVaultAssessmentNow = onRunWeeklyVaultAssessmentNow,
+                            onApplyWeeklyVaultReinvestPlan = onApplyWeeklyVaultReinvestPlan
+                        )
+                    }
+
+                    item {
                         val activeDlSym = MarketCatalog.cleanSymbol(deskSymbolInput).ifBlank { selectedDlSymbol }
                         val activeDl = dlTelemetryMap[activeDlSym]
                             ?: dlTelemetryMap[selectedDlSymbol]
@@ -730,47 +789,6 @@ fun TradeDashboardScreen(
                                 selectedTradeSubTab = TradeSubTab.DESK_CHARTS
                             }
                         )
-                    }
-
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = OceanBgCardAlt,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, IndigoPrimary.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-                                .clickable { onOpenAdvisorPopup() }
-                                .testTag("advisor_headline_card")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = "Deep Learning + Gemini AI Advisor",
-                                    tint = SeafoamCyan,
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = advisorHeadline,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = SnowTextPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "Tap to open full readable AI window",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SeafoamCyan,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
                     }
 
                     item {
@@ -967,6 +985,8 @@ private fun TrackedPositionCard(
     onOpenChartWindow: () -> Unit,
     onQuickBuyUnits: (units: Double, trailPct: Double?) -> Unit,
     onQuickSellUnits: (units: Double?, sellAll: Boolean) -> Unit,
+    onQuickSellPercent: (Double) -> Unit = {},
+    onSetTargetGain: (Double) -> Unit = {},
     onSetCustomTrail: (Double) -> Unit,
     onSetCustomStopLoss: (Double) -> Unit,
     onAskAi: () -> Unit,
@@ -988,6 +1008,11 @@ private fun TrackedPositionCard(
     } else 0.0
 
     var unitInput by remember { mutableStateOf("0.25") }
+    var sellPercentInput by remember { mutableStateOf("50") }
+    var targetGainInput by remember(position.targetGainPct) {
+        val initial = if (position.targetGainPct > 0.0) "%.1f".format(position.targetGainPct) else "10.0"
+        mutableStateOf(initial)
+    }
     var trailInput by remember(position.customTrailingStopPct, account.trailingStopPct) {
         val eff = if (position.customTrailingStopPct > 0.0) position.customTrailingStopPct else account.trailingStopPct
         mutableStateOf("%.1f".format(eff))
@@ -1049,13 +1074,13 @@ private fun TrackedPositionCard(
                                 )
                             }
                         }
-                        val postSuffix = quote?.postMarketPriceUsd?.let { postPx ->
-                            " • Post ${FormatUtils.formatPriceUsd(postPx)}"
-                        }.orEmpty()
+                        val assetName = MarketCatalog.findAsset(sym)?.name ?: position.category
                         Text(
-                            text = "${FormatUtils.formatPriceUsd(priceUsd)} (${"%+.2f".format(chg24h)}%)$postSuffix",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (chg24h >= 0.0) EmeraldGreen else CoralRed
+                            text = assetName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1064,28 +1089,36 @@ private fun TrackedPositionCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(OceanBgCardAlt)
-                            .border(1.dp, SeafoamCyan.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                            .clickable { onOpenChartWindow() }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
-                            .testTag("open_window_$sym")
-                    ) {
+                    // Webull Price & Colored Pill
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "LIVE/POST",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SeafoamCyan,
-                            fontWeight = FontWeight.Bold
+                            text = FormatUtils.formatPriceUsd(priceUsd),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SnowTextPrimary
                         )
+                        val isPos = chg24h >= 0.0
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (isPos) EmeraldGreen else CoralRed)
+                                .clickable { onOpenChartWindow() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${if (isPos) "+" else ""}${"%.2f".format(chg24h)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
 
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(badgeColor)
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
                     ) {
                         val confPct = (position.aiConfidence * 100.0).roundToInt()
                         Text(
@@ -1101,7 +1134,7 @@ private fun TrackedPositionCard(
                             .clip(RoundedCornerShape(8.dp))
                             .background(SeafoamCyan)
                             .clickable { onAskAi() }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
                             .testTag("card_ask_ai_$sym")
                     ) {
                         Text(
@@ -1172,6 +1205,30 @@ private fun TrackedPositionCard(
                 }
             }
 
+            if (position.targetGainPct > 0.0 && heldQty > 0.0) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EmeraldGreen.copy(alpha = 0.14f))
+                        .border(1.dp, EmeraldGreen.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    val targetPx = if (position.targetGainTriggerUsd > 0.0) {
+                        position.targetGainTriggerUsd
+                    } else {
+                        entryPx * (1.0 + position.targetGainPct / 100.0)
+                    }
+                    Text(
+                        text = "🎯 TARGET GAIN ARMED: +${"%.2f".format(position.targetGainPct)}% • Target Exit ${FormatUtils.formatPriceUsd(targetPx)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
 
             // 1M Live Sparkline / Candlestick Chart with Buy Entry Lines
@@ -1189,12 +1246,38 @@ private fun TrackedPositionCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Simplified AI Summary Line
-            Text(
-                text = "AI Outlook: ${position.aiPlan}",
-                style = MaterialTheme.typography.bodySmall,
-                color = SeafoamCyan
-            )
+            // Simplified Plain-English AI Outlook Box
+            val simplePlanText = remember(position.aiPlan, position.aiAction, sym, position.aiRewardPct, position.aiRiskPct) {
+                SimpleAiOutlookHelper.simplifyRawAiText(
+                    rawText = position.aiPlan,
+                    action = position.aiAction,
+                    symbol = sym,
+                    rewardPct = position.aiRewardPct,
+                    riskPct = position.aiRiskPct
+                )
+            }
+            val simpleVerdict = SimpleAiOutlookHelper.plainActionLabel(position.aiAction)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = OceanBgInput,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text(
+                        text = "Simple AI Outlook ($simpleVerdict):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = simplePlanText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SnowTextPrimary
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -1336,6 +1419,214 @@ private fun TrackedPositionCard(
                     },
                     modifier = Modifier.weight(0.65f)
                 )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Sell % of Shares with Box to type in percent & quick presets
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OceanBgCardAlt.copy(alpha = 0.65f))
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SELL % OF SHARES:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val enteredPct = sellPercentInput.toDoubleOrNull() ?: 0.0
+                    val clampedPct = enteredPct.coerceIn(0.0, 100.0)
+                    val previewUnits = heldQty * (clampedPct / 100.0)
+                    val previewUsd = previewUnits * priceUsd
+                    if (heldQty > 0.0 && clampedPct > 0.0) {
+                        Text(
+                            text = "Sell ${FormatUtils.formatUnits(previewUnits)} sh (~${FormatUtils.formatCurrency(previewUsd, displayCurrency, fxRates)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(5.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Presets:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    for (pctOption in listOf("25", "50", "75", "100")) {
+                        val isSelected = sellPercentInput == pctOption
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSelected) CoralRed else OceanBgInput)
+                                .clickable { sellPercentInput = pctOption }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("sell_pct_preset_${pctOption}_$sym")
+                        ) {
+                            Text(
+                                text = "$pctOption%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) Color.White else SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactDeskInput(
+                        value = sellPercentInput,
+                        onValueChange = { sellPercentInput = it },
+                        label = "Type Sell %",
+                        isNumber = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val pctVal = sellPercentInput.toDoubleOrNull() ?: 0.0
+                    val btnLabel = if (pctVal in 0.1..100.0) {
+                        if (pctVal % 1.0 == 0.0) "SELL ${pctVal.toInt()}%" else "SELL ${"%.1f".format(pctVal)}%"
+                    } else "SELL %"
+                    DeskActionButton(
+                        label = btnLabel,
+                        bgColor = CoralRed,
+                        onClick = {
+                            val pct = sellPercentInput.toDoubleOrNull() ?: 0.0
+                            if (pct > 0.0) {
+                                onQuickSellPercent(pct)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("btn_sell_pct_$sym")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Target Gain % Sell Option (Take-Profit Order)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OceanBgCardAlt.copy(alpha = 0.65f))
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "TARGET GAIN % SELL:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val enteredGain = targetGainInput.toDoubleOrNull() ?: 0.0
+                    if (entryPx > 0.0 && enteredGain > 0.0) {
+                        val calcTrigger = entryPx * (1.0 + enteredGain / 100.0)
+                        Text(
+                            text = "Exit @ ${FormatUtils.formatPriceUsd(calcTrigger)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(5.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Presets:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    for (gainOption in listOf("5", "10", "15", "25", "50")) {
+                        val isSelected = targetGainInput == gainOption
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSelected) EmeraldGreen else OceanBgInput)
+                                .clickable { targetGainInput = gainOption }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("gain_preset_${gainOption}_$sym")
+                        ) {
+                            Text(
+                                text = "+$gainOption%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) Color(0xFF04141C) else SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactDeskInput(
+                        value = targetGainInput,
+                        onValueChange = { targetGainInput = it },
+                        label = "Target +Gain%",
+                        isNumber = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DeskActionButton(
+                        label = "SET GAIN",
+                        bgColor = EmeraldGreen,
+                        textColor = Color(0xFF04141C),
+                        onClick = {
+                            val g = targetGainInput.toDoubleOrNull() ?: 0.0
+                            onSetTargetGain(g)
+                        },
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("btn_set_gain_$sym")
+                    )
+                    if (position.targetGainPct > 0.0) {
+                        DeskActionButton(
+                            label = "CLR",
+                            bgColor = OceanBgCardAlt,
+                            onClick = {
+                                onSetTargetGain(0.0)
+                                targetGainInput = "10.0"
+                            },
+                            modifier = Modifier.weight(0.55f)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1567,6 +1858,14 @@ private fun DeepLearningAgentCard(
             if (telemetry != null) {
                 Spacer(modifier = Modifier.height(8.dp))
 
+                SimpleAssetAiOutlookCard(
+                    symbol = symbol,
+                    telemetry = telemetry,
+                    quote = null
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 // 3 Clean, Easy-to-Read Result Tiles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1767,7 +2066,7 @@ private fun DeepLearningAgentCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 DeskActionButton(
-                    label = if (isAiBusy) "ANALYZING..." else "ANALYZE $symbol",
+                    label = if (isAiBusy) "TRAINING..." else "TRAIN & ACT ($symbol)",
                     bgColor = IndigoPrimary,
                     onClick = onTrainAndDecide,
                     modifier = Modifier

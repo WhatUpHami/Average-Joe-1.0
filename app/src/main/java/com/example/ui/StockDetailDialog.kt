@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.DeepLearningTelemetry
@@ -101,7 +102,9 @@ fun StockDetailWindowDialog(
         usdAmount: Double?,
         units: Double?,
         sellAll: Boolean
-    ) -> Unit)? = null
+    ) -> Unit)? = null,
+    onSellPercentage: ((percent: Double) -> Unit)? = null,
+    onSetTargetGain: ((pct: Double) -> Unit)? = null
 ) {
     val asset = remember(symbol) { MarketCatalog.findAsset(symbol) }
     val livePrice = quote?.priceUsd ?: position?.entryPriceUsd?.takeIf { it > 0.0 }
@@ -119,6 +122,13 @@ fun StockDetailWindowDialog(
     var useCandles by remember(symbol) { mutableStateOf(true) }
     var scrubIdx by remember { mutableStateOf<Int?>(null) }
     var selectedFracStr by remember { mutableStateOf("0.25") }
+    var sellPercentInput by remember { mutableStateOf("50") }
+    var targetGainInput by remember(position?.targetGainPct) {
+        val initial = if ((position?.targetGainPct ?: 0.0) > 0.0) {
+            "%.1f".format(position?.targetGainPct ?: 0.0)
+        } else "10.0"
+        mutableStateOf(initial)
+    }
     var showTargetOrderPanel by remember { mutableStateOf(false) }
     var targetSide by remember { mutableStateOf("BUY") }
     var targetPriceInput by remember(symbol) {
@@ -681,53 +691,14 @@ fun StockDetailWindowDialog(
                     }
                 }
 
-                // Simplified Deep Learning Outlook Strip
-                if (dlTelemetry != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    val dlSignalColor = when (dlTelemetry.neuralSignal) {
-                        "BUY" -> EmeraldGreen
-                        "SELL" -> CoralRed
-                        else -> IndigoPrimary
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = OceanBgCardAlt,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, dlSignalColor.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Deep Learning Outlook: ${dlTelemetry.neuralSignal} (${(dlTelemetry.confidence * 100).roundToInt()}% confidence)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = SnowTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Est. Move ${"%+.2f".format(dlTelemetry.predictedReturnPct)}% • Target +${"%.1f".format(dlTelemetry.optimalTakeProfitPct)}% / Stop -${"%.1f".format(dlTelemetry.optimalTrailStopPct)}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SlateTextSecondary
-                                )
-                            }
-                            if ((position?.quantity ?: 0.0) > 0.0) {
-                                val heldVal = (position?.quantity ?: 0.0) * livePrice
-                                Text(
-                                    text = "Held ${FormatUtils.formatCurrency(heldVal, displayCurrency, fxRates)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SeafoamCyan,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
+                // Simplified Plain-English AI & Deep Learning Outlook Card
+                Spacer(modifier = Modifier.height(10.dp))
+                SimpleAssetAiOutlookCard(
+                    symbol = symbol,
+                    telemetry = dlTelemetry,
+                    quote = quote,
+                    position = position
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -801,6 +772,244 @@ fun StockDetailWindowDialog(
                         modifier = Modifier.weight(0.65f)
                     )
                 }
+
+                if ((position?.targetGainPct ?: 0.0) > 0.0 && (position?.quantity ?: 0.0) > 0.0) {
+                    val exitPx = if ((position?.targetGainTriggerUsd ?: 0.0) > 0.0) {
+                        position?.targetGainTriggerUsd ?: 0.0
+                    } else {
+                        entryPriceUsd * (1.0 + (position?.targetGainPct ?: 0.0) / 100.0)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(EmeraldGreen.copy(alpha = 0.14f))
+                            .border(1.dp, EmeraldGreen.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "🎯 TARGET GAIN ARMED: +${"%.2f".format(position?.targetGainPct ?: 0.0)}% • Target Exit ${FormatUtils.formatPriceUsd(exitPx)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (onSellPercentage != null && (position?.quantity ?: 0.0) > 0.0) {
+                    val heldUnits = position?.quantity ?: 0.0
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgInput,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "SELL % OF SHARES:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val enteredPct = sellPercentInput.toDoubleOrNull() ?: 0.0
+                                val clampedPct = enteredPct.coerceIn(0.0, 100.0)
+                                val previewUnits = heldUnits * (clampedPct / 100.0)
+                                val previewUsd = previewUnits * livePrice
+                                if (clampedPct > 0.0) {
+                                    Text(
+                                        text = "Sell ${FormatUtils.formatUnits(previewUnits)} sh (~${FormatUtils.formatCurrency(previewUsd, displayCurrency, fxRates)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CoralRed,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Presets:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                for (pctOpt in listOf("25", "50", "75", "100")) {
+                                    val isSel = sellPercentInput == pctOpt
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isSel) CoralRed else OceanBgCardAlt)
+                                            .clickable { sellPercentInput = pctOpt }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("dialog_sell_pct_$pctOpt")
+                                    ) {
+                                        Text(
+                                            text = "$pctOpt%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSel) Color.White else SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactDeskInput(
+                                    value = sellPercentInput,
+                                    onValueChange = { sellPercentInput = it },
+                                    label = "Type Sell %",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val pctVal = sellPercentInput.toDoubleOrNull() ?: 0.0
+                                val btnLabel = if (pctVal in 0.1..100.0) {
+                                    if (pctVal % 1.0 == 0.0) "SELL ${pctVal.toInt()}%" else "SELL ${"%.1f".format(pctVal)}%"
+                                } else "SELL %"
+                                DeskActionButton(
+                                    label = btnLabel,
+                                    bgColor = CoralRed,
+                                    onClick = {
+                                        val pct = sellPercentInput.toDoubleOrNull() ?: 0.0
+                                        if (pct > 0.0) {
+                                            onSellPercentage(pct)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .testTag("dialog_execute_sell_pct")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onSetTargetGain != null && (position?.quantity ?: 0.0) > 0.0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgInput,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "TARGET GAIN % SELL (TAKE-PROFIT):",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val enteredGain = targetGainInput.toDoubleOrNull() ?: 0.0
+                                if (entryPriceUsd > 0.0 && enteredGain > 0.0) {
+                                    val calcTrigger = entryPriceUsd * (1.0 + enteredGain / 100.0)
+                                    Text(
+                                        text = "Exit @ ${FormatUtils.formatPriceUsd(calcTrigger)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldGreen,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Presets:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                for (gainOpt in listOf("5", "10", "15", "25", "50")) {
+                                    val isSel = targetGainInput == gainOpt
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isSel) EmeraldGreen else OceanBgCardAlt)
+                                            .clickable { targetGainInput = gainOpt }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("dialog_gain_preset_$gainOpt")
+                                    ) {
+                                        Text(
+                                            text = "+$gainOpt%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSel) Color(0xFF04141C) else SnowTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactDeskInput(
+                                    value = targetGainInput,
+                                    onValueChange = { targetGainInput = it },
+                                    label = "Target +Gain%",
+                                    isNumber = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DeskActionButton(
+                                    label = "SET GAIN",
+                                    bgColor = EmeraldGreen,
+                                    textColor = Color(0xFF04141C),
+                                    onClick = {
+                                        val g = targetGainInput.toDoubleOrNull() ?: 0.0
+                                        onSetTargetGain(g)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .testTag("dialog_btn_set_gain")
+                                )
+                                if ((position?.targetGainPct ?: 0.0) > 0.0) {
+                                    DeskActionButton(
+                                        label = "CLR",
+                                        bgColor = OceanBgCardAlt,
+                                        onClick = {
+                                            onSetTargetGain(0.0)
+                                            targetGainInput = "10.0"
+                                        },
+                                        modifier = Modifier.weight(0.55f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                WebullLevel2DepthWidget(currentPrice = livePrice)
 
                 if (onPlaceLimitOrder != null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -963,6 +1172,97 @@ fun StockDetailWindowDialog(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WebullLevel2DepthWidget(
+    currentPrice: Double
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = OceanBgInput,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LEVEL 2 ORDER BOOK DEPTH",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "BIDS (54%) vs ASKS (46%)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary,
+                    fontSize = 9.sp
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Bid Size", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary, fontSize = 9.sp, modifier = Modifier.weight(1f))
+                Text("Bid Px", style = MaterialTheme.typography.labelSmall, color = EmeraldGreen, fontSize = 9.sp, modifier = Modifier.weight(1.2f))
+                Text("Ask Px", style = MaterialTheme.typography.labelSmall, color = CoralRed, fontSize = 9.sp, modifier = Modifier.weight(1.2f))
+                Text("Ask Size", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary, fontSize = 9.sp, modifier = Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            val bidOffsets = listOf(0.0005, 0.0012, 0.0020, 0.0035, 0.0050)
+            val askOffsets = listOf(0.0006, 0.0014, 0.0022, 0.0038, 0.0055)
+            val bidSizes = listOf(420, 850, 1200, 310, 640)
+            val askSizes = listOf(380, 920, 710, 540, 480)
+            for (idx in 0 until 5) {
+                val bidPx = currentPrice * (1.0 - bidOffsets[idx])
+                val askPx = currentPrice * (1.0 + askOffsets[idx])
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${bidSizes[idx]}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SnowTextPrimary,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = FormatUtils.formatPriceUsd(bidPx),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    Text(
+                        text = FormatUtils.formatPriceUsd(askPx),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralRed,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    Text(
+                        text = "${askSizes[idx]}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SnowTextPrimary,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }

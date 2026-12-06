@@ -244,7 +244,7 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 val payload = mapOf(
                     "userId" to uid,
                     "displayCurrency" to "USD",
-                    "cashUsd" to 600.0,
+                    "cashUsd" to 1000.0,
                     "cashEur" to 0.0,
                     "cashGbp" to 0.0,
                     "cashJpy" to 0.0,
@@ -270,8 +270,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                     "pushAlertsEnabled" to true,
                     "biometricLockEnabled" to false,
                     "jointBotAccountEnabled" to false,
-                    "cryptoBotCashUsd" to 200.0,
-                    "expertBotCashUsd" to 200.0,
+                    "cryptoBotCashUsd" to 0.0,
+                    "expertBotCashUsd" to 0.0,
                     "jointBotCashUsd" to 0.0,
                     "cryptoBotIncomeUsd" to 0.0,
                     "expertBotIncomeUsd" to 0.0,
@@ -298,6 +298,30 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                     holdingsUsd = 0.0,
                     timeLabel = "Initial"
                 )
+            } else {
+                val existingAcc = snap.toObject(UserAccount::class.java)
+                if (existingAcc != null &&
+                    (existingAcc.cryptoBotCashUsd > 0.0 ||
+                        existingAcc.expertBotCashUsd > 0.0 ||
+                        existingAcc.jointBotCashUsd > 0.0 ||
+                        existingAcc.cryptoProceedsPoolUsd > 0.0)
+                ) {
+                    val consolidatedCash = existingAcc.cashUsd +
+                        existingAcc.cryptoBotCashUsd +
+                        existingAcc.expertBotCashUsd +
+                        existingAcc.jointBotCashUsd
+                    userRef.update(
+                        mapOf(
+                            "cashUsd" to consolidatedCash,
+                            "cryptoBotCashUsd" to 0.0,
+                            "expertBotCashUsd" to 0.0,
+                            "jointBotCashUsd" to 0.0,
+                            "jointBotAccountEnabled" to false,
+                            "cryptoProceedsPoolUsd" to 0.0,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

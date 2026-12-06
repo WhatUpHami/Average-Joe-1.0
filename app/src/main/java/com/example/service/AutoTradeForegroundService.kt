@@ -16,12 +16,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AiFullControlPreferences
+import com.example.data.AiPreAssessmentAutopilotEngine
 import com.example.data.AiTradingRepository
 import com.example.data.AlertNotificationHelper
 import com.example.data.BotAccountLedger
 import com.example.data.BotFundingSource
 import com.example.data.CryptoFastBotEngine
 import com.example.data.CryptoFastBotPreferences
+import com.example.data.DeepLearningAnalyticsExportManager
 import com.example.data.DeepLearningTradingAgent
 import com.example.data.FirestoreRepository
 import com.example.data.FormatUtils
@@ -53,7 +56,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -302,7 +305,7 @@ class AutoTradeForegroundService : Service() {
             }
 
             // Check daily loss guardrail
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val today = TimeFmt.date()
             if (account.dailyDate != today) {
                 firestoreRepo.updateAccountFields(
                     mapOf("dailyDate" to today, "dailyStartEquityUsd" to equityUsd)
@@ -386,22 +389,34 @@ class AutoTradeForegroundService : Service() {
                             account = sold.first
                             mutablePositions[i] = sold.second
                             executedEvents.add("SL-SELL ${pos.symbol}")
+                            continue
                         }
-                    } else if (account.autoSellTargetPct > 0.0 && pnlPct >= account.autoSellTargetPct) {
+                    }
+                }
+
+                if (pos.entryPriceUsd > 0.0) {
+                    val pnlPct = ((px - pos.entryPriceUsd) / pos.entryPriceUsd) * 100.0
+                    val effTargetGain = when {
+                        pos.targetGainPct > 0.0 -> pos.targetGainPct
+                        account.autoSellEnabled && account.autoSellTargetPct > 0.0 -> account.autoSellTargetPct
+                        else -> 0.0
+                    }
+                    if (effTargetGain > 0.0 && pnlPct >= effTargetGain) {
                         val sold = performBgSell(
                             account = account,
                             position = pos,
                             priceUsd = px,
                             customUsd = null,
                             sellAll = true,
-                            orderType = "TAKE_PROFIT",
+                            orderType = "TARGET_GAIN",
                             confidence = pos.aiConfidence,
-                            reason = "[24/7 BG] Take-Profit (${"%+.2f".format(pnlPct)}%)"
+                            reason = "[24/7 BG] Target Gain +${"%.1f".format(effTargetGain)}% (${"%+.2f".format(pnlPct)}%)"
                         )
                         if (sold != null) {
                             account = sold.first
                             mutablePositions[i] = sold.second
-                            executedEvents.add("TP-SELL ${pos.symbol}")
+                            executedEvents.add("TP-TARGET-GAIN ${pos.symbol}")
+                            continue
                         }
                     }
                 }
@@ -421,7 +436,7 @@ class AutoTradeForegroundService : Service() {
                     else -> false
                 }
                 if (hit) {
-                    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    val stamp = TimeFmt.time()
                     firestoreRepo.updatePriceAlert(
                         alert.id,
                         mapOf(
@@ -506,7 +521,7 @@ class AutoTradeForegroundService : Service() {
                     }
                 }
                 if (filled) {
-                    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    val stamp = TimeFmt.dateTime()
                     firestoreRepo.updateLimitOrder(
                         ord.id,
                         mapOf(
@@ -521,23 +536,54 @@ class AutoTradeForegroundService : Service() {
             positions = firestoreRepo.fetchPositionsOnce()
             val refreshedEquity = computeCashUsd(account, fxRates) + computeHoldingsUsd(positions, quotesMap)
 
-            val expertHorizon = GrowthHorizonPreferences.getExpertBotHorizon(applicationContext)
-            val deskHorizon = GrowthHorizonPreferences.getDeskHorizon(applicationContext)
-            val cryptoHorizon = GrowthHorizonPreferences.getCryptoBotHorizon(applicationContext)
+            val fullAiControl = AiFullControlPreferences.isFullControlEnabled(applicationContext)
+            val preAssessment = if (fullAiControl) {
+                AiPreAssessmentAutopilotEngine.evaluatePreAssessment(
+                    account = account,
+                    positions = positions,
+                    quotesMap = quotesMap,
+                    fullControlActive = true
+                )
+            } else {
+                null
+            }
+
+            val effProfile = if (preAssessment != null) {
+                InvestorPortfoliosCatalog.findProfile(preAssessment.chosenExpertInvestorId)
+            } else {
+                activeProfile
+            }
+            val effUnconstrained = if (preAssessment != null) true else unconstrained
+            val effProfitAggression = preAssessment?.chosenExpertAggression ?: profitAggression
+            val effProfitMode = preAssessment?.chosenExpertMode ?: profitMode
+            val expertHorizon = preAssessment?.chosenExpertHorizon ?: GrowthHorizonPreferences.getExpertBotHorizon(applicationContext)
+            val deskHorizon = preAssessment?.chosenExpertHorizon ?: GrowthHorizonPreferences.getDeskHorizon(applicationContext)
+            val cryptoHorizon = preAssessment?.chosenCryptoHorizon ?: GrowthHorizonPreferences.getCryptoBotHorizon(applicationContext)
+            val effCryptoConfig = if (preAssessment != null) {
+                cryptoConfig.copy(
+                    strategy = preAssessment.chosenCryptoStrategy,
+                    aggression = preAssessment.chosenCryptoAggression,
+                    orderSizeUsd = preAssessment.chosenCryptoOrderSizeUsd,
+                    takeProfitPct = preAssessment.chosenCryptoTpPct,
+                    trailingStopPct = preAssessment.chosenCryptoTrailPct
+                )
+            } else {
+                cryptoConfig
+            }
 
             // 3. Execute Autonomous Bot Decisions (Profit-First Bot & Portfolio Auto-Trade Bot)
-            if (profitBotOn) {
+            if (profitBotOn || fullAiControl) {
                 val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
                 val report = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
-                    profile = activeProfile,
-                    allowCrossMarketAlpha = unconstrained,
+                    profile = effProfile,
+                    allowCrossMarketAlpha = effUnconstrained,
                     quotesMap = quotesMap,
                     positions = positions,
                     account = account,
                     totalEquityUsd = refreshedEquity,
                     availableCashUsd = expertPoolUsd,
-                    aggression = profitAggression,
-                    botMode = profitMode,
+                    aggression = effProfitAggression,
+                    botMode = effProfitMode,
                     growthHorizon = expertHorizon
                 )
                 for (plan in report.plans.filter { it.action == "SELL" }) {
@@ -661,11 +707,11 @@ class AutoTradeForegroundService : Service() {
             }
 
             // 3B. Execute Fast Crypto Bot Sweeps (24/7 Kraken Crypto Pairs)
-            if (cryptoConfig.enabled) {
+            if (effCryptoConfig.enabled || fullAiControl) {
                 positions = firestoreRepo.fetchPositionsOnce()
                 val cryptoEquity = computeCashUsd(account, fxRates) + account.lockedGainsVaultUsd + computeHoldingsUsd(positions, quotesMap)
                 val cryptoSignals = CryptoFastBotEngine.evaluatePairs(
-                    config = cryptoConfig,
+                    config = effCryptoConfig,
                     quotesMap = quotesMap,
                     positions = positions,
                     account = account,
@@ -720,7 +766,7 @@ class AutoTradeForegroundService : Service() {
             val finalCash = computeCashUsd(account, fxRates)
             val finalHoldings = computeHoldingsUsd(finalPositions, quotesMap)
             val finalEquity = finalCash + account.lockedGainsVaultUsd + finalHoldings
-            val timeStamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val timeStamp = TimeFmt.time()
 
             if (finalPositions.isNotEmpty()) {
                 firestoreRepo.logEquityPoint(
@@ -729,6 +775,32 @@ class AutoTradeForegroundService : Service() {
                     holdingsUsd = finalHoldings,
                     timeLabel = "BG $timeStamp"
                 )
+            }
+
+            // Automatic 6-Hour Deep Learning Telemetry Snapshot & Download
+            if (DeepLearningAnalyticsExportManager.isSixHourSnapshotDue(applicationContext)) {
+                try {
+                    val savedMeta = DeepLearningAnalyticsExportManager.generateAndSaveSixHourSnapshot(
+                        context = applicationContext,
+                        account = account,
+                        positions = finalPositions,
+                        quotesMap = quotesMap,
+                        trades = emptyList(),
+                        equityHistory = emptyList(),
+                        dlTelemetryMap = emptyMap(),
+                        growthHorizon = GrowthHorizonPreferences.getDeskHorizon(applicationContext),
+                        triggerSource = "AUTO_6H_BG_SERVICE"
+                    )
+                    executedEvents.add("6H DL Telemetry Auto-Saved")
+                    if (account.pushAlertsEnabled) {
+                        AlertNotificationHelper.sendNotification(
+                            applicationContext,
+                            "6-Hour Deep Learning Snapshot Ready",
+                            "Auto-downloaded ${savedMeta.lastSavedFileName} to Downloads. Open PORTFOLIO -> PERFORMANCE to copy & send to AI Studio."
+                        )
+                    }
+                } catch (_: Exception) {
+                }
             }
 
             val botSummary = when {
@@ -828,7 +900,7 @@ class AutoTradeForegroundService : Service() {
                 "trailingTriggerUsd" to newTrigger
             )
         )
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val stamp = TimeFmt.dateTime()
         firestoreRepo.recordTrade(
             symbol = symbol,
             action = "BUY",
@@ -898,7 +970,7 @@ class AutoTradeForegroundService : Service() {
         val entryBasis = position.entryPriceUsd.takeIf { it > 0.0 } ?: priceUsd
         val realizedPnlUsd = (priceUsd - entryBasis) * qtyToSell - feeUsd
         val vaultDivertUsd = if (realizedPnlUsd > 0.0) {
-            (realizedPnlUsd * 0.10).coerceIn(0.0, netProceedsUsd)
+            (realizedPnlUsd * AiFullControlPreferences.VAULT_RESERVE_RATE).coerceIn(0.0, netProceedsUsd)
         } else {
             0.0
         }
@@ -936,11 +1008,11 @@ class AutoTradeForegroundService : Service() {
             )
         )
         val vaultReasonTag = if (vaultDivertUsd >= 0.005) {
-            " [10% Vault +\$${"%.2f".format(vaultDivertUsd)}]"
+            " [30% Vault +\$${"%.2f".format(vaultDivertUsd)}]"
         } else {
             ""
         }
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val stamp = TimeFmt.dateTime()
         firestoreRepo.recordTrade(
             symbol = position.symbol,
             action = "SELL",
@@ -974,7 +1046,6 @@ class AutoTradeForegroundService : Service() {
         return account.cashUsd +
             account.cryptoBotCashUsd +
             account.expertBotCashUsd +
-            account.jointBotCashUsd +
             (account.cashEur / eurRate) +
             (account.cashGbp / gbpRate) +
             (account.cashJpy / jpyRate) +

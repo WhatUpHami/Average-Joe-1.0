@@ -12,7 +12,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.example.R
 import java.io.File
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -155,7 +155,7 @@ object ExportReportHelper {
         equityHistory: List<EquityPoint>
     ): String {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val stamp = TimeFmt.fileStamp()
         val tradesFile = File(dir, "averagejoetrading_trades_$stamp.csv")
 
         val sb = StringBuilder()

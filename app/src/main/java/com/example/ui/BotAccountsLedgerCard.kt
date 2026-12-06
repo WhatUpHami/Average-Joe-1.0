@@ -2,15 +2,11 @@ package com.example.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,13 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,10 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AccountAssetTotals
 import com.example.data.BotAccountLedger
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
@@ -44,16 +38,20 @@ import com.example.data.UserAccount
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
-import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.OceanBgCard
-import com.example.ui.theme.OceanBgCardAlt
 import com.example.ui.theme.OceanBgInput
 import com.example.ui.theme.OceanBorderSubtle
 import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
 
-@OptIn(ExperimentalLayoutApi::class)
+import com.example.data.PortfolioPosition
+import com.example.data.TradeRecord
+import com.example.data.EquityPoint
+import com.example.data.MarketQuoteSummary
+import com.example.data.BotFundingSource
+import androidx.compose.foundation.clickable
+
 @Composable
 fun BotAccountsLedgerCard(
     account: UserAccount,
@@ -61,12 +59,44 @@ fun BotAccountsLedgerCard(
     expertBotPnlSummary: LiveBotPnlSummary?,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
-    onToggleJointBotAccount: () -> Unit,
-    onTransferBotFunds: (target: String, amountUsd: Double) -> Unit,
+    assetTotals: AccountAssetTotals? = null,
+    trades: List<TradeRecord> = emptyList(),
+    positions: List<PortfolioPosition> = emptyList(),
+    quotesMap: Map<String, MarketQuoteSummary> = emptyMap(),
+    equityHistory: List<EquityPoint> = emptyList(),
+    onTransferToBot: ((BotFundingSource, Double) -> Unit)? = null,
+    onRebalanceEvenly: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val isJoint = account.jointBotAccountEnabled
-    val totalBotCash = account.cryptoBotCashUsd + account.expertBotCashUsd + account.jointBotCashUsd
+    val tradableCashUsd = assetTotals?.cashUsd ?: BotAccountLedger.totalTradableUsdIncludingBots(account)
+
+    val cryptoNetGainUsd = assetTotals?.cryptoNetGainUsd
+        ?: cryptoBotPnlSummary?.lifetimeNetPnlUsd
+        ?: account.cryptoBotIncomeUsd
+    val cryptoNetGainPct = assetTotals?.cryptoNetGainPct ?: 0.0
+    val cryptoOpenPnlUsd = assetTotals?.cryptoPnlUsd
+        ?: cryptoBotPnlSummary?.liveUnrealizedPnlUsd
+        ?: 0.0
+    val cryptoRealizedUsd = assetTotals?.cryptoRealizedPnlUsd
+        ?: cryptoBotPnlSummary?.lifetimeRealizedPnlUsd
+        ?: account.cryptoBotIncomeUsd
+    val cryptoHoldingsUsd = assetTotals?.cryptoTotalUsd
+        ?: cryptoBotPnlSummary?.openValueUsd
+        ?: 0.0
+
+    val stockNetGainUsd = assetTotals?.stockNetGainUsd
+        ?: expertBotPnlSummary?.lifetimeNetPnlUsd
+        ?: account.expertBotIncomeUsd
+    val stockNetGainPct = assetTotals?.stockNetGainPct ?: 0.0
+    val stockOpenPnlUsd = assetTotals?.stockPnlUsd
+        ?: expertBotPnlSummary?.liveUnrealizedPnlUsd
+        ?: 0.0
+    val stockRealizedUsd = assetTotals?.stockRealizedPnlUsd
+        ?: expertBotPnlSummary?.lifetimeRealizedPnlUsd
+        ?: account.expertBotIncomeUsd
+    val stockHoldingsUsd = assetTotals?.stockTotalUsd
+        ?: expertBotPnlSummary?.openValueUsd
+        ?: 0.0
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -75,13 +105,12 @@ fun BotAccountsLedgerCard(
             .fillMaxWidth()
             .border(
                 width = 1.5.dp,
-                color = if (isJoint) HoneyAmber.copy(alpha = 0.75f) else SeafoamCyan.copy(alpha = 0.55f),
+                color = SeafoamCyan.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(16.dp)
             )
             .testTag("bot_accounts_ledger_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            // Header + Separate vs Joint Account Switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -92,218 +121,250 @@ fun BotAccountsLedgerCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.AccountBalance,
-                        contentDescription = "Bot Accounts & Separate Incomes",
-                        tint = if (isJoint) HoneyAmber else SeafoamCyan,
+                        imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                        contentDescription = "Crypto vs Stocks Gains & Losses",
+                        tint = SeafoamCyan,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "BOT ACCOUNTS & SEPARATE INCOMES",
+                            text = "CRYPTO VS. STOCKS GAINS & LOSSES",
                             style = MaterialTheme.typography.labelLarge,
                             color = SnowTextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isJoint) {
-                                "JOINT POOL ACTIVE • Shared capital, strictly separate incomes"
-                            } else {
-                                "SEPARATE ACCOUNTS • Dedicated Crypto & Expert pools"
-                            },
+                            text = "Separate gain & loss tracking for Crypto and Stocks from a single cash balance",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isJoint) HoneyAmber else SeafoamCyan
+                            color = SeafoamCyan
                         )
                     }
                 }
-
-                Switch(
-                    checked = isJoint,
-                    onCheckedChange = { onToggleJointBotAccount() },
-                    modifier = Modifier.testTag("joint_bot_account_switch")
-                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 1. STRICTLY SEPARATE BOT INCOMES ROW
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssetClassGainLossTile(
+                    title = "CRYPTO GAINS / LOSSES",
+                    netGainUsd = cryptoNetGainUsd,
+                    netGainPct = cryptoNetGainPct,
+                    openPnlUsd = cryptoOpenPnlUsd,
+                    realizedPnlUsd = cryptoRealizedUsd,
+                    holdingsUsd = cryptoHoldingsUsd,
+                    accentColor = SeafoamCyan,
+                    displayCurrency = displayCurrency,
+                    fxRates = fxRates,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("crypto_gains_losses_card")
+                )
+                AssetClassGainLossTile(
+                    title = "STOCKS GAINS / LOSSES",
+                    netGainUsd = stockNetGainUsd,
+                    netGainPct = stockNetGainPct,
+                    openPnlUsd = stockOpenPnlUsd,
+                    realizedPnlUsd = stockRealizedUsd,
+                    holdingsUsd = stockHoldingsUsd,
+                    accentColor = HoneyAmber,
+                    displayCurrency = displayCurrency,
+                    fxRates = fxRates,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("stocks_gains_losses_card")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Interactive Crypto vs. Stocks Losses Chart (1 Minute up to 1 Year)
+            CryptoVsStockLossesChart(
+                trades = trades,
+                positions = positions,
+                quotesMap = quotesMap,
+                account = account,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                equityHistory = equityHistory,
+                initialTimeframe = LossChartTimeframe.MIN_1,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = OceanBorderSubtle, thickness = 1.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Total available tradable cash
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "TOTAL TRADABLE CASH POOL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = FormatUtils.formatCurrency(tradableCashUsd, displayCurrency, fxRates),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EmeraldGreen,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 3 Segregated Bot Wallets
             Text(
-                text = "LIFETIME SEPARATE BOT INCOMES (NEVER MERGED)",
+                text = "SEGREGATED BOT WALLETS (ISOLATED CAPITAL PER BOT):",
                 style = MaterialTheme.typography.labelSmall,
-                color = SlateTextSecondary,
+                color = SeafoamCyan,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                BotIncomeTile(
-                    title = "CRYPTO BOT INCOME",
-                    settledIncomeUsd = account.cryptoBotIncomeUsd,
-                    liveNetPnlUsd = cryptoBotPnlSummary?.lifetimeNetPnlUsd ?: account.cryptoBotIncomeUsd,
-                    tradeCount = cryptoBotPnlSummary?.totalSellCount ?: 0,
-                    accentColor = SeafoamCyan,
-                    displayCurrency = displayCurrency,
-                    fxRates = fxRates,
+                // Main Desk Wallet
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("crypto_bot_separate_income_card")
-                )
-                BotIncomeTile(
-                    title = "EXPERT BOT INCOME",
-                    settledIncomeUsd = account.expertBotIncomeUsd,
-                    liveNetPnlUsd = expertBotPnlSummary?.lifetimeNetPnlUsd ?: account.expertBotIncomeUsd,
-                    tradeCount = expertBotPnlSummary?.totalSellCount ?: 0,
-                    accentColor = EmeraldGreen,
-                    displayCurrency = displayCurrency,
-                    fxRates = fxRates,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("expert_bot_separate_income_card")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = OceanBorderSubtle, thickness = 1.dp)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 2. CAPITAL POOLS: SEPARATE OR JOINT
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (isJoint) {
-                    PoolBalanceCell(
-                        label = "JOINT BOT POOL",
-                        amountUsd = account.jointBotCashUsd,
-                        accentColor = HoneyAmber,
-                        displayCurrency = displayCurrency,
-                        fxRates = fxRates,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("joint_bot_cash_value")
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OceanBgInput)
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "MAIN DESK",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary,
+                        fontWeight = FontWeight.Bold
                     )
-                } else {
-                    PoolBalanceCell(
-                        label = "CRYPTO BOT CASH",
-                        amountUsd = account.cryptoBotCashUsd,
-                        accentColor = SeafoamCyan,
-                        displayCurrency = displayCurrency,
-                        fxRates = fxRates,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("crypto_bot_cash_value")
-                    )
-                    PoolBalanceCell(
-                        label = "EXPERT BOT CASH",
-                        amountUsd = account.expertBotCashUsd,
-                        accentColor = IndigoPrimary,
-                        displayCurrency = displayCurrency,
-                        fxRates = fxRates,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("expert_bot_cash_value")
+                    Text(
+                        text = FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
                     )
                 }
 
-                PoolBalanceCell(
-                    label = "MAIN WALLET",
-                    amountUsd = account.cashUsd,
-                    accentColor = EmeraldGreen,
-                    displayCurrency = displayCurrency,
-                    fxRates = fxRates,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 3. >80% CRYPTO-TO-STOCK PROTECTION SHIELD BANNER
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(HoneyAmber.copy(alpha = 0.12f))
-                    .border(1.dp, HoneyAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .testTag("crypto_to_stock_shield_banner")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Shield,
-                    contentDescription = "Crypto to Stock Protection Shield",
-                    tint = HoneyAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                // Crypto Bot Wallet
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF071C26))
+                        .border(1.dp, SeafoamCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(8.dp)
+                ) {
                     Text(
-                        text = "CRYPTO -> STOCK SHIELD (> ${BotAccountLedger.CRYPTO_FOR_STOCK_MIN_GAIN_POTENTIAL_PCT.toInt()}% GAIN POTENTIAL ONLY)",
+                        text = "CRYPTO BOT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(account.cryptoBotCashUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Expert Bot Wallet
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1C1808))
+                        .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = "EXPERT BOT",
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Protected Crypto Pool: ${FormatUtils.formatCurrency(account.cryptoProceedsPoolUsd, displayCurrency, fxRates)} • Crypto proceeds & Crypto Bot funds avoid buying stocks unless Deep Learning gain potential > 80%.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SnowTextPrimary
+                        text = FormatUtils.formatCurrency(account.expertBotCashUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = HoneyAmber,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            if (onTransferToBot != null || onRebalanceEvenly != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Rebalance 33/33/33
+                    Box(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF142436))
+                            .border(1.dp, SeafoamCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .clickable { onRebalanceEvenly?.invoke() }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "SPLIT 33% EVENLY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
 
-            // 4. WALLET <-> BOT ACCOUNT TRANSFER BUTTONS (>= 48.dp touch target)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                LedgerTransferChip(
-                    label = "+ $50 CRYPTO",
-                    bgColor = SeafoamCyan.copy(alpha = 0.18f),
-                    borderColor = SeafoamCyan,
-                    textColor = SeafoamCyan,
-                    onClick = { onTransferBotFunds("CRYPTO", 50.0) },
-                    modifier = Modifier.testTag("fund_crypto_bot_50")
-                )
-                LedgerTransferChip(
-                    label = "+ $50 EXPERT",
-                    bgColor = EmeraldGreen.copy(alpha = 0.18f),
-                    borderColor = EmeraldGreen,
-                    textColor = EmeraldGreen,
-                    onClick = { onTransferBotFunds("EXPERT", 50.0) },
-                    modifier = Modifier.testTag("fund_expert_bot_50")
-                )
-                LedgerTransferChip(
-                    label = "+ $100 JOINT",
-                    bgColor = HoneyAmber.copy(alpha = 0.18f),
-                    borderColor = HoneyAmber,
-                    textColor = HoneyAmber,
-                    onClick = { onTransferBotFunds("JOINT", 100.0) },
-                    modifier = Modifier.testTag("fund_joint_bot_100")
-                )
-                if (account.expertBotCashUsd > 0.01) {
-                    LedgerTransferChip(
-                        label = "RECLAIM EXPERT CASH",
-                        bgColor = EmeraldGreen.copy(alpha = 0.18f),
-                        borderColor = EmeraldGreen,
-                        textColor = EmeraldGreen,
-                        onClick = { onTransferBotFunds("RECLAIM_EXPERT", 0.0) },
-                        modifier = Modifier.testTag("reclaim_expert_cash_button")
-                    )
-                }
-                if (totalBotCash > 0.01) {
-                    LedgerTransferChip(
-                        label = "RECLAIM TO WALLET",
-                        bgColor = OceanBgCardAlt,
-                        borderColor = OceanBorderSubtle,
-                        textColor = SnowTextPrimary,
-                        onClick = { onTransferBotFunds("RECLAIM_TO_WALLET", 0.0) },
-                        modifier = Modifier.testTag("reclaim_bot_cash_button")
-                    )
+                    // +$100 to Crypto Bot
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0B2B20))
+                            .border(1.dp, EmeraldGreen.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .clickable { onTransferToBot?.invoke(BotFundingSource.CRYPTO_BOT, 100.0) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+$100 CRYPTO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // +$100 to Expert Bot
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF2B220B))
+                            .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .clickable { onTransferToBot?.invoke(BotFundingSource.EXPERT_BOT, 100.0) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+$100 EXPERT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HoneyAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -311,24 +372,26 @@ fun BotAccountsLedgerCard(
 }
 
 @Composable
-private fun BotIncomeTile(
+private fun AssetClassGainLossTile(
     title: String,
-    settledIncomeUsd: Double,
-    liveNetPnlUsd: Double,
-    tradeCount: Int,
+    netGainUsd: Double,
+    netGainPct: Double,
+    openPnlUsd: Double,
+    realizedPnlUsd: Double,
+    holdingsUsd: Double,
     accentColor: Color,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     modifier: Modifier = Modifier
 ) {
-    val incomeColor = if (settledIncomeUsd >= 0.0) EmeraldGreen else CoralRed
-    val liveColor = if (liveNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
+    val netColor = if (netGainUsd >= 0.0) EmeraldGreen else CoralRed
+    val openColor = if (openPnlUsd >= 0.0) EmeraldGreen else CoralRed
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(OceanBgInput)
-            .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(
@@ -341,74 +404,26 @@ private fun BotIncomeTile(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = FormatUtils.formatSignedCurrency(settledIncomeUsd, displayCurrency, fxRates),
+            text = "${FormatUtils.formatSignedCurrency(netGainUsd, displayCurrency, fxRates)} (${"%+.2f".format(netGainPct)}%)",
             style = MaterialTheme.typography.titleSmall,
-            color = incomeColor,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Live MTM ${FormatUtils.formatSignedCurrency(liveNetPnlUsd, displayCurrency, fxRates)} ($tradeCount closes)",
-            style = MaterialTheme.typography.labelSmall,
-            color = liveColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun PoolBalanceCell(
-    label: String,
-    amountUsd: Double,
-    accentColor: Color,
-    displayCurrency: SupportedCurrency,
-    fxRates: Map<String, Double>,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier.padding(end = 4.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = accentColor,
+            color = netColor,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = FormatUtils.formatCurrency(amountUsd, displayCurrency, fxRates),
-            style = MaterialTheme.typography.titleSmall,
-            color = SnowTextPrimary,
-            fontWeight = FontWeight.Bold,
+            text = "Open ${FormatUtils.formatSignedCurrency(openPnlUsd, displayCurrency, fxRates)} • Closed ${FormatUtils.formatSignedCurrency(realizedPnlUsd, displayCurrency, fxRates)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = openColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun LedgerTransferChip(
-    label: String,
-    bgColor: Color,
-    borderColor: Color,
-    textColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
         Text(
-            text = label,
+            text = "Holdings ${FormatUtils.formatCurrency(holdingsUsd, displayCurrency, fxRates)}",
             style = MaterialTheme.typography.labelSmall,
-            color = textColor,
-            fontWeight = FontWeight.Bold
+            color = SlateTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

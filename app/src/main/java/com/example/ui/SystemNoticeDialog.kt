@@ -42,7 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.data.ActionToastNotification
+import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SystemNoticePopup
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
@@ -63,7 +68,8 @@ fun SystemNoticePopupDialog(
     onOpenStockWindow: ((String) -> Unit)? = null,
     onBuySuggestedUsd: ((symbol: String, usdAmount: Double) -> Unit)? = null,
     onMuteThisCategory: ((String) -> Unit)? = null,
-    onOpenNotificationSettings: (() -> Unit)? = null
+    onOpenNotificationSettings: (() -> Unit)? = null,
+    onTurnKillSwitchBackOn: (() -> Unit)? = null
 ) {
     val accentColor = when (notice.accentType.uppercase()) {
         "AI" -> SeafoamCyan
@@ -210,6 +216,45 @@ fun SystemNoticePopupDialog(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                // Simplified Plain-English AI Summary Banner (when AI result is shown)
+                val isAiPopup = notice.aiAction != null || notice.shortTermOutlook != null || notice.accentType.equals("AI", ignoreCase = true)
+                if (!notice.isLoading && isAiPopup && notice.aiAction != null) {
+                    val (bottomLine, simpleShort, simpleLong) = remember(notice) {
+                        SimpleAiOutlookHelper.simplifyNoticePopup(notice)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = OceanBgCardAlt,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, EmeraldGreen.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .testTag("notice_simple_ai_summary_card")
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "PLAIN-ENGLISH AI SUMMARY (EASY TO READ)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = bottomLine,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "• $simpleShort\n• $simpleLong",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
                 // Dual-Horizon Growth Outlook Strip (when populated by Deep Thinking AI)
@@ -412,7 +457,25 @@ fun SystemNoticePopupDialog(
                 ) {
                     val sym = notice.symbol
                     val sugUsd = notice.suggestedUsd ?: 0.0
-                    if (!notice.isLoading && sym != null && notice.aiAction == "BUY" && sugUsd >= 1.0 && onBuySuggestedUsd != null) {
+                    val isKillSwitchNotice = (notice.categoryTag.contains("SECURITY", ignoreCase = true) ||
+                        notice.categoryTag.contains("KILL", ignoreCase = true)) &&
+                        (notice.title.contains("Kill Switch", ignoreCase = true) ||
+                        notice.body.contains("Kill Switch", ignoreCase = true))
+
+                    if (isKillSwitchNotice && onTurnKillSwitchBackOn != null) {
+                        DeskActionButton(
+                            label = "TURN BACK ON NOW",
+                            bgColor = EmeraldGreen,
+                            textColor = Color(0xFF04141C),
+                            onClick = {
+                                onTurnKillSwitchBackOn()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("kill_switch_turn_back_on_button")
+                        )
+                    } else if (!notice.isLoading && sym != null && notice.aiAction == "BUY" && sugUsd >= 1.0 && onBuySuggestedUsd != null) {
                         DeskActionButton(
                             label = "BUY \$${"%.0f".format(sugUsd)} $sym",
                             bgColor = EmeraldGreen,
@@ -485,6 +548,7 @@ fun ActionToastOverlayCard(
     toast: ActionToastNotification,
     onViewDetails: () -> Unit,
     onDismiss: () -> Unit,
+    onTurnKillSwitchBackOn: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val accentColor = when (toast.accentType.uppercase()) {
@@ -556,7 +620,28 @@ fun ActionToastOverlayCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (toast.linkedPopup != null) {
+            val isKillToast = toast.title.contains("Kill Switch", ignoreCase = true)
+            if (isKillToast && onTurnKillSwitchBackOn != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(EmeraldGreen)
+                        .clickable {
+                            onTurnKillSwitchBackOn()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("action_toast_turn_back_on_button")
+                ) {
+                    Text(
+                        text = "TURN ON",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF04141C),
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            } else if (toast.linkedPopup != null) {
                 Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier

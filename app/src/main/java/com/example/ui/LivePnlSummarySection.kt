@@ -35,6 +35,7 @@ import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
+import com.example.data.UserAccount
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -51,13 +52,14 @@ import kotlin.math.max
 
 enum class PnlViewInterval(val label: String, val durationMs: Long?) {
     LIVE("LIVE", null),
-    MIN_5("5M", 5 * 60 * 1000L),
-    MIN_30("30M", 30 * 60 * 1000L),
+    MIN_1("1m", 60 * 1000L),
+    MIN_5("5m", 5 * 60 * 1000L),
+    MIN_30("30m", 30 * 60 * 1000L),
     HR_4("4H", 4 * 60 * 60 * 1000L),
     HR_12("12H", 12 * 60 * 60 * 1000L),
     DAY_1("1D", 24 * 60 * 60 * 1000L),
     WEEK_1("1W", 7 * 24 * 60 * 60 * 1000L),
-    MONTH_1("1M", 30 * 24 * 60 * 60 * 1000L),
+    MONTH_1("1MO", 30 * 24 * 60 * 60 * 1000L),
     YEAR_1("1Y", 365 * 24 * 60 * 60 * 1000L)
 }
 
@@ -312,6 +314,21 @@ fun LazyListScope.livePnlSummaryItems(
                 }
             }
         }
+    }
+
+    // 1B. Interactive Crypto vs. Stocks Losses Chart (1m up to 1Y)
+    item {
+        CryptoVsStockLossesChart(
+            trades = trades,
+            positions = emptyList(),
+            quotesMap = emptyMap(),
+            account = UserAccount(),
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            equityHistory = equityHistory,
+            initialTimeframe = LossChartTimeframe.MIN_1,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 
     // 2. Pro Quant Edge Telemetry Card (Features often missing from retail trading apps)
@@ -607,18 +624,94 @@ private fun AssetPnlRowCard(
     }
 }
 
+fun filterBotSummaryForInterval(
+    baseSummary: LiveBotPnlSummary,
+    interval: PnlViewInterval
+): LiveBotPnlSummary {
+    if (interval == PnlViewInterval.LIVE || interval.durationMs == null) {
+        return baseSummary
+    }
+    val now = System.currentTimeMillis()
+    val cutoff = now - interval.durationMs
+
+    val filteredClosed = baseSummary.closedBotTrades.filter { t ->
+        val tMs = t.createdAt?.toDate()?.time ?: (now - 1000L)
+        tMs >= cutoff
+    }
+
+    var realizedSum = 0.0
+    var grossWins = 0.0
+    var grossLosses = 0.0
+    var winCount = 0
+    var lossCount = 0
+    var bestSym = "—"
+    var bestPnl = 0.0
+    var worstSym = "—"
+    var worstPnl = 0.0
+
+    for (t in filteredClosed) {
+        val pnl = t.realizedPnlUsd
+        realizedSum += pnl
+        if (pnl >= 0.0) {
+            grossWins += pnl
+            winCount++
+        } else {
+            grossLosses += abs(pnl)
+            lossCount++
+        }
+        if (bestSym == "—" || pnl > bestPnl) {
+            bestSym = t.symbol
+            bestPnl = pnl
+        }
+        if (worstSym == "—" || pnl < worstPnl) {
+            worstSym = t.symbol
+            worstPnl = pnl
+        }
+    }
+
+    val totalClosed = winCount + lossCount
+    val winRatePct = if (totalClosed > 0) (winCount.toDouble() / totalClosed.toDouble()) * 100.0 else 0.0
+    val profitFactor = when {
+        grossLosses > 0.001 -> grossWins / grossLosses
+        grossWins > 0.0 -> 9.99
+        else -> 1.0
+    }
+    val netPnl = realizedSum + baseSummary.liveUnrealizedPnlUsd
+
+    return baseSummary.copy(
+        lifetimeNetPnlUsd = netPnl,
+        lifetimeRealizedPnlUsd = realizedSum,
+        lifetimeGrossGainsUsd = grossWins + max(0.0, baseSummary.liveUnrealizedPnlUsd),
+        lifetimeGrossLossesUsd = grossLosses + max(0.0, -baseSummary.liveUnrealizedPnlUsd),
+        winCount = winCount,
+        lossCount = lossCount,
+        winRatePct = winRatePct,
+        profitFactor = profitFactor,
+        bestSymbol = bestSym,
+        bestPnlUsd = bestPnl,
+        worstSymbol = worstSym,
+        worstPnlUsd = worstPnl,
+        closedBotTrades = filteredClosed,
+        updatedTimeLabel = "Interval: ${interval.label}"
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.botLifetimePnlItems(
     summary: LiveBotPnlSummary,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
+    selectedInterval: PnlViewInterval = PnlViewInterval.LIVE,
+    onSelectInterval: (PnlViewInterval) -> Unit = {},
     onOpenTickerWindow: (String) -> Unit,
     onRefreshLivePull: () -> Unit
 ) {
+    val activeSummary = filterBotSummaryForInterval(summary, selectedInterval)
     // 1. Live Pull + Lifetime Hero Card
     item {
-        val netColor = if (summary.lifetimeNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
-        val totalMagnitude = (summary.lifetimeGrossGainsUsd + summary.lifetimeGrossLossesUsd).coerceAtLeast(0.01)
-        val gainFraction = (summary.lifetimeGrossGainsUsd / totalMagnitude).toFloat().coerceIn(0.04f, 0.96f)
+        val netColor = if (activeSummary.lifetimeNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
+        val totalMagnitude = (activeSummary.lifetimeGrossGainsUsd + activeSummary.lifetimeGrossLossesUsd).coerceAtLeast(0.01)
+        val gainFraction = (activeSummary.lifetimeGrossGainsUsd / totalMagnitude).toFloat().coerceIn(0.04f, 0.96f)
 
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -626,7 +719,7 @@ fun LazyListScope.botLifetimePnlItems(
             modifier = Modifier
                 .fillMaxWidth()
                 .border(1.5.dp, netColor.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
-                .testTag("bot_lifetime_pnl_hero_${summary.botKey.lowercase()}")
+                .testTag("bot_lifetime_pnl_hero_${activeSummary.botKey.lowercase()}")
         ) {
             Column(
                 modifier = Modifier
@@ -644,13 +737,13 @@ fun LazyListScope.botLifetimePnlItems(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${summary.botLabel.uppercase()} • LIFETIME P&L",
+                            text = "${activeSummary.botLabel.uppercase()} • GAINS & LOSSES",
                             style = MaterialTheme.typography.labelLarge,
                             color = SeafoamCyan,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "LIVE 1M PULL • Synced ${summary.updatedTimeLabel}",
+                            text = "LIVE 1M PULL • ${activeSummary.updatedTimeLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldGreen
                         )
@@ -661,14 +754,40 @@ fun LazyListScope.botLifetimePnlItems(
                         onClick = onRefreshLivePull,
                         modifier = Modifier
                             .width(96.dp)
-                            .testTag("bot_pnl_live_pull_${summary.botKey.lowercase()}")
+                            .testTag("bot_pnl_live_pull_${activeSummary.botKey.lowercase()}")
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Interval Selection Pills
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 6.dp)
+                ) {
+                    for (interval in PnlViewInterval.entries) {
+                        val selected = selectedInterval == interval
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) IndigoPrimary else OceanBgCardAlt)
+                                .clickable { onSelectInterval(interval) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("bot_pnl_interval_${activeSummary.botKey.lowercase()}_${interval.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = interval.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) SnowTextPrimary else SlateTextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
 
                 Text(
-                    text = FormatUtils.formatSignedCurrency(summary.lifetimeNetPnlUsd, displayCurrency, fxRates),
+                    text = FormatUtils.formatSignedCurrency(activeSummary.lifetimeNetPnlUsd, displayCurrency, fxRates),
                     style = MaterialTheme.typography.headlineSmall,
                     color = netColor,
                     fontWeight = FontWeight.Bold
@@ -681,18 +800,18 @@ fun LazyListScope.botLifetimePnlItems(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     PnlMiniMetric(
-                        label = "LIFETIME REALIZED",
-                        value = FormatUtils.formatSignedCurrency(summary.lifetimeRealizedPnlUsd, displayCurrency, fxRates),
-                        color = if (summary.lifetimeRealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        label = "REALIZED P&L",
+                        value = FormatUtils.formatSignedCurrency(activeSummary.lifetimeRealizedPnlUsd, displayCurrency, fxRates),
+                        color = if (activeSummary.lifetimeRealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                     PnlMiniMetric(
                         label = "LIVE OPEN P&L",
-                        value = FormatUtils.formatSignedCurrency(summary.liveUnrealizedPnlUsd, displayCurrency, fxRates),
-                        color = if (summary.liveUnrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        value = FormatUtils.formatSignedCurrency(activeSummary.liveUnrealizedPnlUsd, displayCurrency, fxRates),
+                        color = if (activeSummary.liveUnrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                     )
                     PnlMiniMetric(
-                        label = "LIFETIME FEES",
-                        value = "-$${"%.2f".format(summary.totalFeesUsd)}",
+                        label = "FEES PAID",
+                        value = "-$${"%.2f".format(activeSummary.totalFeesUsd)}",
                         color = HoneyAmber
                     )
                 }
@@ -704,13 +823,13 @@ fun LazyListScope.botLifetimePnlItems(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "LIFETIME GAINS +$${"%,.2f".format(summary.lifetimeGrossGainsUsd)}",
+                        text = "GAINS +$${"%,.2f".format(activeSummary.lifetimeGrossGainsUsd)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "LIFETIME LOSSES -$${"%,.2f".format(summary.lifetimeGrossLossesUsd)}",
+                        text = "LOSSES -$${"%,.2f".format(activeSummary.lifetimeGrossLossesUsd)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CoralRed,
                         fontWeight = FontWeight.Bold

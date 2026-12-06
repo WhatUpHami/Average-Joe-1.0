@@ -25,7 +25,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -151,27 +151,57 @@ class AiTradingRepository {
         createScreenerTextModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.LOW, maxTokens = 2048)
     }
 
+    private val challengerCriticModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            systemInstruction = content {
+                text(
+                    "You are Model B (Adversarial Risk Critic & Quantitative Co-Strategist). " +
+                        "You receive the raw market indicators, the 2-layer Deep Learning MLP neural telemetry, AND Model A's proposed trade JSON. " +
+                        "Critically stress-test Model A's proposal for false breakouts, RSI exhaustion, weak volume, or poor reward-to-risk. " +
+                        "Confirm the trade if indicators and neural probabilities align, or downgrade/adjust confidence and stop/target levels if risks are elevated. " +
+                        "Return strict JSON matching the trade decision schema."
+                )
+            },
+            generationConfig = generationConfig {
+                temperature = 0.25f
+                responseMimeType = "application/json"
+                responseSchema = tradeDecisionSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            }
+        )
+    }
+
     private suspend fun callSpecificAiProvider(
         context: Context?,
         provider: String,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        isCriticPass: Boolean = false
     ): String? {
         if (context == null) return null
-        if (provider == "gemini") {
+        if (provider == "gemini" || provider == "gemini_critic") {
+            val targetModel = if (isCriticPass || provider == "gemini_critic") {
+                challengerCriticModel
+            } else {
+                primaryDecisionModel
+            }
             val buffer = StringBuilder()
             try {
-                primaryDecisionModel.generateContentStream(userPrompt).collect { chunk ->
+                targetModel.generateContentStream(userPrompt).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
                 }
                 return buffer.toString().takeIf { it.isNotBlank() }
             } catch (e: Exception) {
-                Log.w(TAG, "Gemini call failed", e)
+                Log.w(TAG, "Gemini ($provider) call failed", e)
                 return null
             }
         }
 
-        val client = OkHttpClient()
+        val client = HttpClients.shared
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
         try {
@@ -302,45 +332,86 @@ class AiTradingRepository {
         val dualEnabled = CustomApiPreferences.isDualModelEnabled(context)
         val secondaryProvider = CustomApiPreferences.getSecondaryAiProvider(context)
 
-        val jsonA = callSpecificAiProvider(context, primaryProvider, systemPrompt, userPrompt) ?: run {
-            if (primaryProvider == "gemini") {
-                try {
-                    runWithFallback(primaryDecisionModel, fallbackDecisionModel) { model ->
-                        val buffer = StringBuilder()
-                        model.generateContentStream(userPrompt).collect { buffer.append(it.text.orEmpty()) }
-                        buffer.toString()
-                    }
-                } catch (_: Exception) { null }
-            } else null
+        var effectiveModelALabel = primaryProvider.uppercase()
+        val jsonA = callSpecificAiProvider(context, primaryProvider, systemPrompt, userPrompt, isCriticPass = false) ?: run {
+            effectiveModelALabel = "GEMINI-4-HYDROGEN"
+            try {
+                runWithFallback(primaryDecisionModel, fallbackDecisionModel) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(userPrompt).collect { buffer.append(it.text.orEmpty()) }
+                    buffer.toString()
+                }
+            } catch (_: Exception) {
+                null
+            }
         } ?: return null
 
-        if (!dualEnabled || secondaryProvider == primaryProvider) {
+        if (!dualEnabled) {
             return jsonA
         }
 
-        val critiquePrompt = "You are Model B (Challenger & Risk Critic AI). Model A ($primaryProvider) proposed this trade decision:\n$jsonA\n\nReview this proposal against market indicators, challenge assumptions, and provide your expert feedback and consensus adjustment. Return strict JSON matching the exact same schema (action, confidence, risk_pct, reward_pct, plan, risk, reason, short_term_outlook, long_term_outlook, deep_thesis_steps)."
+        val critiquePrompt =
+            "You are Model B (Challenger & Risk Critic AI). Model A ($effectiveModelALabel) evaluated the market & Deep Learning MLP telemetry below and proposed this trade decision:\n" +
+                "MODEL_A_PROPOSAL:\n$jsonA\n\n" +
+                "MARKET_AND_DEEP_LEARNING_TELEMETRY:\n$userPrompt\n\n" +
+                "Cross-examine Model A's proposal against the RSI, MACD, volume ratio, and Deep Learning neural probabilities. " +
+                "Return strict JSON matching the exact same schema (action, confidence, risk_pct, reward_pct, plan, risk, reason, short_term_outlook, long_term_outlook, deep_thesis_steps)."
 
-        val jsonB = callSpecificAiProvider(context, secondaryProvider, "You are an adversarial risk-management trading co-strategist.", critiquePrompt)
-            ?: jsonA
+        var effectiveModelBLabel = secondaryProvider.uppercase()
+        val jsonB = callSpecificAiProvider(
+            context = context,
+            provider = secondaryProvider,
+            systemPrompt = "You are Model B, an adversarial quantitative risk-critic co-strategist. Return strict JSON.",
+            userPrompt = critiquePrompt,
+            isCriticPass = true
+        ) ?: run {
+            effectiveModelBLabel = "GEMINI-3.5-CRITIC"
+            callSpecificAiProvider(
+                context = context,
+                provider = "gemini_critic",
+                systemPrompt = systemPrompt,
+                userPrompt = critiquePrompt,
+                isCriticPass = true
+            )
+        } ?: return jsonA
 
         try {
             val rootA = JSONObject(jsonA)
             val rootB = JSONObject(jsonB)
 
-            val actionA = rootA.optString("action", "HOLD").uppercase()
-            val actionB = rootB.optString("action", "HOLD").uppercase()
-            val confA = rootA.optDouble("confidence", 0.5)
-            val confB = rootB.optDouble("confidence", 0.5)
+            val actionA = rootA.optString("action", "HOLD").uppercase().trim()
+            val actionB = rootB.optString("action", "HOLD").uppercase().trim()
+            val confA = rootA.optDouble("confidence", 0.5).coerceIn(0.0, 1.0)
+            val confB = rootB.optDouble("confidence", 0.5).coerceIn(0.0, 1.0)
 
-            val finalAction = if (actionA == actionB) actionA else "HOLD"
-            val blendedConf = ((confA + confB) / 2.0).coerceIn(0.0, 1.0)
+            val finalAction = when {
+                actionA == actionB -> actionA
+                actionA in listOf("BUY", "SELL") && actionB == "HOLD" && confA >= 0.72 && confB <= 0.58 -> actionA
+                actionB in listOf("BUY", "SELL") && actionA == "HOLD" && confB >= 0.75 && confA <= 0.55 -> actionB
+                else -> "HOLD"
+            }
+            val blendedConf = if (actionA == actionB) {
+                (((confA + confB) / 2.0) + 0.04).coerceIn(0.0, 0.99)
+            } else {
+                ((confA + confB) / 2.0).coerceIn(0.0, 0.95)
+            }
 
-            val reasonA = rootA.optString("reason", "")
-            val reasonB = rootB.optString("reason", "")
-            val blendedReason = "[Dual-Model Debate: Model A ($primaryProvider) $actionA (${(confA * 100).roundToInt()}%) vs Model B ($secondaryProvider) $actionB (${(confB * 100).roundToInt()}%)] Synthesis: $reasonA | Critic: $reasonB"
+            val riskA = rootA.optDouble("risk_pct", 2.0)
+            val riskB = rootB.optDouble("risk_pct", riskA)
+            val rewardA = rootA.optDouble("reward_pct", 4.0)
+            val rewardB = rootB.optDouble("reward_pct", rewardA)
+
+            val reasonA = rootA.optString("reason", "").take(150)
+            val reasonB = rootB.optString("reason", "").take(150)
+            val consensusTag = if (actionA == actionB) "CONSENSUS $finalAction" else "SPLIT -> $finalAction"
+            val blendedReason =
+                "[Dual-AI Debate ($consensusTag): Model A ($effectiveModelALabel)=$actionA ${(confA * 100).roundToInt()}% vs Model B ($effectiveModelBLabel)=$actionB ${(confB * 100).roundToInt()}%] " +
+                    "A: $reasonA | B: $reasonB"
 
             rootA.put("action", finalAction)
             rootA.put("confidence", blendedConf)
+            rootA.put("risk_pct", (riskA + riskB) / 2.0)
+            rootA.put("reward_pct", (rewardA + rewardB) / 2.0)
             rootA.put("reason", blendedReason)
             return rootA.toString()
         } catch (_: Exception) {
@@ -629,7 +700,7 @@ class AiTradingRepository {
             0.0
         }
 
-        val timeStamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val timeStamp = TimeFmt.time()
 
         return AiDecisionResult(
             action = action,
@@ -677,7 +748,7 @@ class AiTradingRepository {
         }
 
         val rootStr = root.toString()
-        val screenerSystemPrompt = "You are a quantitative multi-horizon growth screener. Given ranked stocks, ETFs, and crypto pairs plus the user's selected growth horizon, analyze deeply and output: (1) TOP SHORT-TERM GROWTH PICKS (1m-5d breakout/scalp leaders) and (2) TOP LONG-TERM GROWTH PICKS (weeks-years structural trend/compounders), each with setup, R:R outlook, and key risk. Plain text under 900 chars."
+        val screenerSystemPrompt = "You are a beginner-friendly AI market guide. Given the top ranked stocks, ETFs, and crypto pairs plus the user's selected growth horizon, write a simple, easy-to-understand summary in plain everyday English (avoid dense wall-of-jargon): (1) MARKET MOOD TODAY in 1 short sentence, (2) BEST QUICK-GAIN PICKS (next few hours/days) and why in plain words, and (3) BEST LONG-TERM STEADY GROWTH PICKS (weeks to months) and why in plain words. Plain text under 850 chars."
 
         val text = callThirdPartyOrDualModel(context, screenerSystemPrompt, rootStr) ?: runWithFallback(
             primary = primaryScreenerModel,

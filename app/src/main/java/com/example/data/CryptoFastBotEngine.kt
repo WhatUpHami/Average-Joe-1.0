@@ -1,7 +1,7 @@
 package com.example.data
 
 import android.content.Context
-import java.text.SimpleDateFormat
+import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -33,11 +33,73 @@ enum class CryptoBotStrategy(
         id = "DL_NEURAL_ALPHA",
         label = "DL NEURAL ALPHA",
         description = "Fuses 2-layer Deep Learning MLP bullish probabilities with 1m volatility."
+    ),
+    TREND_RUNNER(
+        id = "TREND_RUNNER",
+        label = "TREND RUNNER (LONG SWING)",
+        description = "Rides high-conviction crypto trends over multiple hours/days without instant closures."
+    ),
+    MACRO_ACCUMULATION(
+        id = "MACRO_ACCUMULATION",
+        label = "MACRO ACCUMULATION",
+        description = "Patient multi-day accumulation of top crypto leaders (BTC, ETH, SOL) for large trend gains."
     );
 
     companion object {
         fun fromId(id: String): CryptoBotStrategy =
             entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SCALP_BREAKOUT
+    }
+}
+
+enum class CryptoTradeHorizon(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val targetMult: Double,
+    val trailMult: Double,
+    val allowLongRuns: Boolean,
+    val description: String
+) {
+    INSTANT_SCALP(
+        id = "INSTANT_SCALP",
+        label = "Instant Scalp (10s-1m)",
+        shortBadge = "SCALP",
+        targetMult = 1.0,
+        trailMult = 1.0,
+        allowLongRuns = false,
+        description = "High-frequency micro scalping with quick profit locks and instant tick exits."
+    ),
+    HOURLY_SWING(
+        id = "HOURLY_SWING",
+        label = "Hourly Swing (1h-6h)",
+        shortBadge = "SWING",
+        targetMult = 2.4,
+        trailMult = 1.6,
+        allowLongRuns = true,
+        description = "Patient multi-hour swing trades riding hourly waves without instant premature closures."
+    ),
+    DAILY_TREND(
+        id = "DAILY_TREND",
+        label = "Daily Trend Runner (24h+)",
+        shortBadge = "DAILY RUNNER",
+        targetMult = 4.2,
+        trailMult = 2.2,
+        allowLongRuns = true,
+        description = "Extended trend runners that capture full multi-day bull runs with wide trailing stops."
+    ),
+    LONG_INVESTMENT(
+        id = "LONG_INVESTMENT",
+        label = "Long Crypto Investment",
+        shortBadge = "LONG INVEST",
+        targetMult = 6.5,
+        trailMult = 3.0,
+        allowLongRuns = true,
+        description = "Long-term position building on major cryptos, letting positions breathe through micro dips."
+    );
+
+    companion object {
+        fun fromId(id: String): CryptoTradeHorizon =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: INSTANT_SCALP
     }
 }
 
@@ -50,21 +112,23 @@ data class CryptoBotPreset(
     val cadenceSec: Int,
     val orderSizeUsd: Double,
     val takeProfitPct: Double,
-    val trailingStopPct: Double
+    val trailingStopPct: Double,
+    val tradeHorizon: CryptoTradeHorizon = CryptoTradeHorizon.INSTANT_SCALP
 )
 
 object CryptoBotPresetCatalog {
     val PRESETS = listOf(
         CryptoBotPreset(
-            id = "shield_accumulator",
-            name = "Safe Shield Bot",
+            id = "dip_accumulator",
+            name = "Dip Accumulator Bot",
             subtitle = "Buys oversold dips with tight stops",
             aggression = BotAggressionLevel.CONSERVATIVE,
             strategy = CryptoBotStrategy.RSI_MEAN_REVERT,
             cadenceSec = 30,
             orderSizeUsd = 20.0,
             takeProfitPct = 1.2,
-            trailingStopPct = 0.8
+            trailingStopPct = 0.8,
+            tradeHorizon = CryptoTradeHorizon.INSTANT_SCALP
         ),
         CryptoBotPreset(
             id = "steady_scalper",
@@ -75,7 +139,8 @@ object CryptoBotPresetCatalog {
             cadenceSec = 15,
             orderSizeUsd = 35.0,
             takeProfitPct = 1.8,
-            trailingStopPct = 1.2
+            trailingStopPct = 1.2,
+            tradeHorizon = CryptoTradeHorizon.INSTANT_SCALP
         ),
         CryptoBotPreset(
             id = "momentum_hunter",
@@ -86,7 +151,32 @@ object CryptoBotPresetCatalog {
             cadenceSec = 10,
             orderSizeUsd = 75.0,
             takeProfitPct = 3.2,
-            trailingStopPct = 1.8
+            trailingStopPct = 1.8,
+            tradeHorizon = CryptoTradeHorizon.INSTANT_SCALP
+        ),
+        CryptoBotPreset(
+            id = "swing_trend_runner",
+            name = "Swing Trend Runner",
+            subtitle = "Patient multi-hour swing runner (not instant)",
+            aggression = BotAggressionLevel.BALANCED,
+            strategy = CryptoBotStrategy.TREND_RUNNER,
+            cadenceSec = 30,
+            orderSizeUsd = 50.0,
+            takeProfitPct = 6.5,
+            trailingStopPct = 2.4,
+            tradeHorizon = CryptoTradeHorizon.HOURLY_SWING
+        ),
+        CryptoBotPreset(
+            id = "long_macro_investor",
+            name = "Long-Term Crypto Investor",
+            subtitle = "Multi-day macro accumulation with wide targets",
+            aggression = BotAggressionLevel.AGGRESSIVE,
+            strategy = CryptoBotStrategy.MACRO_ACCUMULATION,
+            cadenceSec = 60,
+            orderSizeUsd = 100.0,
+            takeProfitPct = 12.0,
+            trailingStopPct = 3.6,
+            tradeHorizon = CryptoTradeHorizon.DAILY_TREND
         ),
         CryptoBotPreset(
             id = "turbo_alpha",
@@ -97,7 +187,8 @@ object CryptoBotPresetCatalog {
             cadenceSec = 10,
             orderSizeUsd = 150.0,
             takeProfitPct = 4.5,
-            trailingStopPct = 2.4
+            trailingStopPct = 2.4,
+            tradeHorizon = CryptoTradeHorizon.INSTANT_SCALP
         )
     )
 }
@@ -107,6 +198,8 @@ data class CryptoFastBotConfig(
     val cadenceSec: Int = 15,
     val strategy: CryptoBotStrategy = CryptoBotStrategy.SCALP_BREAKOUT,
     val aggression: BotAggressionLevel = BotAggressionLevel.BALANCED,
+    val tradeHorizon: CryptoTradeHorizon = CryptoTradeHorizon.INSTANT_SCALP,
+    val allowLongTrades: Boolean = true,
     val orderSizeUsd: Double = 35.0,
     val takeProfitPct: Double = 1.8,
     val trailingStopPct: Double = 1.2,
@@ -125,7 +218,7 @@ data class CryptoFastSignal(
     val rsi14: Double,
     val volumeRatio: Double,
     val dlBullishPct: Int,
-    val action: String, // SCALP_BUY, TAKE_PROFIT, WAIT
+    val action: String, // SCALP_BUY, SWING_BUY, LONG_BUY, TAKE_PROFIT, WAIT
     val score: Double,
     val suggestedUsd: Double,
     val reason: String
@@ -136,6 +229,8 @@ object CryptoFastBotPreferences {
     private const val KEY_ENABLED = "crypto_bot_enabled"
     private const val KEY_CADENCE_SEC = "crypto_bot_cadence_sec"
     private const val KEY_STRATEGY = "crypto_bot_strategy"
+    private const val KEY_HORIZON = "crypto_bot_trade_horizon"
+    private const val KEY_ALLOW_LONG = "crypto_bot_allow_long_trades"
     private const val KEY_ORDER_SIZE = "crypto_bot_order_size_usd"
     private const val KEY_TP_PCT = "crypto_bot_tp_pct"
     private const val KEY_TRAIL_PCT = "crypto_bot_trail_pct"
@@ -156,6 +251,8 @@ object CryptoFastBotPreferences {
             cadenceSec = prefs.getInt(KEY_CADENCE_SEC, 15).coerceIn(10, 60),
             strategy = CryptoBotStrategy.fromId(prefs.getString(KEY_STRATEGY, CryptoBotStrategy.SCALP_BREAKOUT.id) ?: ""),
             aggression = BotAggressionLevel.fromId(prefs.getString(KEY_AGGRESSION, BotAggressionLevel.BALANCED.id)),
+            tradeHorizon = CryptoTradeHorizon.fromId(prefs.getString(KEY_HORIZON, CryptoTradeHorizon.INSTANT_SCALP.id) ?: ""),
+            allowLongTrades = prefs.getBoolean(KEY_ALLOW_LONG, true),
             orderSizeUsd = prefs.getFloat(KEY_ORDER_SIZE, 35.0f).toDouble().coerceIn(5.0, 1000.0),
             takeProfitPct = prefs.getFloat(KEY_TP_PCT, 1.8f).toDouble().coerceIn(0.4, 25.0),
             trailingStopPct = prefs.getFloat(KEY_TRAIL_PCT, 1.2f).toDouble().coerceIn(0.3, 15.0),
@@ -170,6 +267,8 @@ object CryptoFastBotPreferences {
             .putInt(KEY_CADENCE_SEC, config.cadenceSec.coerceIn(10, 60))
             .putString(KEY_STRATEGY, config.strategy.id)
             .putString(KEY_AGGRESSION, config.aggression.id)
+            .putString(KEY_HORIZON, config.tradeHorizon.id)
+            .putBoolean(KEY_ALLOW_LONG, config.allowLongTrades)
             .putFloat(KEY_ORDER_SIZE, config.orderSizeUsd.toFloat())
             .putFloat(KEY_TP_PCT, config.takeProfitPct.toFloat())
             .putFloat(KEY_TRAIL_PCT, config.trailingStopPct.toFloat())
@@ -255,45 +354,93 @@ object CryptoFastBotEngine {
                         (dl.predictedReturnPct * 8.0) +
                         ((volRatio - 1.0) * 10.0)
                 }
+
+                CryptoBotStrategy.TREND_RUNNER -> {
+                    48.0 +
+                        (dl.longTermScorePct * 0.35) +
+                        (emaSpreadPct * 20.0) +
+                        (quote.change24hPct * 3.0) +
+                        ((volRatio - 1.0) * 14.0) +
+                        (dl.bullishProb * 25.0)
+                }
+
+                CryptoBotStrategy.MACRO_ACCUMULATION -> {
+                    46.0 +
+                        (dl.longTermScorePct * 0.45) +
+                        (dl.gainPotentialPct * 0.20) +
+                        (dl.bullishProb * 30.0) +
+                        (if (rsi in 35.0..62.0) 10.0 else -10.0)
+                }
             } + horizonAffinity).coerceIn(5.0, 99.0)
 
-            val horizonTpFactor = (0.85 + 0.15 * growthHorizon.targetMult).coerceIn(0.75, 1.85)
-            val horizonStopFactor = (0.85 + 0.15 * growthHorizon.stopMult).coerceIn(0.75, 1.50)
-            val effTpPct = (config.takeProfitPct * config.aggression.takeProfitMultiplier * horizonTpFactor).coerceIn(0.6, 30.0)
-            val effTrailPct = (config.trailingStopPct * config.aggression.trailWidthMultiplier * horizonStopFactor).coerceIn(0.4, 15.0)
-            val shouldExitFast = heldQty > 0.0 && entryPx > 0.0 && (
-                unrealizedPct >= effTpPct ||
-                    unrealizedPct <= -max(effTrailPct * 1.4, 1.8) ||
-                    (dl.bearishProb > dl.bullishProb + (if (config.aggression == BotAggressionLevel.CONSERVATIVE) 0.06 else 0.14) && unrealizedPct > 0.25)
-                )
+            val isLongTradeMode = (config.tradeHorizon != CryptoTradeHorizon.INSTANT_SCALP && config.allowLongTrades) ||
+                config.strategy == CryptoBotStrategy.TREND_RUNNER ||
+                config.strategy == CryptoBotStrategy.MACRO_ACCUMULATION
+
+            // Dynamic gain expansion: let high-momentum and long-trend winners run for significantly larger gains
+            val momentumGainMultiplier = if (dl.bullishProb >= 0.52 && volRatio >= 1.15) 1.35 else 1.10
+            val horizonTpFactor = (0.95 + 0.25 * growthHorizon.targetMult).coerceIn(0.85, 2.20) *
+                momentumGainMultiplier * config.tradeHorizon.targetMult
+            val effTpPct = (config.takeProfitPct * config.aggression.takeProfitMultiplier * horizonTpFactor).coerceIn(1.2, 50.0)
+
+            // Strict loss prevention: tight on instant scalps, patient and trend-accommodating on long trades
+            val horizonStopFactor = (0.80 + 0.10 * growthHorizon.stopMult).coerceIn(0.65, 1.20)
+            val effTrailPct = (config.trailingStopPct * config.aggression.trailWidthMultiplier * horizonStopFactor * config.tradeHorizon.trailMult).coerceIn(0.4, 15.0)
+            val maxLossAllowedPct = if (isLongTradeMode) {
+                (effTrailPct * 1.5).coerceIn(2.0, 7.5)
+            } else {
+                min(effTrailPct, 1.65) // tight scalping loss guard
+            }
+
+            // Exit triggers: profit capture or capital defense (long trades are NOT flipped on minor micro-dips)
+            val isTakeProfitHit = unrealizedPct >= effTpPct
+            val isStopLossHit = unrealizedPct <= -maxLossAllowedPct
+            val isEarlyProtectionExit = !isLongTradeMode && (
+                (unrealizedPct <= -0.95 && dl.bearishProb > dl.bullishProb + 0.08) ||
+                (unrealizedPct >= 0.40 && dl.bearishProb > dl.bullishProb + 0.15 && fastMove1mPct < -0.10)
+            )
+
+            val shouldExitFast = heldQty > 0.0 && entryPx > 0.0 && (isTakeProfitHit || isStopLossHit || isEarlyProtectionExit)
 
             val offset = config.aggression.scoreThresholdOffset
             val minBullProb = when (config.aggression) {
-                BotAggressionLevel.CONSERVATIVE -> 0.54
-                BotAggressionLevel.BALANCED -> 0.41
-                BotAggressionLevel.AGGRESSIVE -> 0.35
-                BotAggressionLevel.TURBO_MAX -> 0.28
+                BotAggressionLevel.CONSERVATIVE -> 0.56
+                BotAggressionLevel.BALANCED -> 0.46
+                BotAggressionLevel.AGGRESSIVE -> 0.40
+                BotAggressionLevel.TURBO_MAX -> 0.35
             }
-            val canEnterFast = when (config.strategy) {
-                CryptoBotStrategy.SCALP_BREAKOUT -> rawScore >= (60.0 + offset) && dl.bullishProb >= minBullProb
-                CryptoBotStrategy.EMA_MOMENTUM -> rawScore >= (58.0 + offset) && emaSpreadPct >= -0.08 && dl.bullishProb >= minBullProb
-                CryptoBotStrategy.RSI_MEAN_REVERT -> rawScore >= (58.0 + offset) && rsi <= (if (config.aggression == BotAggressionLevel.CONSERVATIVE) 42.0 else 50.0)
-                CryptoBotStrategy.DL_NEURAL_ALPHA -> rawScore >= (60.0 + offset) && (dl.bullishProb > dl.bearishProb || config.aggression == BotAggressionLevel.TURBO_MAX)
+            // Strict entry filters to ensure high win probability and prevent bad entries
+            val entryQualityOk = rsi <= 71.0 && volRatio >= 0.80 && dl.shortTermScorePct >= 50
+            val canEnterFast = entryQualityOk && when (config.strategy) {
+                CryptoBotStrategy.SCALP_BREAKOUT -> rawScore >= (62.0 + offset) && dl.bullishProb >= minBullProb && fastMove1mPct >= 0.05
+                CryptoBotStrategy.EMA_MOMENTUM -> rawScore >= (60.0 + offset) && emaSpreadPct >= -0.04 && dl.bullishProb >= minBullProb
+                CryptoBotStrategy.RSI_MEAN_REVERT -> rawScore >= (60.0 + offset) && rsi <= (if (config.aggression == BotAggressionLevel.CONSERVATIVE) 40.0 else 48.0) && dl.bullishProb >= 0.45
+                CryptoBotStrategy.DL_NEURAL_ALPHA -> rawScore >= (62.0 + offset) && (dl.bullishProb > dl.bearishProb + 0.05) && dl.gainPotentialPct >= 65
+                CryptoBotStrategy.TREND_RUNNER -> rawScore >= (58.0 + offset) && dl.bullishProb >= minBullProb && dl.longTermScorePct >= 50
+                CryptoBotStrategy.MACRO_ACCUMULATION -> rawScore >= (56.0 + offset) && dl.bullishProb >= 0.42 && dl.gainPotentialPct >= 52
             }
 
             val maxPosCap = account.maxBuyTrade * (if (config.aggression == BotAggressionLevel.TURBO_MAX) 1.6 else 1.2)
+            val buyActionLabel = if (isLongTradeMode) {
+                if (config.tradeHorizon == CryptoTradeHorizon.LONG_INVESTMENT || config.strategy == CryptoBotStrategy.MACRO_ACCUMULATION) "LONG_BUY" else "SWING_BUY"
+            } else {
+                "SCALP_BUY"
+            }
             val action = when {
-                shouldExitFast -> "TAKE_PROFIT"
-                canEnterFast && (heldQty * quote.priceUsd) < maxPosCap -> "SCALP_BUY"
+                shouldExitFast -> if (unrealizedPct >= 0.0) "TAKE_PROFIT" else "STOP_LOSS"
+                canEnterFast && (heldQty * quote.priceUsd) < maxPosCap -> buyActionLabel
                 else -> "WAIT"
             }
 
             val scaledOrder = config.orderSizeUsd * config.aggression.sizeMultiplier
             val cappedOrderUsd = min(scaledOrder, account.maxBuyTrade)
             val reason = when (action) {
-                "TAKE_PROFIT" -> "[${growthHorizon.shortBadge}] ${config.aggression.label} exit: open P&L ${"%+.2f".format(unrealizedPct)}% (TP ${"%.1f".format(effTpPct)}%, Trail ${"%.1f".format(effTrailPct)}%)."
-                "SCALP_BUY" -> "${config.strategy.label} [${config.aggression.badgeTag} • ${growthHorizon.shortBadge}] (${rawScore.roundToInt()}/100): 1m ${"%+.2f".format(fastMove1mPct)}%, ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}."
-                else -> "[${growthHorizon.shortBadge} • ${config.aggression.badgeTag}] Monitoring: Score ${rawScore.roundToInt()}/100 • 1m ${"%+.2f".format(fastMove1mPct)}% • ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}."
+                "TAKE_PROFIT" -> "[PROMETHEUS • GAIN-LOCK] ${config.aggression.label} profit exit: open P&L ${"%+.2f".format(Locale.US, unrealizedPct)}% (Target +${"%.1f".format(Locale.US, effTpPct)}%, Trail ${"%.1f".format(Locale.US, effTrailPct)}%)."
+                "STOP_LOSS" -> "[PROMETHEUS • LOSS-CUT] Protected capital: exit at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Loss guard -${"%.1f".format(Locale.US, maxLossAllowedPct)}%)."
+                "SWING_BUY" -> "Crypto Swing Runner [${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] (${rawScore.roundToInt()}/100): Multi-hour trend entry, ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}, Target +${"%.1f".format(Locale.US, effTpPct)}%."
+                "LONG_BUY" -> "Crypto Long Investment [${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] (${rawScore.roundToInt()}/100): Patient multi-day macro position, Pot ${dl.gainPotentialPct}%, Target +${"%.1f".format(Locale.US, effTpPct)}%."
+                "SCALP_BUY" -> "${config.strategy.label} [${config.aggression.badgeTag} • ${growthHorizon.shortBadge}] (${rawScore.roundToInt()}/100): 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}%, ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}, Pot ${dl.gainPotentialPct}%."
+                else -> "[${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] Monitoring: Score ${rawScore.roundToInt()}/100 • 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% • ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}."
             }
 
             results.add(
@@ -782,7 +929,7 @@ object PortfolioAnalyticsEngine {
             openValueUsd = openVal,
             perAssetRows = assetRows.sortedByDescending { abs(it.netPnlUsd) },
             closedBotTrades = matchedClosedTrades.reversed(),
-            updatedTimeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            updatedTimeLabel = TimeFmt.time()
         )
     }
 
@@ -966,7 +1113,7 @@ object PortfolioAnalyticsEngine {
             profitBotNetPnlUsd = expertBotSummary.lifetimeNetPnlUsd,
             cryptoBotNetPnlUsd = cryptoBotSummary.lifetimeNetPnlUsd,
             assetBreakdowns = breakdowns.sortedByDescending { abs(it.netPnlUsd) },
-            updatedTimeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
+            updatedTimeLabel = TimeFmt.time(),
             stockNetPnlUsd = stockNetPnl,
             stockNetPnlPct = stockNetPct,
             cryptoNetPnlUsd = cryptoNetPnl,

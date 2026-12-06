@@ -44,6 +44,9 @@ data class UserAccount(
     val cryptoBotIncomeUsd: Double = 0.0,
     val expertBotIncomeUsd: Double = 0.0,
     val cryptoProceedsPoolUsd: Double = 0.0,
+    val cryptoBotLiveRealMoney: Boolean = false,
+    val expertBotLiveRealMoney: Boolean = false,
+    val masterLiveRealMoney: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -60,6 +63,8 @@ data class PortfolioPosition(
     val entryPriceUsd: Double = 0.0,
     val customStopLossPct: Double = 0.0,
     val customTrailingStopPct: Double = 0.0,
+    val targetGainPct: Double = 0.0,
+    val targetGainTriggerUsd: Double = 0.0,
     val trailingArmed: Boolean = false,
     val trailingPct: Double = 2.0,
     val trailingHwmUsd: Double = 0.0,
@@ -255,13 +260,6 @@ enum class SupportedCurrency(
     }
 }
 
-sealed interface UiState<out T> {
-    data object Idle : UiState<Nothing>
-    data object Loading : UiState<Nothing>
-    data class Success<T>(val data: T) : UiState<T>
-    data class Error(val message: String) : UiState<Nothing>
-}
-
 data class SystemNoticePopup(
     val id: Long = System.currentTimeMillis(),
     val title: String,
@@ -289,4 +287,73 @@ data class ActionToastNotification(
     val accentType: String = "SUCCESS", // SUCCESS, AI, INFO, WARNING, ERROR
     val linkedPopup: SystemNoticePopup? = null
 )
+
+data class AiBotWatchlistItem(
+    val symbol: String,
+    val name: String,
+    val category: String,
+    val priceUsd: Double,
+    val change24hPct: Double,
+    val addedByBot: String, // "Prometheus AI", "Crypto Bot", "Expert Bot"
+    val potentialPct: Int,
+    val shortTermScorePct: Int = 50,
+    val longTermScorePct: Int = 50,
+    val reason: String,
+    val isFractionalSupported: Boolean = true,
+    val addedTimeLabel: String = ""
+)
+
+enum class TradeArchetype(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val description: String
+) {
+    ALL("ALL", "All Trades", "ALL", "Comprehensive trade setups across all styles and horizons"),
+    SWING("SWING", "Swing Trades", "SWING", "Multi-day momentum waves, MACD crossover & +5% to +14% targets"),
+    DAY_SCALP("DAY_SCALP", "Day & Scalps", "SCALP", "Fast 1m-5m micro-breakouts with tight trailing safety stops"),
+    LONG_RUNNER("LONG_RUNNER", "Long Runners", "LONG", "High-potential secular AI & crypto compounders with large upside"),
+    BREAKOUT("BREAKOUT", "Breakouts", "BREAKOUT", "Surging volume (>1.25x), breaking intraday highs & high probability"),
+    DIP_BUY("DIP_BUY", "Dip Buys", "DIP BUY", "Oversold RSI snapbacks & discount accumulation on leading assets"),
+    DEFENSIVE_VALUE("DEFENSIVE_VALUE", "Value & Moats", "VALUE", "Defensive cash flows, low drawdowns & stable capital preservation"),
+    FRACTIONAL("FRACTIONAL", "Fractional ($10+)", "FRACT", "Budget-friendly fractional share entries with high risk-to-reward"),
+    SHORT_HEDGE("SHORT_HEDGE", "Short & Hedges", "HEDGE", "Overbought protection & bearish hedging candidates to shield capital");
+
+    companion object {
+        fun fromId(id: String): TradeArchetype =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ALL
+    }
+}
+
+data class TradeDiscoverySetup(
+    val symbol: String,
+    val name: String,
+    val category: String, // "CRYPTO", "STOCK", "ETF"
+    val priceUsd: Double,
+    val change24hPct: Double,
+    val archetype: TradeArchetype,
+    val targetGainPct: Double,
+    val stopLossPct: Double,
+    val rewardToRisk: Double,
+    val winProbabilityPct: Int,
+    val potentialScorePct: Int,
+    val rationale: String,
+    val catalystTag: String,
+    val volumeRatio: Double,
+    val rsi14: Double,
+    val isFractionalAvailable: Boolean = true
+)
+
+data class DualBotValidationResult(
+    val isValid: Boolean,
+    val cryptoBotApproved: Boolean,
+    val cryptoBotScore: Int,
+    val cryptoBotReason: String,
+    val expertBotApproved: Boolean,
+    val expertBotScore: Int,
+    val expertBotReason: String,
+    val consensusBadge: String, // "DUAL-BOT VERIFIED [2/2 CONSENSUS]" or "DUAL-BOT GATE: REJECTED"
+    val explanation: String
+)
+
 

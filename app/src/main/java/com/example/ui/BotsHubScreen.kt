@@ -19,10 +19,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CurrencyBitcoin
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Visibility
+import com.example.data.AiBotWatchlistItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,6 +57,7 @@ import com.example.data.LivePnlSummary
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.ProfitBotReport
+import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
@@ -139,8 +144,20 @@ fun BotsHubScreen(
     onSelectCryptoGrowthHorizon: (GrowthHorizonOption) -> Unit = {},
     expertGrowthHorizon: GrowthHorizonOption = GrowthHorizonOption.SECULAR_AI_GROWTH,
     onSelectExpertGrowthHorizon: (GrowthHorizonOption) -> Unit = {},
-    onToggleJointBotAccount: () -> Unit = {},
-    onTransferBotFunds: (target: String, amountUsd: Double) -> Unit = { _, _ -> }
+    fullAiControlEnabled: Boolean = true,
+    onToggleFullAiControl: (Boolean) -> Unit = {},
+    onRunPreAssessmentAndExecuteNow: () -> Unit = {},
+    lastWeeklyVaultAssessEpochSec: Long = 0L,
+    onRunWeeklyVaultAssessmentNow: () -> Unit = {},
+    onApplyWeeklyVaultReinvestPlan: () -> Unit = {},
+    onToggleCryptoBotLiveLicense: (() -> Unit)? = null,
+    onToggleExpertBotLiveLicense: (() -> Unit)? = null,
+    onToggleMasterLiveTrading: (() -> Unit)? = null,
+    onTransferToBotWallet: ((BotFundingSource, Double) -> Unit)? = null,
+    onRebalanceBotWalletsEvenly: (() -> Unit)? = null,
+    onApplyAccountUpdates: ((Map<String, Any>) -> Unit)? = null,
+    aiBotWatchlist: List<AiBotWatchlistItem> = emptyList(),
+    onFractionalBuyFromWatchlist: ((String, Double, BotFundingSource) -> Unit)? = null
 ) {
     if (selectedSubTab != BotsHubSubTab.CRYPTO_BOT) {
         BackHandler {
@@ -201,7 +218,9 @@ fun BotsHubScreen(
             }
         }
 
-        // Compact Separate Incomes + Separate/Joint Account Quick Strip
+        val unifiedCashUsd = BotAccountLedger.totalTradableUsdIncludingBots(account)
+
+        // Compact Crypto vs. Stocks Gains & Losses + Pre-Assessment Full AI Control Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,57 +228,48 @@ fun BotsHubScreen(
                 .padding(bottom = 4.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(OceanBgInput)
-                .border(
-                    1.dp,
-                    if (account.jointBotAccountEnabled) HoneyAmber.copy(alpha = 0.65f) else OceanBorderSubtle,
-                    RoundedCornerShape(10.dp)
-                )
+                .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Crypto Inc ${FormatUtils.formatSignedCurrency(account.cryptoBotIncomeUsd, displayCurrency, fxRates)} • Expert Inc ${FormatUtils.formatSignedCurrency(account.expertBotIncomeUsd, displayCurrency, fxRates)}",
+                    text = "Crypto P/L ${FormatUtils.formatSignedCurrency(assetTotals.cryptoNetGainUsd, displayCurrency, fxRates)} (${"%+.1f".format(assetTotals.cryptoNetGainPct)}%) • Stocks P/L ${FormatUtils.formatSignedCurrency(assetTotals.stockNetGainUsd, displayCurrency, fxRates)} (${"%+.1f".format(assetTotals.stockNetGainPct)}%)",
                     style = MaterialTheme.typography.labelSmall,
                     color = SnowTextPrimary,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (account.jointBotAccountEnabled) {
-                        "JOINT POOL ${FormatUtils.formatCurrency(account.jointBotCashUsd, displayCurrency, fxRates)} • Shield >80% active"
-                    } else {
-                        "SEPARATE POOLS: Crypto ${FormatUtils.formatCurrency(account.cryptoBotCashUsd, displayCurrency, fxRates)} • Expert ${FormatUtils.formatCurrency(account.expertBotCashUsd, displayCurrency, fxRates)}"
-                    },
+                    text = "30% Vault ${FormatUtils.formatCurrency(account.lockedGainsVaultUsd, displayCurrency, fxRates)} • Crypto Held ${FormatUtils.formatCurrency(assetTotals.cryptoTotalUsd, displayCurrency, fxRates)} • Stocks Held ${FormatUtils.formatCurrency(assetTotals.stockTotalUsd, displayCurrency, fxRates)} • Cash ${FormatUtils.formatCurrency(unifiedCashUsd, displayCurrency, fxRates)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (account.jointBotAccountEnabled) HoneyAmber else SeafoamCyan
+                    color = SeafoamCyan
                 )
             }
-            Box(
-                contentAlignment = Alignment.Center,
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (fullAiControlEnabled) EmeraldGreen.copy(alpha = 0.22f) else IndigoPrimary.copy(alpha = 0.30f),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (account.jointBotAccountEnabled) HoneyAmber.copy(alpha = 0.22f) else IndigoPrimary.copy(alpha = 0.35f))
                     .border(
                         1.dp,
-                        if (account.jointBotAccountEnabled) HoneyAmber else SeafoamCyan,
+                        if (fullAiControlEnabled) EmeraldGreen else SeafoamCyan,
                         RoundedCornerShape(8.dp)
                     )
-                    .clickable { onToggleJointBotAccount() }
-                    .padding(horizontal = 9.dp, vertical = 6.dp)
-                    .testTag("bots_hub_joint_toggle_pill")
+                    .clickable {
+                        onRunPreAssessmentAndExecuteNow()
+                    }
+                    .testTag("bots_top_run_pre_assessment_btn")
             ) {
                 Text(
-                    text = if (account.jointBotAccountEnabled) "JOINT ON" else "SEPARATE",
+                    text = if (fullAiControlEnabled) "AI CONTROL: ON\nRUN ASSESSMENT" else "AI CONTROL: OFF\nLET AI TAKE OVER",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (account.jointBotAccountEnabled) HoneyAmber else SeafoamCyan,
-                    fontWeight = FontWeight.Bold
+                    color = if (fullAiControlEnabled) EmeraldGreen else SeafoamCyan,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                 )
             }
         }
-
-        val cryptoPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.CRYPTO_BOT).activePoolUsd
-        val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
 
         Box(modifier = Modifier.weight(1f)) {
             when (selectedSubTab) {
@@ -272,7 +282,7 @@ fun BotsHubScreen(
                         logs = cryptoBotLogs,
                         nextTickSec = cryptoNextTickSec,
                         krakenLiveMode = krakenLiveMode,
-                        availableCashUsd = cryptoPoolUsd,
+                        availableCashUsd = unifiedCashUsd,
                         cryptoBotPnlSummary = cryptoBotPnlSummary,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
@@ -312,7 +322,7 @@ fun BotsHubScreen(
                         totalEquityUsd = totalEquityUsd,
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
-                        availableCashUsd = expertPoolUsd,
+                        availableCashUsd = unifiedCashUsd,
                         onSelectInvestor = onSelectInvestor,
                         onToggleProfitBot = onToggleProfitBot,
                         onToggleUnconstrained = onToggleProfitUnconstrained,
@@ -333,8 +343,13 @@ fun BotsHubScreen(
                 BotsHubSubTab.PORTFOLIO_AI -> {
                     PortfolioAutoAiOverviewSection(
                         account = account,
+                        assetTotals = assetTotals,
                         positions = positions,
                         quotesMap = quotesMap,
+                        trades = trades,
+                        equityHistory = equityHistory,
+                        cryptoSignals = cryptoSignals,
+                        profitBotReport = profitBotReport,
                         cryptoEnabled = cryptoBotConfig.enabled,
                         profitBotEnabled = profitBotEnabled,
                         alwaysOnServiceEnabled = alwaysOnServiceEnabled,
@@ -345,14 +360,26 @@ fun BotsHubScreen(
                         fxRates = fxRates,
                         cryptoBotPnlSummary = cryptoBotPnlSummary,
                         expertBotPnlSummary = expertBotPnlSummary,
-                        onToggleJointBotAccount = onToggleJointBotAccount,
-                        onTransferBotFunds = onTransferBotFunds,
                         onToggleAutoTrade = onToggleAutoTrade,
                         onToggleAlwaysOnService = onToggleAlwaysOnService,
                         onRunPortfolioAiCycle = onRunPortfolioAiCycle,
                         onSwitchToCryptoBot = { onSelectSubTab(BotsHubSubTab.CRYPTO_BOT) },
                         onSwitchToExpertsBot = { onSelectSubTab(BotsHubSubTab.EXPERTS_BOT) },
-                        onOpenStockDetail = onOpenStockDetail
+                        onOpenStockDetail = onOpenStockDetail,
+                        fullAiControlEnabled = fullAiControlEnabled,
+                        onToggleFullAiControl = onToggleFullAiControl,
+                        onRunPreAssessmentAndExecuteNow = onRunPreAssessmentAndExecuteNow,
+                        lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                        onRunWeeklyVaultAssessmentNow = onRunWeeklyVaultAssessmentNow,
+                        onApplyWeeklyVaultReinvestPlan = onApplyWeeklyVaultReinvestPlan,
+                        onToggleCryptoBotLiveLicense = onToggleCryptoBotLiveLicense,
+                        onToggleExpertBotLiveLicense = onToggleExpertBotLiveLicense,
+                        onToggleMasterLiveTrading = onToggleMasterLiveTrading,
+                        onTransferToBotWallet = onTransferToBotWallet,
+                        onRebalanceBotWalletsEvenly = onRebalanceBotWalletsEvenly,
+                        onApplyAccountUpdates = onApplyAccountUpdates,
+                        aiBotWatchlist = aiBotWatchlist,
+                        onFractionalBuyFromWatchlist = onFractionalBuyFromWatchlist
                     )
                 }
             }
@@ -363,8 +390,13 @@ fun BotsHubScreen(
 @Composable
 private fun PortfolioAutoAiOverviewSection(
     account: UserAccount,
+    assetTotals: AccountAssetTotals,
     positions: List<PortfolioPosition>,
     quotesMap: Map<String, MarketQuoteSummary>,
+    trades: List<TradeRecord>,
+    equityHistory: List<EquityPoint>,
+    cryptoSignals: List<CryptoFastSignal>,
+    profitBotReport: ProfitBotReport?,
     cryptoEnabled: Boolean,
     profitBotEnabled: Boolean,
     alwaysOnServiceEnabled: Boolean,
@@ -375,14 +407,26 @@ private fun PortfolioAutoAiOverviewSection(
     fxRates: Map<String, Double>,
     cryptoBotPnlSummary: LiveBotPnlSummary,
     expertBotPnlSummary: LiveBotPnlSummary,
-    onToggleJointBotAccount: () -> Unit,
-    onTransferBotFunds: (target: String, amountUsd: Double) -> Unit,
     onToggleAutoTrade: () -> Unit,
     onToggleAlwaysOnService: () -> Unit,
     onRunPortfolioAiCycle: () -> Unit,
     onSwitchToCryptoBot: () -> Unit,
     onSwitchToExpertsBot: () -> Unit,
-    onOpenStockDetail: (String) -> Unit
+    onOpenStockDetail: (String) -> Unit,
+    fullAiControlEnabled: Boolean = true,
+    onToggleFullAiControl: (Boolean) -> Unit = {},
+    onRunPreAssessmentAndExecuteNow: () -> Unit = {},
+    lastWeeklyVaultAssessEpochSec: Long = 0L,
+    onRunWeeklyVaultAssessmentNow: () -> Unit = {},
+    onApplyWeeklyVaultReinvestPlan: () -> Unit = {},
+    onToggleCryptoBotLiveLicense: (() -> Unit)? = null,
+    onToggleExpertBotLiveLicense: (() -> Unit)? = null,
+    onToggleMasterLiveTrading: (() -> Unit)? = null,
+    onTransferToBotWallet: ((BotFundingSource, Double) -> Unit)? = null,
+    onRebalanceBotWalletsEvenly: (() -> Unit)? = null,
+    onApplyAccountUpdates: ((Map<String, Any>) -> Unit)? = null,
+    aiBotWatchlist: List<AiBotWatchlistItem> = emptyList(),
+    onFractionalBuyFromWatchlist: ((String, Double, BotFundingSource) -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier
@@ -391,16 +435,474 @@ private fun PortfolioAutoAiOverviewSection(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Plain English AI Advisory Card
+        // Easy Pre-Assessment & Full AI Trader Control Card
         item {
-            PlainEnglishAiAdvisoryCard(
+            SimpleAiPreAssessmentAndControlCard(
                 account = account,
                 positions = positions,
-                quotesMap = quotesMap
+                quotesMap = quotesMap,
+                fullAiControlEnabled = fullAiControlEnabled,
+                isAiBusy = isAiBusy,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onToggleFullAiControl = onToggleFullAiControl,
+                onRunPreAssessmentAndExecuteNow = onRunPreAssessmentAndExecuteNow
             )
         }
 
-        // Dedicated Bot Accounts, Separate Incomes & >80% Crypto-to-Stock Shield Card
+        // 30% Gains Vault & Weekly AI Reinvest-or-Save Assessment Card
+        item {
+            WeeklyGainsVaultAiAssessmentCard(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap,
+                trades = trades,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                lastWeeklyAssessEpochSec = lastWeeklyVaultAssessEpochSec,
+                onRunWeeklyVaultAssessmentNow = onRunWeeklyVaultAssessmentNow,
+                onApplyWeeklyVaultReinvestPlan = onApplyWeeklyVaultReinvestPlan
+            )
+        }
+
+        // Unified Simple AI Outlooks Card (Portfolio AI + Crypto AI + Stocks/Experts AI)
+        item {
+            UnifiedSimpleAiOutlooksCard(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap,
+                cryptoSignals = cryptoSignals,
+                profitBotReport = profitBotReport,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onOpenSymbol = onOpenStockDetail
+            )
+        }
+
+        // Prometheus & Autonomous AI Bots Watchlist (Outside-Portfolio Fractional Alpha)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = OceanBgCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.5.dp,
+                        SeafoamCyan.copy(alpha = 0.65f),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .testTag("ai_bot_watchlist_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = "AI Bot Watchlist",
+                                tint = SeafoamCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "PROMETHEUS & AI BOTS WATCHLIST",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Discovered fractional opportunities outside portfolio with high short/long gains",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(IndigoPrimary.copy(alpha = 0.25f))
+                                .border(1.dp, SeafoamCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${aiBotWatchlist.size} DISCOVERED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (aiBotWatchlist.isEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Prometheus, Crypto Bot & Expert Bot are analyzing outside markets. High-upside fractional candidates will appear here automatically.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (item in aiBotWatchlist.take(8)) {
+                                val isCrypto = item.category.equals("CRYPTO", ignoreCase = true)
+                                val funding = if (isCrypto) BotFundingSource.CRYPTO_BOT else BotFundingSource.EXPERT_BOT
+                                val isPos = item.change24hPct >= 0.0
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(OceanBgInput)
+                                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                                        .padding(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = item.symbol,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = SnowTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(if (isCrypto) Color(0xFF0D281E) else Color(0xFF28200D))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.addedByBot,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isCrypto) EmeraldGreen else HoneyAmber,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = FormatUtils.formatCurrency(item.priceUsd, displayCurrency, fxRates),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = SnowTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "${if (isPos) "+" else ""}${"%.2f".format(item.change24hPct)}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isPos) EmeraldGreen else CoralRed,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = item.reason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary,
+                                        maxLines = 2
+                                    )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Prometheus Potential: +${item.potentialPct}% | ST: ${item.shortTermScorePct} / LT: ${item.longTermScorePct}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = HoneyAmber,
+                                            fontWeight = FontWeight.Bold
+                                        )
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFF0F3124))
+                                                    .border(1.dp, EmeraldGreen.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                                    .clickable { onFractionalBuyFromWatchlist?.invoke(item.symbol, 25.0, funding) }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "+$25 Fract",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = EmeraldGreen,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFF132838))
+                                                    .border(1.dp, SeafoamCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                    .clickable { onOpenStockDetail(item.symbol) }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "L2 Depth",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SeafoamCyan,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Real Money Live Trading Licenses Command Card
+        item {
+            val masterLive = account.masterLiveRealMoney
+            val cryptoLive = account.cryptoBotLiveRealMoney || masterLive
+            val expertLive = account.expertBotLiveRealMoney || masterLive
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = OceanBgCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.5.dp,
+                        color = if (masterLive || cryptoLive || expertLive) EmeraldGreen.copy(alpha = 0.85f) else SeafoamCyan.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .testTag("real_money_licenses_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountBalanceWallet,
+                                contentDescription = "Real Money Bot Licenses",
+                                tint = if (masterLive || cryptoLive || expertLive) EmeraldGreen else SeafoamCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "REAL MONEY LIVE TRADING LICENSES",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (masterLive)
+                                        "MASTER LIVE ENGAGED • Both bots routing orders directly to Kraken"
+                                    else
+                                        "Independent real-money execution switches for Kraken REST API",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (masterLive) EmeraldGreen else SlateTextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Separate toggle buttons for each bot
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Button 1: Crypto Bot Live License
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (cryptoLive) Color(0xFF07291A) else OceanBgInput)
+                                .border(
+                                    1.5.dp,
+                                    if (cryptoLive) EmeraldGreen else OceanBorderSubtle,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onToggleCryptoBotLiveLicense?.invoke() }
+                                .padding(10.dp)
+                                .testTag("toggle_crypto_bot_live_license_button")
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "CRYPTO BOT",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (cryptoLive) EmeraldGreen else Color(0xFF233547))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (cryptoLive) "LIVE" else "PAPER",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (cryptoLive) Color(0xFF04141C) else SlateTextSecondary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (cryptoLive) "Executing REAL MONEY on Kraken" else "Paper simulated trading",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cryptoLive) EmeraldGreen else SlateTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = if (cryptoLive) "TAP TO REVERT TO PAPER" else "TAP TO GO LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cryptoLive) HoneyAmber else SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Button 2: Expert Bot Live License
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (expertLive) Color(0xFF07291A) else OceanBgInput)
+                                .border(
+                                    1.5.dp,
+                                    if (expertLive) EmeraldGreen else OceanBorderSubtle,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onToggleExpertBotLiveLicense?.invoke() }
+                                .padding(10.dp)
+                                .testTag("toggle_expert_bot_live_license_button")
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "EXPERT BOT",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (expertLive) EmeraldGreen else Color(0xFF233547))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (expertLive) "LIVE" else "PAPER",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (expertLive) Color(0xFF04141C) else SlateTextSecondary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (expertLive) "Ray Dalio & Buffett LIVE on Kraken" else "Paper simulated trading",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (expertLive) EmeraldGreen else SlateTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = if (expertLive) "TAP TO REVERT TO PAPER" else "TAP TO GO LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (expertLive) HoneyAmber else SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Button 3: Master Button for Both Bots
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (masterLive) Color(0xFF13361E) else Color(0xFF131D2A))
+                            .border(
+                                1.5.dp,
+                                if (masterLive) EmeraldGreen else SeafoamCyan.copy(alpha = 0.7f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onToggleMasterLiveTrading?.invoke() }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("toggle_master_live_switch_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bolt,
+                                    contentDescription = "Master Switch",
+                                    tint = if (masterLive) EmeraldGreen else SeafoamCyan,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = if (masterLive)
+                                            "MASTER LIVE SWITCH: ALL BOTS LIVE (REAL MONEY)"
+                                        else
+                                            "MASTER LIVE SWITCH: TURN ON BOTH BOTS LIVE",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (masterLive) EmeraldGreen else SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (masterLive)
+                                            "Crypto Bot & Expert Bot executing live real money fills on Kraken"
+                                        else
+                                            "Tap to simultaneously activate real money Kraken licenses for both bots",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = masterLive,
+                                onCheckedChange = { onToggleMasterLiveTrading?.invoke() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Crypto vs. Stocks Gains & Losses & Segregated Wallets Card
         item {
             BotAccountsLedgerCard(
                 account = account,
@@ -408,8 +910,25 @@ private fun PortfolioAutoAiOverviewSection(
                 expertBotPnlSummary = expertBotPnlSummary,
                 displayCurrency = displayCurrency,
                 fxRates = fxRates,
-                onToggleJointBotAccount = onToggleJointBotAccount,
-                onTransferBotFunds = onTransferBotFunds
+                assetTotals = assetTotals,
+                trades = trades,
+                positions = positions,
+                quotesMap = quotesMap,
+                equityHistory = equityHistory,
+                onTransferToBot = onTransferToBotWallet,
+                onRebalanceEvenly = onRebalanceBotWalletsEvenly
+            )
+        }
+
+        // 24-Hour Auto Deep Learning Telemetry Feed & Auto-Tuning
+        item {
+            DeepLearningTelemetryCard(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap,
+                trades = trades,
+                equityHistory = equityHistory,
+                onApplyAccountUpdates = onApplyAccountUpdates
             )
         }
 
@@ -541,7 +1060,7 @@ private fun PortfolioAutoAiOverviewSection(
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = "LATEST AI SIGNALS BY ASSET (${positions.size})",
+                        text = "SIMPLE AI OUTLOOKS BY ASSET (${positions.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = SeafoamCyan,
                         fontWeight = FontWeight.Bold
@@ -559,9 +1078,17 @@ private fun PortfolioAutoAiOverviewSection(
                             val actColor = when (pos.aiAction.uppercase()) {
                                 "BUY" -> EmeraldGreen
                                 "SELL" -> CoralRed
-                                "HOLD" -> IndigoPrimary
+                                "HOLD" -> HoneyAmber
                                 else -> SlateTextSecondary
                             }
+                            val plainLabel = SimpleAiOutlookHelper.plainActionLabel(pos.aiAction)
+                            val simpleLine = SimpleAiOutlookHelper.simplifyRawAiText(
+                                rawText = pos.aiPlan,
+                                action = pos.aiAction,
+                                symbol = pos.symbol,
+                                rewardPct = pos.aiRewardPct,
+                                riskPct = pos.aiRiskPct
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -581,15 +1108,16 @@ private fun PortfolioAutoAiOverviewSection(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = pos.aiPlan,
+                                        text = simpleLine,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SlateTextSecondary,
-                                        maxLines = 1
+                                        maxLines = 2
                                     )
                                 }
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "${pos.aiAction} ${(pos.aiConfidence * 100).toInt()}%",
+                                        text = "$plainLabel (${(pos.aiConfidence * 100).toInt()}%)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = actColor,
                                         fontWeight = FontWeight.Bold
@@ -647,88 +1175,3 @@ private fun BotMiniTile(
     }
 }
 
-@Composable
-private fun PlainEnglishAiAdvisoryCard(
-    account: UserAccount,
-    positions: List<PortfolioPosition>,
-    quotesMap: Map<String, MarketQuoteSummary>
-) {
-    val totalEquity = account.cashUsd + positions.sumOf { p ->
-        val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
-        p.quantity * px
-    }
-    val profitLoss = totalEquity - account.startingBalanceUsd
-    val isProfitable = profitLoss >= 0.0
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = OceanBgCard,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.5.dp, if (isProfitable) EmeraldGreen.copy(alpha = 0.7f) else HoneyAmber.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-            .testTag("plain_english_ai_advisory_card")
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Bolt,
-                    contentDescription = "AI Assistant",
-                    tint = if (isProfitable) EmeraldGreen else HoneyAmber,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "🤖 YOUR AI TRADING ASSISTANT (PLAIN ENGLISH)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SeafoamCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Everything explained simply—no trading terms needed!",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SlateTextSecondary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = OceanBgInput,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = if (isProfitable) {
-                            "✨ Great news! Your portfolio is performing well with an overall profit of +$${"%.2f".format(profitLoss)}. The AI automated assistant is actively protecting your gains using automatic stop-signs and buying high-potential assets every 30 minutes."
-                        } else {
-                            "🛡️ Your AI assistant is actively managing risk. Even during market dips, your portfolio is protected by built-in loss limits and safe cash reserves so you never risk more than planned."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SnowTextPrimary
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "What our simple trading terms mean for you:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SeafoamCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "• Automatic Stop-Sign (Trailing Stop): Locks in your profits as prices go up and protects your money if prices drop.\n• Smart Spreading (Diversification): Spreads your money across top technology companies and crypto so you're never relying on just one investment.\n• 30-Minute Check-ins: Your portfolio is automatically scanned and optimized every 30 minutes (or instantly if your account balance swings by 20%!).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SlateTextSecondary
-                    )
-                }
-            }
-        }
-    }
-}

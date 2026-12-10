@@ -188,22 +188,23 @@ object SimpleAiOutlookHelper {
      * Simplifies a Fast Crypto Bot signal into 1 crystal-clear plain-English explanation.
      */
     fun simplifyCryptoSignal(signal: CryptoFastSignal): String {
+        val modeTag = if (signal.isLongHold) "💎 LONG HOLD" else "⚡ QUICK SELL"
         val verdict = when (signal.action) {
-            "SCALP_BUY" -> "GOOD BUY SETUP"
-            "TAKE_PROFIT" -> "LOCK IN PROFIT"
-            else -> "WAITING FOR SETUP"
+            "LONG_HOLD_BUY", "LONG_BUY", "SWING_BUY" -> "$modeTag ACCUMULATE"
+            "QUICK_SELL_BUY", "SCALP_BUY" -> "$modeTag FAST ENTRY"
+            "HOLD_LONG" -> "$modeTag PATIENT HOLD"
+            "LONG_TARGET_SELL" -> "$modeTag TARGET HARVEST"
+            "QUICK_PROFIT_SELL", "TAKE_PROFIT" -> "$modeTag QUICK HARVEST"
+            "STOP_LOSS" -> "SAFETY STOP EXIT"
+            else -> "$modeTag WATCH"
         }
         val moveDesc = when {
-            signal.fastMove1mPct >= 0.15 -> "climbing fast (+${"%.2f".format(signal.fastMove1mPct)}% in 1 min)"
-            signal.fastMove1mPct <= -0.15 -> "dipping (${"%+.2f".format(signal.fastMove1mPct)}% in 1 min)"
-            else -> "holding steady (${"%+.2f".format(signal.fastMove1mPct)}% in 1 min)"
+            signal.fastMove1mPct >= 0.15 -> "climbing (+${"%.2f".format(signal.fastMove1mPct)}% in 1m)"
+            signal.fastMove1mPct <= -0.15 -> "pulling back (${"%+.2f".format(signal.fastMove1mPct)}% in 1m)"
+            else -> "holding steady (${"%+.2f".format(signal.fastMove1mPct)}% in 1m)"
         }
-        val rsiNote = when {
-            signal.rsi14 <= 40.0 -> "at a discount dip price"
-            signal.rsi14 >= 70.0 -> "after a hot rally"
-            else -> "with ${signal.dlBullishPct}% upward AI score"
-        }
-        return "$verdict (${signal.score.roundToInt()}/100): ${signal.symbol} is $moveDesc $rsiNote."
+        val targetInfo = "Target +${"%.1f".format(signal.targetGainPct)}% / Trail -${"%.1f".format(signal.trailStopPct)}%"
+        return "$verdict (${signal.score.roundToInt()}/100): ${signal.symbol} is $moveDesc • $targetInfo."
     }
 
     /**
@@ -346,4 +347,83 @@ data class SimpleAdvisoryOutlookSummary(
     val vaultWeeklyAdvicePlain: String,
     val cleanedAdvisorNote: String
 )
+
+data class TradingQaItem(
+    val question: String,
+    val shortAnswer: String,
+    val detailedExplanation: String,
+    val keyTakeaway: String
+)
+
+object AiTradingAssistantKnowledgeBase {
+    val POPULAR_QUESTIONS = listOf(
+        "What is a stop loss?",
+        "What is a trailing stop?",
+        "What is the Locked Gains Vault?",
+        "What is a limit order vs market order?",
+        "What is RSI momentum?",
+        "How does paper trading work?",
+        "How do the dual AI bots work?"
+    )
+
+    fun answerQuestion(userQuery: String): TradingQaItem {
+        val q = userQuery.lowercase().trim()
+        return when {
+            q.contains("stop loss") || q.contains("stop-loss") || q.contains("stoploss") -> TradingQaItem(
+                question = "What is a Stop Loss?",
+                shortAnswer = "A stop loss is an automatic emergency safety belt that sells your position if the price drops to a set level, capping your potential loss.",
+                detailedExplanation = "Think of a stop loss as an automatic shield for your hard-earned money. If you buy a stock at $100 and set a 2.5% stop loss ($97.50), the system automatically triggers a sell if it falls to that price. This ensures a bad day in the market can never wipe out your account. Our bots also use trailing stops, which dynamically ratchets UP as the price climbs, locking in gains automatically.",
+                keyTakeaway = "Rule #1 of successful trading: Always define your max loss with a stop loss before entering any trade."
+            )
+            q.contains("trailing stop") -> TradingQaItem(
+                question = "What is a Trailing Stop?",
+                shortAnswer = "A trailing stop is an intelligent safety stop that follows the price upward as it rallies, locking in your peak profits automatically.",
+                detailedExplanation = "Unlike a fixed stop loss, a trailing stop stays a specific percentage below the highest price reached. If you buy at $100 with a 2% trailing stop, it starts at $98. If the stock rallies to $150, your trailing stop moves up to $147. If the stock then pulls back 2% from its peak, it sells and locks in $47 of pure profit!",
+                keyTakeaway = "Trailing stops protect your upside while giving winning runners room to compound."
+            )
+            q.contains("limit order") -> TradingQaItem(
+                question = "What is a Limit Order?",
+                shortAnswer = "A limit order lets you name your exact target price to buy or sell, only executing if the market reaches that price or better.",
+                detailedExplanation = "With a Limit Buy, you tell the exchange 'I only want to buy NVDA if it dips to $120 or lower.' If the price never hits $120, no trade happens. With a Limit Sell, you specify 'Sell only when price reaches my $150 target.' It gives you 100% price control without buying at overpriced peaks.",
+                keyTakeaway = "Use limit orders when buying bargain dips or taking profit at exact targets."
+            )
+            q.contains("market order") -> TradingQaItem(
+                question = "What is a Market Order?",
+                shortAnswer = "A market order executes immediately at the best currently available market price.",
+                detailedExplanation = "When speed matters most—such as scalping an intraday breakout or exiting an emergency move—a market order guarantees that your order fills right now on the spot.",
+                keyTakeaway = "Fastest way to enter or exit a trade instantly."
+            )
+            q.contains("vault") -> TradingQaItem(
+                question = "What is the Locked Gains Vault?",
+                shortAnswer = "The Vault is your non-tradable safe harbor where a percentage of your trade profits is automatically transferred to protect gains.",
+                detailedExplanation = "Whenever a bot or manual trade closes in profit, the Vault locks in a portion (configurable from 30% up to 75%) into a safe holding tank that cannot be gambled away in future trades. You can export Vault funds directly to an outside bank or Venmo account whenever you choose.",
+                keyTakeaway = "The Vault breaks the cycle of giving profits back to the market."
+            )
+            q.contains("rsi") -> TradingQaItem(
+                question = "What is RSI (Relative Strength Index)?",
+                shortAnswer = "RSI measures price speed on a scale of 0 to 100 to tell if an asset is oversold (cheap bargain) or overbought (too expensive).",
+                detailedExplanation = "RSI under 35-40 indicates an oversold dip where buyers often step in for a rebound. RSI above 70-75 indicates an overbought run where prices are stretched and ripe for a pullback.",
+                keyTakeaway = "Buy when RSI is low/rebounding, and be cautious when RSI is above 75."
+            )
+            q.contains("paper") -> TradingQaItem(
+                question = "What is Paper Trading?",
+                shortAnswer = "Paper trading is real-time simulation with virtual funds, allowing you to practice strategies with zero financial risk.",
+                detailedExplanation = "Our paper trading mode uses real live price ticks from Kraken and stock markets, simulating real fills, slippage, and fees. You can customize your paper cash starting amount ($50, $1,000, or more) to test bots before going live.",
+                keyTakeaway = "Master your edge with paper trading before turning on live money."
+            )
+            q.contains("dual") || q.contains("bot") -> TradingQaItem(
+                question = "How do the Dual AI Bots Work?",
+                shortAnswer = "Every trade is cross-checked by two independent bots: the Fast Momentum Bot and the Prometheus Neural Core.",
+                detailedExplanation = "The Full Controller AI will only execute when both bots reach consensus (2/2 agreement). If the Momentum Bot warns of an overbought top or Prometheus sees an insufficient Reward-to-Risk ratio, the trade is rejected, shielding your capital from impulsive entries.",
+                keyTakeaway = "Dual-bot consensus prevents single-model blind spots."
+            )
+            else -> TradingQaItem(
+                question = "AI Assistant Trading Guidance",
+                shortAnswer = "AverageJoeTrading combines dual AI neural bots, automated trailing stops, and a locked profit vault to help everyday investors succeed.",
+                detailedExplanation = "You can ask about stop losses, trailing stops, limit vs market orders, RSI momentum, vault earnings, or crypto vs stock strategies. Tap any common question below for an instant explanation.",
+                keyTakeaway = "Disciplined risk management and profit-taking always beat emotional guesswork."
+            )
+        }
+    }
+}
 

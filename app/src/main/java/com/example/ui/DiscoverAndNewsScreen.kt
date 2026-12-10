@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +67,7 @@ import com.example.ui.theme.HoneyAmber
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.OceanBgCard
 import com.example.ui.theme.OceanBgCardAlt
+import com.example.ui.theme.OceanBgInput
 import com.example.ui.theme.OceanBorderSubtle
 import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
@@ -112,9 +114,17 @@ fun DiscoverAndNewsScreen(
     last1mSyncLabel: String = "Live 1m",
     next1mRefreshSec: Int = 60,
     onRemoveSymbol: (String) -> Unit = {},
-    tradeDiscoveryList: List<TradeDiscoverySetup> = emptyList()
+    tradeDiscoveryList: List<TradeDiscoverySetup> = emptyList(),
+    selectedSubTabOverride: String? = null,
+    onSubTabChanged: (String) -> Unit = {},
+    onRunScreenerAutoInvest: () -> Unit = {}
 ) {
-    var activeSubTab by remember { mutableStateOf("WATCHLIST") } // WATCHLIST, DISCOVER_TRADES, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
+    var activeSubTab by remember { mutableStateOf(selectedSubTabOverride ?: "WATCHLIST") } // WATCHLIST, DISCOVER_TRADES, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
+    LaunchedEffect(selectedSubTabOverride) {
+        if (!selectedSubTabOverride.isNullOrBlank() && selectedSubTabOverride != activeSubTab) {
+            activeSubTab = selectedSubTabOverride
+        }
+    }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var selectedTradeArchetype by remember { mutableStateOf(TradeArchetype.ALL) }
@@ -150,7 +160,8 @@ fun DiscoverAndNewsScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        // Sub-Tab Switcher: WATCHLIST | KRAKEN CRYPTO | STOCKS | SCREENER | ALERTS/NEWS
+        // Sub-Tab Switcher: WATCHLIST | DISCOVER TRADES | CRYPTO | STOCKS
+        // (SCREENER and ALERTS/NEWS are accessed via the Hamburger Menu)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -160,7 +171,10 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "WATCHLIST",
                 bgColor = if (activeSubTab == "WATCHLIST") IndigoPrimary else OceanBgCardAlt,
-                onClick = { activeSubTab = "WATCHLIST" },
+                onClick = {
+                    activeSubTab = "WATCHLIST"
+                    onSubTabChanged("WATCHLIST")
+                },
                 modifier = Modifier
                     .width(98.dp)
                     .testTag("discover_subtab_watchlist")
@@ -168,7 +182,10 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "DISCOVER TRADES",
                 bgColor = if (activeSubTab == "DISCOVER_TRADES") IndigoPrimary else OceanBgCardAlt,
-                onClick = { activeSubTab = "DISCOVER_TRADES" },
+                onClick = {
+                    activeSubTab = "DISCOVER_TRADES"
+                    onSubTabChanged("DISCOVER_TRADES")
+                },
                 modifier = Modifier
                     .width(136.dp)
                     .testTag("discover_subtab_discover_trades")
@@ -179,6 +196,7 @@ fun DiscoverAndNewsScreen(
                 onClick = {
                     activeSubTab = "KRAKEN_CRYPTO"
                     selectedCategory = "ALL"
+                    onSubTabChanged("KRAKEN_CRYPTO")
                 },
                 modifier = Modifier
                     .width(82.dp)
@@ -190,26 +208,11 @@ fun DiscoverAndNewsScreen(
                 onClick = {
                     activeSubTab = "EQUITIES"
                     selectedCategory = "ALL"
+                    onSubTabChanged("EQUITIES")
                 },
                 modifier = Modifier
                     .width(82.dp)
                     .testTag("discover_subtab_equities")
-            )
-            DeskActionButton(
-                label = "SCREENER",
-                bgColor = if (activeSubTab == "SCREENER") IndigoPrimary else OceanBgCardAlt,
-                onClick = { activeSubTab = "SCREENER" },
-                modifier = Modifier
-                    .width(92.dp)
-                    .testTag("discover_subtab_screener")
-            )
-            DeskActionButton(
-                label = "ALERTS/NEWS",
-                bgColor = if (activeSubTab == "ALERTS_NEWS") IndigoPrimary else OceanBgCardAlt,
-                onClick = { activeSubTab = "ALERTS_NEWS" },
-                modifier = Modifier
-                    .width(104.dp)
-                    .testTag("discover_subtab_alerts_news")
             )
         }
 
@@ -232,7 +235,9 @@ fun DiscoverAndNewsScreen(
                     onOpenBrowseMarkets = { targetTab ->
                         activeSubTab = targetTab
                         selectedCategory = "ALL"
-                    }
+                        onSubTabChanged(targetTab)
+                    },
+                    onBuySymbol = onBuyWithTrail
                 )
             }
 
@@ -420,17 +425,25 @@ fun DiscoverAndNewsScreen(
                                     Text(
                                         text = "TOP 10 MOMENTUM & LIQUIDITY SCREENER",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = SeafoamCyan
+                                        color = SeafoamCyan,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    DeskActionButton(
-                                        label = if (isAiBusy) "SCANNING..." else "AI SCAN TOP 10",
-                                        bgColor = SeafoamCyan,
-                                        textColor = Color(0xFF04141C),
-                                        onClick = onRunScreenerAiScan,
-                                        modifier = Modifier
-                                            .width(126.dp)
-                                            .testTag("ai_scan_top10_button")
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        DeskActionButton(
+                                            label = "⚡ AUTO-INVEST TOP",
+                                            bgColor = EmeraldGreen,
+                                            textColor = Color(0xFF04141C),
+                                            onClick = onRunScreenerAutoInvest,
+                                            modifier = Modifier.testTag("screener_auto_invest_top_button")
+                                        )
+                                        DeskActionButton(
+                                            label = if (isAiBusy) "SCANNING..." else "AI SCAN TOP 10",
+                                            bgColor = SeafoamCyan,
+                                            textColor = Color(0xFF04141C),
+                                            onClick = onRunScreenerAiScan,
+                                            modifier = Modifier.testTag("ai_scan_top10_button")
+                                        )
+                                    }
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))

@@ -65,8 +65,25 @@ object AiFullControlPreferences {
     private const val KEY_FULL_CONTROL_ENABLED = "full_ai_control_enabled"
     private const val KEY_LAST_WEEKLY_VAULT_ASSESS_EPOCH_SEC = "last_weekly_vault_assess_epoch_sec"
     private const val KEY_LAST_WEEKLY_VAULT_SUMMARY = "last_weekly_vault_summary"
-    const val VAULT_RESERVE_RATE = 0.30 // 30% of all realized gains from Crypto and Stock trades
+    private const val KEY_VAULT_RESERVE_PCT = "vault_reserve_rate_pct"
+    var VAULT_RESERVE_RATE = 0.60 // Default 60%, user customizable up to 75%
     const val WEEKLY_INTERVAL_SEC = 7L * 24L * 3600L // Once a week (7 days)
+
+    fun getVaultReserveRate(context: Context): Double {
+        val pct = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getFloat(KEY_VAULT_RESERVE_PCT, 60.0f).toDouble().coerceIn(10.0, 75.0)
+        VAULT_RESERVE_RATE = pct / 100.0
+        return VAULT_RESERVE_RATE
+    }
+
+    fun setVaultReserveRate(context: Context, pct: Double) {
+        val clamped = pct.coerceIn(10.0, 75.0)
+        VAULT_RESERVE_RATE = clamped / 100.0
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_VAULT_RESERVE_PCT, clamped.toFloat())
+            .apply()
+    }
 
     fun isFullControlEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -256,23 +273,25 @@ object AiPreAssessmentAutopilotEngine {
             CryptoBotStrategy.EMA_MOMENTUM -> "ride strong upward price waves on top coins like $topCryptoSym"
             CryptoBotStrategy.SCALP_BREAKOUT -> "catch fast 1-minute breakouts with tight safety stops"
             CryptoBotStrategy.DL_NEURAL_ALPHA -> "follow the highest Deep Learning probability winners led by $topCryptoSym"
+            CryptoBotStrategy.TREND_RUNNER -> "ride long high-conviction crypto swing trends on $topCryptoSym"
+            CryptoBotStrategy.MACRO_ACCUMULATION -> "patiently accumulate leading crypto assets like $topCryptoSym for multi-day gains"
         }
 
         val trainingAiActionSummary = buildString {
-            append("Training AI trains live on $topCryptoSym & $topStockSym")
+            append("Elite Tycoon AI manages $topCryptoSym & $topStockSym")
             if (readyToHarvestSyms.isNotEmpty()) {
-                append(", locks in profit on ${readyToHarvestSyms.take(2).joinToString(", ")} (30% goes to Vault)")
+                append(", locks in profit on ${readyToHarvestSyms.take(2).joinToString(", ")} (60% goes to Vault)")
             }
             if (weakLaggardSyms.isNotEmpty()) {
                 append(", rotates out of lagging ${weakLaggardSyms.take(2).joinToString(", ")}")
             }
-            append(", and executes top-confidence entries with automatic trailing stops.")
+            append(", and executes elite multi-asset entries with disciplined trailing stops.")
         }
 
         val bullets = listOf(
-            "Training AI Execution: $trainingAiActionSummary",
-            "Crypto Trader Plan: Set to ${chosenCryptoStrategy.label} (${chosenCryptoAggression.label}) to $cryptoReasonPlain using $${chosenCryptoOrderSizeUsd.toInt()} orders, +${chosenCryptoTpPct}% profit target, and -${chosenCryptoTrailPct}% safety stop.",
-            "Stocks & Experts Plan: Selected $chosenInvestorName (${chosenExpertMode.label}) focusing on $topStockSym & top market leaders with ${chosenExpertAggression.label} sizing (30% of every crypto & stock gain locked into your Vault)."
+            "Tycoon Strategy Execution: $trainingAiActionSummary",
+            "Crypto Tycoon Plan: Set to ${chosenCryptoStrategy.label} (${chosenCryptoAggression.label}) to $cryptoReasonPlain using $${chosenCryptoOrderSizeUsd.toInt()} orders, +${chosenCryptoTpPct}% profit target, and -${chosenCryptoTrailPct}% safety stop.",
+            "Stocks & Experts Plan: Selected $chosenInvestorName (${chosenExpertMode.label}) focusing on $topStockSym & top market leaders with ${chosenExpertAggression.label} sizing (60% of every crypto & stock gain locked into your Vault)."
         )
 
         val suggestedSymbols = listOf(topCryptoSym, topStockSym, "BTC", "NVDA", "SOL", "AAPL").distinct().take(4)
@@ -389,26 +408,26 @@ object AiPreAssessmentAutopilotEngine {
         val topStock = preReport.topStockTargetSymbol
 
         val plainEnglishHeadline = if (totalVaultUsd >= 1.0) {
-            "Weekly AI Vault Plan: Keep $${"%.2f".format(recommendedSaveUsd)} ($savePct%) safely saved and reinvest $${"%.2f".format(recommendedReinvestUsd)} ($reinvestPct%) into $topCrypto & $topStock."
+            "Weekly AI Tycoon Plan: Keep $${"%.2f".format(recommendedSaveUsd)} ($savePct%) safely saved and reinvest $${"%.2f".format(recommendedReinvestUsd)} ($reinvestPct%) into top stock & crypto leadership ($topCrypto & $topStock)."
         } else {
-            "30% Gains Vault Active: 30% of every winning Crypto and Stock trade automatically locks here for your weekly AI Reinvest-or-Save plan."
+            "60% Gains Vault Active: 60% of every winning Crypto and Stock trade automatically locks into your private Vault for weekly wealth compounding."
         }
 
         val whySimpleExplanation = when {
             preReport.marketMoodBadge.contains("STRONG UPTREND") ->
-                "Because both Crypto and Stocks are in a strong uptrend right now, the AI recommends putting $reinvestPct% of your Vault gains back to work to compound your growth while keeping $savePct% permanently protected."
+                "As an elite multi-asset investor, I see strong leadership across both equities and digital assets. I recommend deploying $reinvestPct% of your Vault returns back into alpha while keeping $savePct% permanently secured."
             preReport.marketMoodBadge.contains("BARGAIN DIP") ->
-                "Markets are in a discount dip zone right now, making it a smart week to deploy $reinvestPct% of your Vault reserve into cheaper shares of $topCrypto and $topStock while keeping $savePct% safely saved."
+                "Markets are offering a prime accumulation discount right now. As a seasoned stock and crypto tycoon, I advise deploying $reinvestPct% of your Vault reserve into discounted shares of $topCrypto and $topStock while preserving $savePct%."
             preReport.marketMoodBadge.contains("STEADY") ->
-                "Markets are moving at a steady, balanced pace this week — a 50/50 split lets you lock away half of your 30% Vault gains as pure savings while compounding the other half."
+                "Markets exhibit disciplined, steady momentum — a 50/50 split allows us to lock away half as risk-free generational savings while compounding the rest."
             else ->
-                "Markets are cautious or choppy right now, so the AI recommends protecting $savePct% of your Vault gains in savings and only reinvesting a small $reinvestPct% starter slice."
+                "Conditions are choppy; as your wealth advisor, I advise sheltering $savePct% of your Vault gains in safe harbor reserves and deploying a modest $reinvestPct% slice."
         }
 
         val actionStepsBullets = listOf(
-            "30% Trade Skim Breakdown: Your Vault holds $${"%.2f".format(totalVaultUsd)} total ($${"%.2f".format(cryptoVaultContribUsd)} from 30% of Crypto trades + $${"%.2f".format(stockVaultContribUsd)} from 30% of Stock trades).",
-            "Save Portion ($savePct% = $${"%.2f".format(recommendedSaveUsd)}): Keep this locked in your non-tradable Vault (or transfer to your personal currency wallet) as risk-free profit.",
-            "Reinvest Portion ($reinvestPct% = $${"%.2f".format(recommendedReinvestUsd)}): Deploy $${"%.2f".format(reinvestCryptoUsd)} into top Crypto ($topCrypto) and $${"%.2f".format(reinvestStockUsd)} into top Stock ($topStock) with automatic trailing stops."
+            "60% Trade Skim Breakdown: Your Vault holds $${"%.2f".format(totalVaultUsd)} total ($${"%.2f".format(cryptoVaultContribUsd)} from 60% of Crypto trades + $${"%.2f".format(stockVaultContribUsd)} from 60% of Stock trades).",
+            "Save Portion ($savePct% = $${"%.2f".format(recommendedSaveUsd)}): Secured permanently in your non-tradable Vault as risk-free wealth.",
+            "Reinvest Portion ($reinvestPct% = $${"%.2f".format(recommendedReinvestUsd)}): Allocated expertly into top Crypto ($topCrypto) and top Stock ($topStock) with disciplined trailing stops."
         )
 
         val stamp = TimeFmt.monthDay(Date(nowEpochSec * 1000L))

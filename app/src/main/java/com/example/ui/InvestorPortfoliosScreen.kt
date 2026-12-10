@@ -69,7 +69,6 @@ import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
 
 private enum class ExpertsSubTab(val label: String) {
-    PROFIT_BOT("PROFIT BOT"),
     PNL_SUMMARY("EXPERT P&L"),
     GURU_BASKETS("GURU BASKETS")
 }
@@ -106,7 +105,7 @@ fun InvestorPortfoliosScreen(
     expertGrowthHorizon: GrowthHorizonOption = GrowthHorizonOption.SECULAR_AI_GROWTH,
     onSelectExpertGrowthHorizon: (GrowthHorizonOption) -> Unit = {}
 ) {
-    var activeSubTab by remember { mutableStateOf(ExpertsSubTab.PROFIT_BOT) }
+    var activeSubTab by remember { mutableStateOf(ExpertsSubTab.PNL_SUMMARY) }
     var cloneBudgetText by remember { mutableStateOf("250") }
     var pnlTradeFilter by remember { mutableStateOf("ALL") }
     var showFullDeskPnl by remember { mutableStateOf(false) }
@@ -159,7 +158,7 @@ fun InvestorPortfoliosScreen(
         }
 
         when (activeSubTab) {
-            ExpertsSubTab.PROFIT_BOT -> {
+            ExpertsSubTab.PNL_SUMMARY -> {
                 // Dedicated Experts Profit-First Deep Learning Bot Desk
                 item {
                     Surface(

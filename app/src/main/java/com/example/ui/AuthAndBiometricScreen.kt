@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +80,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OceanBgApp
 import com.example.ui.theme.OceanBgCard
 import com.example.ui.theme.OceanBgCardAlt
+import com.example.ui.theme.OceanBgInput
 import com.example.ui.theme.OceanBorderSubtle
 import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
@@ -87,14 +98,25 @@ import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "AlphaNodeAuth"
 
+private fun Context.findActivity(): android.app.Activity? {
+    var ctx = this
+    while (ctx is android.content.ContextWrapper) {
+        if (ctx is android.app.Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
 suspend fun attemptAutoSignIn(
     context: Context,
     onSuccess: () -> Unit
 ) {
-    val credentialManager = CredentialManager.create(context)
+    val activityCtx = context.findActivity() ?: context
+    val credentialManager = CredentialManager.create(activityCtx)
+    val serverClientId = context.getString(R.string.default_web_client_id)
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(context.getString(R.string.default_web_client_id))
+        .setServerClientId(serverClientId)
         .setAutoSelectEnabled(true)
         .build()
 
@@ -103,7 +125,7 @@ suspend fun attemptAutoSignIn(
         .build()
 
     try {
-        val result = credentialManager.getCredential(context, request)
+        val result = credentialManager.getCredential(activityCtx, request)
         val credential = result.credential
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -113,6 +135,8 @@ suspend fun attemptAutoSignIn(
             Firebase.auth.signInWithCredential(firebaseCredential).await()
             onSuccess()
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: NoCredentialException) {
         // Silent pass: show interactive Sign in with Google button
     } catch (e: GetCredentialException) {
@@ -120,6 +144,49 @@ suspend fun attemptAutoSignIn(
     } catch (e: Exception) {
         Log.e(AUTH_TAG, "Firebase auto sign-in error", e)
     }
+}
+
+private suspend fun executeInteractiveGoogleSignIn(
+    context: Context,
+    credentialManager: CredentialManager
+): Boolean {
+    val activityCtx = context.findActivity() ?: context
+    val serverClientId = context.getString(R.string.default_web_client_id)
+
+    val result = try {
+        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(serverClientId).build()
+        val primaryRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(signInWithGoogleOption)
+            .build()
+        credentialManager.getCredential(request = primaryRequest, context = activityCtx)
+    } catch (e: GetCredentialCancellationException) {
+        throw e
+    } catch (e: GetCredentialException) {
+        Log.w(AUTH_TAG, "Primary GetSignInWithGoogleOption failed (${e.javaClass.simpleName}), trying GetGoogleIdOption fallback", e)
+        val fallbackGoogleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(serverClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+        val fallbackRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(fallbackGoogleIdOption)
+            .build()
+        credentialManager.getCredential(request = fallbackRequest, context = activityCtx)
+    }
+
+    val credential = result.credential
+    if (credential is CustomCredential &&
+        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+    ) {
+        val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+        val firebaseCredential = GoogleAuthProvider.getCredential(
+            googleIdTokenCredential.idToken,
+            null
+        )
+        Firebase.auth.signInWithCredential(firebaseCredential).await()
+        return true
+    }
+    return false
 }
 
 suspend fun signOutUser(context: Context) {
@@ -144,66 +211,175 @@ fun GoogleSignInGateScreen(
     val credentialManager = remember { CredentialManager.create(context) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var emailInput by remember { mutableStateOf("trader@alphanode.app") }
-    var passwordInput by remember { mutableStateOf("tradepass123") }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "ambient_glow")
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(tween(3000), RepeatMode.Reverse),
+        label = "glow_alpha"
+    )
+    val floatOffset by infiniteTransition.animateFloat(
+        initialValue = -12f,
+        targetValue = 12f,
+        animationSpec = infiniteRepeatable(tween(3800), RepeatMode.Reverse),
+        label = "float_offset"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(OceanBgApp)
-            .systemBarsPadding()
-            .padding(top = 28.dp, bottom = 20.dp, start = 20.dp, end = 20.dp),
+            .systemBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
+        // Subtle moving glowing background elements
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val centerW = size.width
+            val centerH = size.height
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(IndigoPrimary.copy(alpha = glowAlpha * 0.45f), Color.Transparent),
+                    center = Offset(centerW * 0.25f, centerH * 0.25f + floatOffset),
+                    radius = centerW * 0.55f
+                )
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(SeafoamCyan.copy(alpha = glowAlpha * 0.35f), Color.Transparent),
+                    center = Offset(centerW * 0.8f, centerH * 0.7f - floatOffset),
+                    radius = centerW * 0.6f
+                )
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(EmeraldGreen.copy(alpha = glowAlpha * 0.25f), Color.Transparent),
+                    center = Offset(centerW * 0.5f, centerH * 0.85f + (floatOffset * 0.7f)),
+                    radius = centerW * 0.45f
+                )
+            )
+        }
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
-                .border(1.dp, OceanBorderSubtle, RoundedCornerShape(22.dp)),
-            shape = RoundedCornerShape(22.dp),
-            color = OceanBgCard
+                .widthIn(max = 440.dp)
+                .padding(20.dp)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(SeafoamCyan.copy(alpha = 0.6f), IndigoPrimary.copy(alpha = 0.7f))
+                    ),
+                    shape = RoundedCornerShape(26.dp)
+                ),
+            shape = RoundedCornerShape(26.dp),
+            color = OceanBgCard.copy(alpha = 0.94f)
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Moving Floating Brand Badge
                 Box(
                     modifier = Modifier
-                        .size(68.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(OceanBgCardAlt)
-                        .border(1.dp, IndigoPrimary, RoundedCornerShape(18.dp)),
+                        .size(76.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(IndigoPrimary, Color(0xFF1E3A8A))
+                            )
+                        )
+                        .border(1.5.dp, SeafoamCyan.copy(alpha = 0.8f), RoundedCornerShape(22.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Filled.ShowChart,
                         contentDescription = "AverageJoeTrading Logo",
-                        tint = EmeraldGreen,
-                        modifier = Modifier.size(38.dp)
+                        tint = SeafoamCyan,
+                        modifier = Modifier.size(42.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "Welcome to AverageJoeTrading 👋",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = SnowTextPrimary,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = "Choose your preferred login method to access your quantitative trading desk",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SeafoamCyan,
-                    textAlign = TextAlign.Center
-                )
-
                 Spacer(modifier = Modifier.height(18.dp))
+
+                Text(
+                    text = "AverageJoeTrading",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "AI-Powered Dual Autopilot & Multi-Asset Desk",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SeafoamCyan,
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Medium
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Feature Highlights Pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OceanBgInput)
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "🤖 Dual-AI Bots",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SnowTextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OceanBgInput)
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "🛡️ 75% Safe Vault",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OceanBgInput)
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "📈 Live 1m Ticks",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
 
                 if (errorMessage != null) {
                     Text(
@@ -211,49 +387,36 @@ fun GoogleSignInGateScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = CoralRed,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        modifier = Modifier.padding(bottom = 12.dp)
                     )
                 }
 
-                // Method 1: Google Sign In
+                // Dedicated Bright Google Sign-In Button
                 Button(
                     onClick = {
                         if (isSigningIn) return@Button
                         errorMessage = null
-                        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(
-                            context.getString(R.string.default_web_client_id)
-                        ).build()
-                        val request = GetCredentialRequest.Builder()
-                            .addCredentialOption(signInWithGoogleOption)
-                            .build()
-
                         coroutineScope.launch {
                             isSigningIn = true
                             try {
-                                val result = credentialManager.getCredential(
-                                    request = request,
-                                    context = context
-                                )
-                                val credential = result.credential
-                                if (credential is CustomCredential &&
-                                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-                                ) {
-                                    val googleIdTokenCredential =
-                                        GoogleIdTokenCredential.createFrom(credential.data)
-                                    val firebaseCredential = GoogleAuthProvider.getCredential(
-                                        googleIdTokenCredential.idToken,
-                                        null
-                                    )
-                                    Firebase.auth.signInWithCredential(firebaseCredential).await()
+                                val signedIn = executeInteractiveGoogleSignIn(context, credentialManager)
+                                if (signedIn) {
                                     onSignInSuccess()
                                 } else {
                                     errorMessage = "Unexpected credential type returned."
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (_: GetCredentialCancellationException) {
-                                // User dismissed dialog
+                                // User dismissed
+                            } catch (e: NoCredentialException) {
+                                Log.w(AUTH_TAG, "No Google account found on device", e)
+                                errorMessage = "No Google account found on this device. Please sign in to a Google account in Android Settings > Accounts, then tap Sign in with Google."
                             } catch (e: GetCredentialException) {
+                                Log.e(AUTH_TAG, "Google Sign-In error", e)
                                 errorMessage = e.localizedMessage ?: "Google Sign-In failed."
                             } catch (e: Exception) {
+                                Log.e(AUTH_TAG, "Firebase signInWithCredential error", e)
                                 errorMessage = e.localizedMessage ?: "Authentication failed."
                             } finally {
                                 isSigningIn = false
@@ -261,165 +424,65 @@ fun GoogleSignInGateScreen(
                         }
                     },
                     enabled = !isSigningIn,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = IndigoPrimary,
-                        contentColor = SnowTextPrimary
+                        containerColor = Color.White,
+                        contentColor = Color(0xFF1E293B)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(54.dp)
                         .testTag("google_sign_in_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.TrendingUp,
-                        contentDescription = "Google Sign In",
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Continue with Google",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    if (isSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = IndigoPrimary,
+                            strokeWidth = 2.5.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Connecting to Google...",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Security,
+                            contentDescription = "Google Sign In",
+                            tint = Color(0xFF4285F4),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Sign in with Google",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f).height(1.dp).background(OceanBorderSubtle))
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Encrypted",
+                        tint = EmeraldGreen,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = " OR EMAIL LOGIN ",
+                        text = "Auto-Saved to Google Account • Instant Restore After Log-Out",
                         style = MaterialTheme.typography.labelSmall,
                         color = SlateTextSecondary
                     )
-                    Box(modifier = Modifier.weight(1f).height(1.dp).background(OceanBorderSubtle))
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Method 2: Email & Password
-                OutlinedTextField(
-                    value = emailInput,
-                    onValueChange = { emailInput = it },
-                    label = { Text("Email Address") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("login_email_input")
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = passwordInput,
-                    onValueChange = { passwordInput = it },
-                    label = { Text("Password (min 6 chars)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("login_password_input")
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                FilledTonalButton(
-                    onClick = {
-                        if (!isSigningIn) {
-                            errorMessage = null
-                            val emailStr = emailInput.trim()
-                            val passStr = passwordInput.trim()
-                            if (emailStr.isBlank() || passStr.length < 6) {
-                                errorMessage = "Please enter a valid email and password (min 6 chars)."
-                            } else {
-                                coroutineScope.launch {
-                                    isSigningIn = true
-                                    try {
-                                        try {
-                                            Firebase.auth.signInWithEmailAndPassword(emailStr, passStr).await()
-                                        } catch (_: Exception) {
-                                            Firebase.auth.createUserWithEmailAndPassword(emailStr, passStr).await()
-                                        }
-                                        onSignInSuccess()
-                                    } catch (e: Exception) {
-                                        errorMessage = e.localizedMessage ?: "Email sign-in failed."
-                                    } finally {
-                                        isSigningIn = false
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    enabled = !isSigningIn,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = OceanBgCardAlt,
-                        contentColor = SnowTextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("email_sign_in_button")
-                ) {
-                    Text(
-                        text = "Sign In / Register with Email",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Method 3: Quick Demo Account
-                FilledTonalButton(
-                    onClick = {
-                        if (!isSigningIn) {
-                            emailInput = "demo.trader@alphanode.app"
-                            passwordInput = "tradepass123"
-                            errorMessage = null
-                            coroutineScope.launch {
-                                isSigningIn = true
-                                try {
-                                    try {
-                                        Firebase.auth.signInWithEmailAndPassword("demo.trader@alphanode.app", "tradepass123").await()
-                                    } catch (_: Exception) {
-                                        Firebase.auth.createUserWithEmailAndPassword("demo.trader@alphanode.app", "tradepass123").await()
-                                    }
-                                    onSignInSuccess()
-                                } catch (e: Exception) {
-                                    errorMessage = e.localizedMessage ?: "Demo login failed."
-                                } finally {
-                                    isSigningIn = false
-                                }
-                            }
-                        }
-                    },
-                    enabled = !isSigningIn,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = EmeraldGreen.copy(alpha = 0.2f),
-                        contentColor = EmeraldGreen
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("quick_demo_login_button")
-                ) {
-                    Text(
-                        text = "🚀 Quick Demo Account (Instant Login)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "Paper Trading Simulator • $10,000 Starting Balance • Cloud Synced",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SlateTextSecondary,
-                    textAlign = TextAlign.Center
-                )
             }
         }
     }

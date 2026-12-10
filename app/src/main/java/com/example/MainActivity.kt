@@ -15,10 +15,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.OpenInFull
@@ -75,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.AiTradingAssistantKnowledgeBase
 import com.example.data.AlertNotificationHelper
 import com.example.data.BotFundingSource
 import com.example.data.FormatUtils
@@ -91,6 +96,9 @@ import com.example.ui.ActionToastOverlayCard
 import com.example.ui.BiometricOrPinLockScreen
 import com.example.ui.BotsHubScreen
 import com.example.ui.BotsHubSubTab
+import com.example.ui.BuyOrderPopupDialog
+import com.example.ui.CompactDeskInput
+import com.example.ui.CriticalApiErrorPopupDialog
 import com.example.ui.DeskActionButton
 import com.example.ui.DiscoverAndNewsScreen
 import com.example.ui.ExchangeToCryptoModalDialog
@@ -130,7 +138,6 @@ enum class PrimaryNavTab(
 ) {
     DISCOVER("discover", "Watchlist", Icons.Filled.Bookmarks),
     INVEST("invest", "Markets", Icons.Filled.PieChart),
-    TRADE("trade", "Trade", Icons.Filled.ShowChart),
     BOTS("bots", "AI Bots", Icons.Filled.Bolt),
     SYSTEM("system", "Assets", Icons.Filled.AccountBalanceWallet)
 }
@@ -267,21 +274,18 @@ private fun AlphaNodeAuthenticatedTerminal(
     val fullAiControlEnabled by viewModel.fullAiControlEnabled.collectAsStateWithLifecycle()
     val lastWeeklyVaultAssessEpochSec by viewModel.lastWeeklyVaultAssessEpochSec.collectAsStateWithLifecycle()
     val aiBotWatchlist by viewModel.aiBotWatchlist.collectAsStateWithLifecycle()
+    val activeBuyOrderTicket by viewModel.activeBuyOrderTicket.collectAsStateWithLifecycle()
+    val criticalApiErrorPopup by viewModel.criticalApiErrorPopup.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf(PrimaryNavTab.TRADE) }
+    var activeTab by remember { mutableStateOf(PrimaryNavTab.BOTS) }
     var selectedBotSubTab by remember { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
+    var selectedDiscoverSubTab by remember { mutableStateOf("WATCHLIST") }
 
     if (account.biometricLockEnabled && !sessionUnlocked) {
         BiometricOrPinLockScreen(
             onUnlocked = { viewModel.unlockSession() }
         )
         return
-    }
-
-    if (activeTab != PrimaryNavTab.TRADE) {
-        BackHandler {
-            activeTab = PrimaryNavTab.TRADE
-        }
     }
 
     val displayCurrency = remember(account.displayCurrency) {
@@ -294,7 +298,7 @@ private fun AlphaNodeAuthenticatedTerminal(
     val totalHoldingsUsd = remember(positions, quotesMap) {
         viewModel.totalHoldingsInUsd(positions, quotesMap)
     }
-    val totalEquityUsd = totalCashUsd + account.lockedGainsVaultUsd + totalHoldingsUsd
+    val totalEquityUsd = totalCashUsd + totalHoldingsUsd
 
     val screenerItems = remember(quotesMap) {
         viewModel.buildScreenerItems()
@@ -339,6 +343,7 @@ private fun AlphaNodeAuthenticatedTerminal(
     var showExchangeCryptoModal by remember { mutableStateOf(false) }
     var showNotifSettingsModal by remember { mutableStateOf(false) }
     var showAiHelpModal by remember { mutableStateOf(false) }
+    var showSideMenuModal by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier
@@ -373,6 +378,24 @@ private fun AlphaNodeAuthenticatedTerminal(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(OceanBgCardAlt)
+                                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(6.dp))
+                                    .clickable { showSideMenuModal = true }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .testTag("top_menu_hamburger_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Menu,
+                                    contentDescription = "Side Navigation Menu",
+                                    tint = SeafoamCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "AverageJoeTrading",
                                 style = MaterialTheme.typography.titleMedium,
@@ -408,12 +431,20 @@ private fun AlphaNodeAuthenticatedTerminal(
                         Spacer(modifier = Modifier.width(6.dp))
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = FormatUtils.formatCurrency(totalEquityUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = EmeraldGreen,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = FormatUtils.formatCurrency(totalEquityUsd, displayCurrency, fxRates),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldGreen,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatSignedCurrency(livePnlSummary.netTotalPnlUsd, displayCurrency, fxRates)} (${"%+.1f".format(livePnlSummary.netTotalPnlPct)}%)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (livePnlSummary.netTotalPnlUsd >= 0.0) EmeraldGreen else CoralRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             val modeBadgeColor = when {
                                 account.killSwitchActive -> CoralRed
@@ -491,28 +522,6 @@ private fun AlphaNodeAuthenticatedTerminal(
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(SeafoamCyan.copy(alpha = 0.2f))
-                                    .border(
-                                        1.dp,
-                                        SeafoamCyan,
-                                        RoundedCornerShape(7.dp)
-                                    )
-                                    .clickable { showAiHelpModal = true }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    .testTag("top_ai_help_assistant_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SmartToy,
-                                    contentDescription = "AI Assistant Help Guide",
-                                    tint = SeafoamCyan,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -527,7 +536,7 @@ private fun AlphaNodeAuthenticatedTerminal(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Persistent Account Totals Strip (Crypto | Normal Stocks | Cash | + Crypto)
+                // Persistent Account Totals Strip (Unified Wallet Cash | Crypto Bot | Expert/Stocks | Net P/L | + Crypto)
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = OceanBgCard,
@@ -547,13 +556,45 @@ private fun AlphaNodeAuthenticatedTerminal(
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable {
+                                    selectedBotSubTab = BotsHubSubTab.CURRENT_PORTFOLIO
+                                    activeTab = PrimaryNavTab.BOTS
+                                }
+                                .testTag("top_wallet_cash_cell")
+                        ) {
+                            Text(
+                                text = "WALLET CASH",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldGreen,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = FormatUtils.formatCurrency(assetTotals.cashUsd, displayCurrency, fxRates),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "All Bots & Desk",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
                                     selectedBotSubTab = BotsHubSubTab.CRYPTO_BOT
                                     activeTab = PrimaryNavTab.BOTS
                                 }
                                 .testTag("top_crypto_totals_cell")
                         ) {
                             Text(
-                                text = "CRYPTO (${assetTotals.cryptoHeldCount})",
+                                text = "CRYPTO BOT (${assetTotals.cryptoHeldCount})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SeafoamCyan,
                                 maxLines = 1
@@ -578,11 +619,14 @@ private fun AlphaNodeAuthenticatedTerminal(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { activeTab = PrimaryNavTab.INVEST }
+                                .clickable {
+                                    selectedBotSubTab = BotsHubSubTab.EXPERTS_BOT
+                                    activeTab = PrimaryNavTab.BOTS
+                                }
                                 .testTag("top_stocks_totals_cell")
                         ) {
                             Text(
-                                text = "STOCKS (${assetTotals.stockHeldCount})",
+                                text = "EXPERT BOT (${assetTotals.stockHeldCount})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = HoneyAmber,
                                 maxLines = 1
@@ -606,42 +650,28 @@ private fun AlphaNodeAuthenticatedTerminal(
 
                         Column(
                             modifier = Modifier
-                                .weight(0.9f)
-                                .clickable { activeTab = PrimaryNavTab.SYSTEM }
+                                .weight(0.95f)
+                                .clickable { activeTab = PrimaryNavTab.INVEST }
+                                .testTag("top_net_pnl_cell")
                         ) {
                             Text(
-                                text = "CASH",
+                                text = "NET GAIN/LOSS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldGreen,
+                                color = if (livePnlSummary.netTotalPnlUsd >= 0.0) EmeraldGreen else CoralRed,
                                 maxLines = 1
                             )
                             Text(
-                                text = FormatUtils.formatCurrency(assetTotals.cashUsd, displayCurrency, fxRates),
+                                text = FormatUtils.formatSignedCurrency(livePnlSummary.netTotalPnlUsd, displayCurrency, fxRates),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = EmeraldGreen,
+                                color = if (livePnlSummary.netTotalPnlUsd >= 0.0) EmeraldGreen else CoralRed,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(0.85f)
-                                .clickable { activeTab = PrimaryNavTab.SYSTEM }
-                                .testTag("top_locked_vault_cell")
-                        ) {
                             Text(
-                                text = "30% VAULT",
+                                text = "Real ${FormatUtils.formatSignedCurrency(livePnlSummary.realizedPnlUsd, displayCurrency, fxRates)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = HoneyAmber,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = FormatUtils.formatCurrency(account.lockedGainsVaultUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HoneyAmber,
-                                fontWeight = FontWeight.Bold,
+                                color = SlateTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -849,74 +879,29 @@ private fun AlphaNodeAuthenticatedTerminal(
                 ) {
                     for (tab in PrimaryNavTab.entries) {
                         val isSelected = activeTab == tab
-                        if (tab == PrimaryNavTab.TRADE) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable { activeTab = tab }
-                                    .padding(horizontal = 6.dp)
-                                    .testTag("nav_tab_trade")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = if (isSelected) {
-                                                    listOf(IndigoPrimary, Color(0xFF0052E0))
-                                                } else {
-                                                    listOf(IndigoPrimary.copy(alpha = 0.85f), OceanBgCardAlt)
-                                                }
-                                            )
-                                        )
-                                        .border(
-                                            1.5.dp,
-                                            if (isSelected) SeafoamCyan else IndigoPrimary.copy(alpha = 0.6f),
-                                            CircleShape
-                                        )
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.SwapHoriz,
-                                        contentDescription = "Trade",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "Trade",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) IndigoPrimary else SnowTextPrimary
-                                )
-                            }
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { activeTab = tab }
-                                    .padding(vertical = 4.dp)
-                                    .testTag("nav_tab_${tab.routeId}")
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = if (isSelected) IndigoPrimary else SlateTextSecondary,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = tab.label,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) IndigoPrimary else SlateTextSecondary,
-                                    maxLines = 1
-                                )
-                            }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { activeTab = tab }
+                                .padding(vertical = 4.dp)
+                                .testTag("nav_tab_${tab.routeId}")
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (isSelected) IndigoPrimary else SlateTextSecondary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) IndigoPrimary else SlateTextSecondary,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -929,102 +914,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                 .padding(innerPadding)
         ) {
             when (activeTab) {
-                PrimaryNavTab.TRADE -> {
-                    TradeDashboardScreen(
-                        account = account,
-                        positions = positions,
-                        quotesMap = quotesMap,
-                        dlTelemetryMap = dlTelemetryMap,
-                        selectedDlSymbol = selectedDlSymbol,
-                        next1mRefreshSec = next1mRefreshSec,
-                        last1mSyncLabel = last1mSyncLabel,
-                        equityHistory = equityHistory,
-                        fxRates = fxRates,
-                        advisorHeadline = advisorHeadline,
-                        sortMode = sortMode,
-                        isAiBusy = isAiBusy,
-                        totalCashUsd = totalCashUsd,
-                        totalHoldingsUsd = totalHoldingsUsd,
-                        totalEquityUsd = totalEquityUsd,
-                        onCycleSort = { viewModel.cycleSortMode() },
-                        onAddSymbol = { sym -> viewModel.addSymbolToPortfolio(sym) },
-                        onRemoveSymbol = { sym -> viewModel.removeSymbolFromPortfolio(sym) },
-                        onExecuteBuy = { sym, usd, units, trail ->
-                            viewModel.executeBuyOrder(
-                                rawSymbol = sym,
-                                customUsdAmount = usd,
-                                customUnits = units,
-                                trailingStopPctOverride = trail
-                            )
-                        },
-                        onExecuteSell = { sym, usd, units, sellAll ->
-                            viewModel.executeSellOrder(
-                                rawSymbol = sym,
-                                customUsdAmount = usd,
-                                customUnits = units,
-                                sellAll = sellAll
-                            )
-                        },
-                        onArmTrailingStop = { sym, trail ->
-                            viewModel.armTrailingStopOnPosition(sym, trail)
-                        },
-                        onAskAi = { sym -> viewModel.askGeminiForSymbol(sym) },
-                        onSelectDlSymbol = { sym -> viewModel.selectDlSymbol(sym) },
-                        onTrainAndDecideDl = { sym ->
-                            viewModel.runDeepLearningAgentForSymbol(sym, fuseWithGemini = true)
-                        },
-                        onExecuteDlSignal = { sym ->
-                            viewModel.executeDeepLearningAgentSignal(sym)
-                        },
-                        onOpenStockDetail = { sym ->
-                            viewModel.openStockDetailWindow(sym)
-                        },
-                        onApplyExitRules = { trailEn, trailPct, slPct, autoSellEn, tpPct ->
-                            viewModel.applyExitRules(trailEn, trailPct, slPct, autoSellEn, tpPct)
-                        },
-                        onSetCustomTrail = { sym, pct ->
-                            viewModel.setPositionTrailingStop(sym, pct)
-                        },
-                        onSetCustomStopLoss = { sym, pct ->
-                            viewModel.setPositionStopLoss(sym, pct)
-                        },
-                        onOpenAdvisorPopup = { viewModel.openCurrentBannerAsPopup() },
-                        assetTotals = assetTotals,
-                        onOpenExchangeCrypto = { showExchangeCryptoModal = true },
-                        limitOrders = limitOrders,
-                        onPlaceLimitOrder = { sym, side, cond, targetPx, usd, units, sellAll, trailPct ->
-                            viewModel.placeTargetLimitOrder(
-                                rawSymbol = sym,
-                                side = side,
-                                triggerCondition = cond,
-                                targetPriceUsd = targetPx,
-                                orderUsdAmount = usd,
-                                orderUnits = units,
-                                sellAll = sellAll,
-                                trailingStopPct = trailPct
-                            )
-                        },
-                        onToggleLimitOrder = { order -> viewModel.toggleLimitOrderStatus(order) },
-                        onDeleteLimitOrder = { id -> viewModel.deleteLimitOrder(id) },
-                        deskGrowthHorizon = deskGrowthHorizon,
-                        onSelectDeskGrowthHorizon = { opt -> viewModel.setDeskGrowthHorizon(opt) },
-                        trades = trades,
-                        onOpenWatchlistTab = { activeTab = PrimaryNavTab.DISCOVER },
-                        fullAiControlEnabled = fullAiControlEnabled,
-                        onToggleFullAiControl = { enabled -> viewModel.setFullAiControlEnabled(enabled) },
-                        onRunPreAssessmentAndExecuteNow = { viewModel.runPreAssessmentFullControlSweepNow() },
-                        lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
-                        onTrainAndActOnAssessmentNow = { sym -> viewModel.runTrainingAiAndActOnAssessmentNow(sym) },
-                        onRunWeeklyVaultAssessmentNow = { viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false) },
-                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() },
-                        onSellPercentage = { sym, pct ->
-                            viewModel.executeSellPercentage(sym, pct)
-                        },
-                        onSetTargetGain = { sym, pct ->
-                            viewModel.setPositionTargetGain(sym, pct)
-                        }
-                    )
-                }
+
 
                 PrimaryNavTab.BOTS -> {
                     BotsHubScreen(
@@ -1056,14 +946,15 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onApplyCryptoBotPreset = { preset -> viewModel.applyCryptoBotPreset(preset) },
                         onSelectCryptoOrderSizeUsd = { usd -> viewModel.setCryptoOrderSizeUsd(usd) },
                         onSelectCryptoTargets = { tp, trail -> viewModel.setCryptoTargets(tp, trail) },
+                        onSelectCryptoHoldMode = { mode -> viewModel.setCryptoHoldMode(mode) },
                         onToggleCryptoPair = { sym -> viewModel.toggleCryptoPair(sym) },
                         onRunCryptoBotNow = { viewModel.runCryptoFastBotCycle(fromTimer = false) },
                         onQuickBuyCrypto = { sym, usd ->
-                            viewModel.executeBuyOrder(
+                            viewModel.openBuyOrderTicket(
                                 rawSymbol = sym,
-                                customUsdAmount = usd,
-                                trailingStopPctOverride = cryptoBotConfig.trailingStopPct,
-                                reason = "[CRYPTO-BOT] Manual fast scalp buy"
+                                initialUsdAmount = usd,
+                                sourceLabel = "Crypto Bot Radar",
+                                fundingSource = BotFundingSource.CRYPTO_BOT
                             )
                         },
                         onQuickSellAllCrypto = { sym ->
@@ -1124,8 +1015,16 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onApplyAccountUpdates = { updates -> viewModel.applyAccountUpdates(updates) },
                         aiBotWatchlist = aiBotWatchlist,
                         onFractionalBuyFromWatchlist = { sym, amt, source ->
-                            viewModel.executeFractionalBuyFromWatchlist(sym, amt, source)
-                        }
+                            viewModel.openBuyOrderTicket(
+                                rawSymbol = sym,
+                                initialUsdAmount = amt,
+                                sourceLabel = "AI Bot Watchlist",
+                                fundingSource = source
+                            )
+                        },
+                        onRunScreenerAutoInvest = { viewModel.runScreenerAndAutoInvest() },
+                        onToggleAiAssessment = { viewModel.toggleAiAssessmentEnabled() },
+                        onSetCustomAiBotStartingBalance = { amt -> viewModel.setCustomAiBotStartingBalance(amt) }
                     )
                 }
 
@@ -1144,10 +1043,11 @@ private fun AlphaNodeAuthenticatedTerminal(
                         totalEquityUsd = totalEquityUsd,
                         onRefresh5m = { viewModel.refreshAllMarketQuotes(logEquity = true) },
                         onQuickBuy1 = { sym ->
-                            viewModel.executeBuyOrder(
+                            viewModel.openBuyOrderTicket(
                                 rawSymbol = sym,
-                                customUnits = 0.25,
-                                reason = "1M Holdings quick +0.25 fractional buy"
+                                initialUnits = 0.25,
+                                sourceLabel = "Markets & Holdings",
+                                fundingSource = BotFundingSource.DESK
                             )
                         },
                         onQuickTrailSell = { sym ->
@@ -1164,7 +1064,8 @@ private fun AlphaNodeAuthenticatedTerminal(
                             viewModel.openStockDetailWindow(sym)
                         },
                         onExportCsv = { viewModel.exportCsvReport(context) },
-                        assetTotals = assetTotals
+                        assetTotals = assetTotals,
+                        onResetPortfolioAndWallet = null
                     )
                 }
 
@@ -1178,10 +1079,11 @@ private fun AlphaNodeAuthenticatedTerminal(
                         isAiBusy = isAiBusy,
                         onAddSymbol = { sym -> viewModel.addSymbolToPortfolio(sym) },
                         onBuyWithTrail = { sym ->
-                            viewModel.executeBuyOrder(
+                            viewModel.openBuyOrderTicket(
                                 rawSymbol = sym,
-                                customUnits = 0.25,
-                                reason = "Watchlist quick 0.25 share buy + trailing stop"
+                                initialUsdAmount = 25.0,
+                                sourceLabel = if (selectedDiscoverSubTab == "SCREENER") "Market Screener" else "Watchlist",
+                                fundingSource = BotFundingSource.DESK
                             )
                         },
                         onAskAi = { sym ->
@@ -1191,6 +1093,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                             viewModel.openStockDetailWindow(sym)
                         },
                         onRunScreenerAiScan = { viewModel.runScreenerAiScan() },
+                        onRunScreenerAutoInvest = { viewModel.runScreenerAndAutoInvest() },
                         onCreateAlert = { sym, cond, thresh, note ->
                             viewModel.createPriceAlert(sym, cond, thresh, note)
                         },
@@ -1204,7 +1107,9 @@ private fun AlphaNodeAuthenticatedTerminal(
                         fxRates = fxRates,
                         last1mSyncLabel = last1mSyncLabel,
                         next1mRefreshSec = next1mRefreshSec,
-                        onRemoveSymbol = { sym -> viewModel.removeSymbolFromPortfolio(sym) }
+                        onRemoveSymbol = { sym -> viewModel.removeSymbolFromPortfolio(sym) },
+                        selectedSubTabOverride = selectedDiscoverSubTab,
+                        onSubTabChanged = { sub -> selectedDiscoverSubTab = sub }
                     )
                 }
 
@@ -1264,7 +1169,15 @@ private fun AlphaNodeAuthenticatedTerminal(
                         equityHistory = equityHistory,
                         lastWeeklyVaultAssessEpochSec = lastWeeklyVaultAssessEpochSec,
                         onRunWeeklyVaultAssessmentNow = { viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false) },
-                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() }
+                        onApplyWeeklyVaultReinvestPlan = { viewModel.applyWeeklyVaultAiReinvestPlan() },
+                        onTransferVaultToOutside = { amt, destName, destMethod ->
+                            viewModel.transferVaultToOutsideSavings(amt, destName, destMethod)
+                        },
+                        onSetCustomPaperCash = { amt -> viewModel.setCustomPaperCash(amt) },
+                        onSetVaultReservePct = { pct -> viewModel.setVaultReservePct(pct) },
+                        onResetCryptoWalletTo50 = { viewModel.resetCryptoWalletTo50() },
+                        onSetCustomAiBotStartingBalance = { amt -> viewModel.setCustomAiBotStartingBalance(amt) },
+                        onResetPaperAccountToZero = { viewModel.resetPaperAccountToZero() }
                     )
                 }
             }
@@ -1282,17 +1195,19 @@ private fun AlphaNodeAuthenticatedTerminal(
                     nextRefreshSec = next1mRefreshSec,
                     onDismiss = { viewModel.closeStockDetailWindow() },
                     onBuyQuick = { usd ->
-                        viewModel.executeBuyOrder(
+                        viewModel.openBuyOrderTicket(
                             rawSymbol = modalSym,
-                            customUsdAmount = usd,
-                            reason = "Stock Window Quick Buy +TS"
+                            initialUsdAmount = usd,
+                            sourceLabel = "Stock Detail Window",
+                            fundingSource = BotFundingSource.DESK
                         )
                     },
                     onBuyUnits = { units ->
-                        viewModel.executeBuyOrder(
+                        viewModel.openBuyOrderTicket(
                             rawSymbol = modalSym,
-                            customUnits = units,
-                            reason = "Stock Window Fractional Buy +TS"
+                            initialUnits = units,
+                            sourceLabel = "Stock Detail Window",
+                            fundingSource = BotFundingSource.DESK
                         )
                     },
                     onSellUnits = { units ->
@@ -1329,6 +1244,18 @@ private fun AlphaNodeAuthenticatedTerminal(
                     },
                     onSetTargetGain = { pct ->
                         viewModel.setPositionTargetGain(modalSym, pct)
+                    },
+                    onArmTrailingStop = { pct ->
+                        viewModel.armTrailingStopOnPosition(modalSym, pct)
+                    },
+                    onDisarmTrailingStop = {
+                        viewModel.disarmTrailingStopOnPosition(modalSym)
+                    },
+                    onToggleUserManualOnly = {
+                        viewModel.togglePositionUserManualOnly(modalSym)
+                    },
+                    onToggleAiBotWatchlist = {
+                        viewModel.togglePositionAiBotWatchlist(modalSym)
                     }
                 )
             }
@@ -1341,15 +1268,80 @@ private fun AlphaNodeAuthenticatedTerminal(
                     onDismiss = { viewModel.dismissNoticePopup() },
                     onOpenStockWindow = { sym -> viewModel.openStockDetailWindow(sym) },
                     onBuySuggestedUsd = { sym, usd ->
-                        viewModel.executeBuyOrder(
+                        viewModel.dismissNoticePopup()
+                        viewModel.openBuyOrderTicket(
                             rawSymbol = sym,
-                            customUsdAmount = usd,
-                            reason = "Ask AI Recommended Buy +TS"
+                            initialUsdAmount = usd,
+                            sourceLabel = "Ask AI Recommendation",
+                            fundingSource = BotFundingSource.DESK
                         )
                     },
                     onMuteThisCategory = { tag -> viewModel.muteNotificationChannelForTag(tag) },
                     onOpenNotificationSettings = { showNotifSettingsModal = true },
                     onTurnKillSwitchBackOn = { viewModel.resumeTradingDesk() }
+                )
+            }
+
+            // Universal Buy Order Ticket Popup (triggered whenever BUY is clicked on any stock/crypto)
+            val buyTicket = activeBuyOrderTicket
+            if (buyTicket != null) {
+                BuyOrderPopupDialog(
+                    ticket = buyTicket,
+                    quote = quotesMap[buyTicket.symbol],
+                    availableCashUsd = totalCashUsd,
+                    maxBuyLimitUsd = account.maxBuyTrade,
+                    displayCurrency = displayCurrency,
+                    fxRates = fxRates,
+                    onDismiss = { viewModel.dismissBuyOrderTicket() },
+                    onConfirmMarketBuy = { sym, usdAmt, trailArmed, trailPct, targetGainPct, stopLossPct, holdModeLabel, isManualLock, fundingSource ->
+                        viewModel.confirmBuyOrderFromPopup(
+                            symbol = sym,
+                            orderType = "MARKET",
+                            usdAmount = usdAmt,
+                            shareUnits = null,
+                            limitTargetPriceUsd = null,
+                            limitTriggerCondition = "AT_OR_BELOW",
+                            trailingStopArmed = trailArmed,
+                            trailingStopPct = trailPct,
+                            targetGainPct = targetGainPct,
+                            stopLossPct = stopLossPct,
+                            holdHorizonTag = holdModeLabel,
+                            isManualOnlyLock = isManualLock,
+                            fundingSource = fundingSource,
+                            reasonNote = "${buyTicket.sourceLabel} Buy Order Ticket"
+                        )
+                    },
+                    onConfirmLimitBuy = { sym, limitPx, usdAmt, unitsAmt ->
+                        viewModel.confirmBuyOrderFromPopup(
+                            symbol = sym,
+                            orderType = "LIMIT",
+                            usdAmount = usdAmt.takeIf { it > 0.0 },
+                            shareUnits = unitsAmt.takeIf { it > 0.0 },
+                            limitTargetPriceUsd = limitPx,
+                            limitTriggerCondition = "AT_OR_BELOW",
+                            trailingStopArmed = buyTicket.defaultTrailingStopEnabled,
+                            trailingStopPct = buyTicket.defaultTrailingStopPct,
+                            targetGainPct = buyTicket.defaultTargetGainPct,
+                            stopLossPct = buyTicket.defaultStopLossPct,
+                            holdHorizonTag = buyTicket.defaultHoldMode,
+                            isManualOnlyLock = false,
+                            fundingSource = buyTicket.fundingSource,
+                            reasonNote = "${buyTicket.sourceLabel} Limit Buy Ticket"
+                        )
+                    }
+                )
+            }
+
+            // Flashing White & Red Critical API Error Popup (Kraken API & Cloud API failures)
+            val critApiErr = criticalApiErrorPopup
+            if (critApiErr != null) {
+                CriticalApiErrorPopupDialog(
+                    errorAlert = critApiErr,
+                    onDismiss = { viewModel.dismissCriticalApiError() },
+                    onRetryConnection = {
+                        viewModel.dismissCriticalApiError()
+                        viewModel.refreshAllMarketQuotes(logEquity = false)
+                    }
                 )
             }
 
@@ -1387,6 +1379,74 @@ private fun AlphaNodeAuthenticatedTerminal(
                 )
             }
 
+            if (showSideMenuModal) {
+                SideNavigationMenuDialog(
+                    quotesMap = quotesMap,
+                    onDismiss = { showSideMenuModal = false },
+                    onSelectSection = { section ->
+                        showSideMenuModal = false
+                        when (section) {
+                            "CRYPTO_BOT" -> {
+                                activeTab = PrimaryNavTab.BOTS
+                                selectedBotSubTab = BotsHubSubTab.CRYPTO_BOT
+                            }
+                            "EXPERTS_BOT" -> {
+                                activeTab = PrimaryNavTab.BOTS
+                                selectedBotSubTab = BotsHubSubTab.EXPERTS_BOT
+                            }
+                            "CURRENT_PORTFOLIO" -> {
+                                activeTab = PrimaryNavTab.BOTS
+                                selectedBotSubTab = BotsHubSubTab.CURRENT_PORTFOLIO
+                            }
+                            "PROMETHEUS_BOT", "PORTFOLIO_AI" -> {
+                                activeTab = PrimaryNavTab.BOTS
+                                selectedBotSubTab = BotsHubSubTab.PORTFOLIO_AI
+                            }
+                            "AI_BOT_WATCHLIST" -> {
+                                activeTab = PrimaryNavTab.BOTS
+                                selectedBotSubTab = BotsHubSubTab.AI_WATCHLIST
+                            }
+                            "SCREENER" -> {
+                                activeTab = PrimaryNavTab.DISCOVER
+                                selectedDiscoverSubTab = "SCREENER"
+                            }
+                            "ALERTS_NEWS" -> {
+                                activeTab = PrimaryNavTab.DISCOVER
+                                selectedDiscoverSubTab = "ALERTS_NEWS"
+                            }
+                            "WATCHLIST" -> {
+                                activeTab = PrimaryNavTab.DISCOVER
+                                selectedDiscoverSubTab = "WATCHLIST"
+                            }
+                            "AI_ASSISTANT" -> {
+                                showAiHelpModal = true
+                            }
+                            "TRADE_DESK" -> {
+                                activeTab = PrimaryNavTab.INVEST
+                            }
+                            "MARKETS" -> {
+                                activeTab = PrimaryNavTab.INVEST
+                            }
+                            "SYSTEM_SETTINGS" -> {
+                                activeTab = PrimaryNavTab.SYSTEM
+                            }
+                        }
+                    },
+                    onQuickBuySymbol = { sym ->
+                        showSideMenuModal = false
+                        viewModel.openBuyOrderTicket(
+                            rawSymbol = sym,
+                            sourceLabel = "Hamburger Search",
+                            fundingSource = BotFundingSource.DESK
+                        )
+                    },
+                    onOpenSymbolChart = { sym ->
+                        showSideMenuModal = false
+                        viewModel.openStockDetailWindow(sym)
+                    }
+                )
+            }
+
             // Floating Top Confirmation Notification Banner (pops up immediately on Ask AI / Run Profit Bot)
             val currentToast = actionToast
             LaunchedEffect(currentToast?.id) {
@@ -1416,11 +1476,17 @@ private fun AlphaNodeAuthenticatedTerminal(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiAppHelpModal(
     onDismiss: () -> Unit,
     onRunFullAiScan: () -> Unit
 ) {
+    var selectedQuestion by remember { mutableStateOf("What is a stop loss?") }
+    var currentAnswer by remember(selectedQuestion) {
+        mutableStateOf(AiTradingAssistantKnowledgeBase.answerQuestion(selectedQuestion))
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = OceanBgCard,
@@ -1430,13 +1496,13 @@ private fun AiAppHelpModal(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Filled.SmartToy,
-                    contentDescription = "AI Help Assistant",
+                    contentDescription = "All-In-One AI Assistant",
                     tint = SeafoamCyan,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "AI Trading Assistant & App Guide",
+                    text = "AI Assistant & App Knowledge Base",
                     style = MaterialTheme.typography.titleMedium,
                     color = SnowTextPrimary,
                     fontWeight = FontWeight.Bold
@@ -1444,33 +1510,99 @@ private fun AiAppHelpModal(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "Welcome! Here is how to get the most out of AverageJoeTrading:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SnowTextPrimary,
+                    text = "WHAT THE AI BOTS DO:",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SeafoamCyan,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "• Multi-Model AI Debate: In WALLET -> 24/7 & RISK, you can connect Google Gemini, OpenAI GPT-4o, Claude 3.5, or DeepSeek and enable Dual-Model Debate so two AI models review every trade together.",
+                    text = "• Crypto Bot (Dual Long Holds & Quick Sells): Autonomous scalping, swing trading, and long-hold crypto execution differentiating between long-term compounders and fast momentum trades.\n• Expert Profit-First Bot: Ray Dalio & Buffett macroeconomic strategies balancing equities and ETFs.\n• 24/7 Auto-AI & Prometheus Core: 16-feature Deep Learning behavior analysis (12 widened human psychology parameters) + 20 external intelligence resources, dual-bot consensus validation, and automated portfolio cycles. AI bots can never reset your portfolio or add money to your account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateTextSecondary
                 )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
                 Text(
-                    text = "• Time Interval Gains & Losses: Switch between LIVE, 5M, 30M, 4H, 12H, 1D, 1W, 1M, and 1Y intervals inside the PORTFOLIO and BOTS tabs to track performance over any window.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateTextSecondary
+                    text = "APP TRADING Q&A (TAP TO LEARN):",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = HoneyAmber,
+                    fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = "• 30-Min Cycles & 20% Equity Trigger: Your portfolio runs an automatic AI & Deep Learning cycle every 30 minutes—or immediately whenever your account equity moves by 20% or more.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateTextSecondary
-                )
-                Text(
-                    text = "• In-App APK Installer: In the WALLET tab, tap 'DOWNLOAD & INSTALL APK IN-APP' to save a local copy of the APK directly on your device and launch the Android installer without opening a browser.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateTextSecondary
-                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AiTradingAssistantKnowledgeBase.POPULAR_QUESTIONS.forEach { qText ->
+                        val isSel = selectedQuestion == qText
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) SeafoamCyan else OceanBgCardAlt)
+                                .border(1.dp, if (isSel) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectedQuestion = qText
+                                    currentAnswer = AiTradingAssistantKnowledgeBase.answerQuestion(qText)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = qText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSel) Color(0xFF04141C) else SnowTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = OceanBgCardAlt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = currentAnswer.question,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SnowTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "⚡ ${currentAnswer.shortAnswer}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = currentAnswer.detailedExplanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "💡 Takeaway: ${currentAnswer.keyTakeaway}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HoneyAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1490,6 +1622,326 @@ private fun AiAppHelpModal(
                 modifier = Modifier.testTag("ai_help_close_button")
             )
         }
+    )
+}
+
+private data class HamburgerMenuEntry(
+    val sectionKey: String,
+    val label: String,
+    val subtitle: String,
+    val keywords: String,
+    val bgColor: Color,
+    val textColor: Color,
+    val testTagId: String,
+    val isIndentedUnderAiControl: Boolean = false
+)
+
+@Composable
+private fun SideNavigationMenuDialog(
+    quotesMap: Map<String, MarketQuoteSummary>,
+    onDismiss: () -> Unit,
+    onSelectSection: (String) -> Unit,
+    onQuickBuySymbol: (String) -> Unit,
+    onOpenSymbolChart: (String) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var aiControlExpanded by remember { mutableStateOf(true) }
+
+    val allMenuEntries = remember {
+        listOf(
+            HamburgerMenuEntry(
+                sectionKey = "PROMETHEUS_BOT",
+                label = "🏛️ PROMETHEUS BOT (Elite Stock & Crypto Investor)",
+                subtitle = "Ray Dalio, Buffett & Crypto Whale Wisdom • Elite Multi-Asset Tycoon Core",
+                keywords = "prometheus bot elite investor stock crypto dalio buffett tycoon",
+                bgColor = IndigoPrimary,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_prometheus_bot"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "SYSTEM_SETTINGS",
+                label = "🔒 LOCKED GAINS VAULT (60% Savings)",
+                subtitle = "Non-Tradable Safe Harbor & 60% Trade Profit Skim",
+                keywords = "vault savings locked gains 60 skimreserve protect profit",
+                bgColor = OceanBgCardAlt,
+                textColor = EmeraldGreen,
+                testTagId = "side_menu_vault"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "PORTFOLIO_AI",
+                label = "🤖 ALL AI CONTROL",
+                subtitle = "24/7 Autopilot, Prometheus Behavior & Portfolio Hub",
+                keywords = "ai control autopilot prometheus full control neural",
+                bgColor = IndigoPrimary,
+                textColor = SnowTextPrimary,
+                testTagId = "side_menu_ai_control"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "CURRENT_PORTFOLIO",
+                label = "↳ 📊 PORTFOLIO (Wallet Control & Reset Portfolio)",
+                subtitle = "Only UI for Wallet Control, Starting Balance & Fresh Start Reset",
+                keywords = "portfolio wallet control reset fresh start cash balance money",
+                bgColor = OceanBgCardAlt,
+                textColor = EmeraldGreen,
+                testTagId = "side_menu_portfolio",
+                isIndentedUnderAiControl = true
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "AI_BOT_WATCHLIST",
+                label = "👁️ PROMETHEUS & AI BOT WATCHLIST",
+                subtitle = "Mainstream AI Discovery Table • High-Upside Stocks & Crypto (30s Updates)",
+                keywords = "prometheus ai bot watchlist table discovery fractional upside candidates",
+                bgColor = OceanBgCardAlt,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_ai_bot_watchlist"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "AI_ASSISTANT",
+                label = "🧠 AI ASSISTANT & KNOWLEDGE BOT",
+                subtitle = "Interactive Q&A Guide, Bot Strategies & Trading Encyclopedia",
+                keywords = "ai assistant help bot knowledge questions guide faq",
+                bgColor = OceanBgCardAlt,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_ai_assistant"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "SCREENER",
+                label = "🔍 MARKET SCREENER & AUTO-INVEST",
+                subtitle = "Momentum Screener, Top 10 AI Scan & Dual-Bot Auto-Invest",
+                keywords = "screener market scan top 10 momentum auto invest buy",
+                bgColor = OceanBgCardAlt,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_screener"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "ALERTS_NEWS",
+                label = "📰 ALERTS & NEWS",
+                subtitle = "Price/RSI Alerts & 20-Source Real-Time Market News Feed",
+                keywords = "alerts news headlines price rsi notifications",
+                bgColor = OceanBgCardAlt,
+                textColor = HoneyAmber,
+                testTagId = "side_menu_alerts_news"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "CRYPTO_BOT",
+                label = "🪙 CRYPTO BOT (Long Holds & Quick Sells)",
+                subtitle = "Dual Long-Hold & Quick-Sell Kraken Autonomous Crypto Engine",
+                keywords = "crypto bot long hold quick sell scalp swing kraken bitcoin",
+                bgColor = OceanBgCardAlt,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_crypto_bot"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "EXPERTS_BOT",
+                label = "📈 EXPERT BOT",
+                subtitle = "Buffett, Dalio, Ackman & Wood Profit-First Equities Bot",
+                keywords = "expert bot stocks buffet dalio profit",
+                bgColor = OceanBgCardAlt,
+                textColor = HoneyAmber,
+                testTagId = "side_menu_expert_bot"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "WATCHLIST",
+                label = "⭐ WATCHLIST",
+                subtitle = "Live 1-Minute Watchlist with One-Tap Buy Popup",
+                keywords = "watchlist favorites tracked stocks crypto",
+                bgColor = OceanBgCardAlt,
+                textColor = SnowTextPrimary,
+                testTagId = "side_menu_watchlist"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "TRADE_DESK",
+                label = "⚡ TRADING DESK",
+                subtitle = "Main Order Execution, Trailing Stops & Prometheus Neural Card",
+                keywords = "trade desk buy sell limit trailing stop",
+                bgColor = OceanBgCardAlt,
+                textColor = SnowTextPrimary,
+                testTagId = "side_menu_trade_desk"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "SYSTEM_SETTINGS",
+                label = "⚙️ SYSTEM & API KEYS",
+                subtitle = "Kraken Live Keys, FX Currency Converter & Risk Guardrails",
+                keywords = "system settings api keys kraken risk security",
+                bgColor = OceanBgCardAlt,
+                textColor = SlateTextSecondary,
+                testTagId = "side_menu_system"
+            )
+        )
+    }
+
+    val cleanQuery = searchQuery.trim()
+    val filteredEntries = remember(cleanQuery, aiControlExpanded) {
+        if (cleanQuery.isBlank()) {
+            allMenuEntries.filter { !it.isIndentedUnderAiControl || aiControlExpanded }
+        } else {
+            allMenuEntries.filter { entry ->
+                entry.label.contains(cleanQuery, ignoreCase = true) ||
+                    entry.subtitle.contains(cleanQuery, ignoreCase = true) ||
+                    entry.keywords.contains(cleanQuery, ignoreCase = true)
+            }
+        }
+    }
+
+    val matchingAssets = remember(cleanQuery) {
+        if (cleanQuery.isBlank()) {
+            emptyList()
+        } else {
+            MarketCatalog.ALL_ASSETS.filter { asset ->
+                asset.symbol.contains(cleanQuery, ignoreCase = true) ||
+                    asset.name.contains(cleanQuery, ignoreCase = true) ||
+                    asset.category.contains(cleanQuery, ignoreCase = true)
+            }.take(5)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = OceanBgCard,
+        titleContentColor = SnowTextPrimary,
+        textContentColor = SlateTextSecondary,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = "Navigation Menu",
+                    tint = SeafoamCyan,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Hamburger Menu & Search",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CompactDeskInput(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = "Search features, wallet reset, screener, news, or tickers...",
+                    isNumber = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hamburger_search_input")
+                )
+
+                if (matchingAssets.isNotEmpty()) {
+                    Text(
+                        text = "MATCHING STOCKS & CRYPTO:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    matchingAssets.forEach { asset ->
+                        val px = quotesMap[asset.symbol]?.priceUsd ?: MarketCatalog.getBaselinePrice(asset.symbol)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = OceanBgCardAlt,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${asset.symbol} • ${asset.name}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${asset.category} • ${FormatUtils.formatPriceUsd(px)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SeafoamCyan
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    DeskActionButton(
+                                        label = "BUY",
+                                        bgColor = EmeraldGreen,
+                                        textColor = Color(0xFF04141C),
+                                        onClick = { onQuickBuySymbol(asset.symbol) },
+                                        modifier = Modifier.testTag("hamburger_buy_${asset.symbol}")
+                                    )
+                                    DeskActionButton(
+                                        label = "CHART",
+                                        bgColor = IndigoPrimary,
+                                        onClick = { onOpenSymbolChart(asset.symbol) },
+                                        modifier = Modifier.testTag("hamburger_chart_${asset.symbol}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+
+                Text(
+                    text = "APP SECTIONS (Portfolio under AI Control is the only Wallet/Reset UI):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+
+                filteredEntries.forEach { entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (entry.isIndentedUnderAiControl) 14.dp else 0.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(entry.bgColor)
+                            .border(
+                                width = if (entry.isIndentedUnderAiControl) 1.5.dp else 1.dp,
+                                color = if (entry.isIndentedUnderAiControl) EmeraldGreen else OceanBorderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                if (entry.sectionKey == "PORTFOLIO_AI") {
+                                    aiControlExpanded = true
+                                }
+                                onSelectSection(entry.sectionKey)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag(entry.testTagId)
+                    ) {
+                        Text(
+                            text = entry.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = entry.textColor,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = entry.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (entry.bgColor == IndigoPrimary) SnowTextPrimary.copy(alpha = 0.85f) else SlateTextSecondary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            DeskActionButton(
+                label = "CLOSE",
+                bgColor = IndigoPrimary,
+                onClick = onDismiss,
+                modifier = Modifier.testTag("side_menu_close_button")
+            )
+        },
+        dismissButton = {}
     )
 }
 

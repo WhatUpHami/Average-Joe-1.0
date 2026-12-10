@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
 import com.example.data.BotAggressionLevel
@@ -50,6 +51,7 @@ import com.example.data.CryptoBotPresetCatalog
 import com.example.data.CryptoBotStrategy
 import com.example.data.CryptoFastBotConfig
 import com.example.data.CryptoFastSignal
+import com.example.data.CryptoHoldMode
 import com.example.data.FormatUtils
 import com.example.data.GrowthHorizonOption
 import com.example.data.GrowthTimeframeCategory
@@ -106,12 +108,24 @@ fun CryptoFastBotScreen(
     onFlattenAllCrypto: () -> Unit,
     onOpenCoinWindow: (String) -> Unit,
     cryptoGrowthHorizon: GrowthHorizonOption = GrowthHorizonOption.ULTRA_SHORT_SCALP,
-    onSelectCryptoGrowthHorizon: (GrowthHorizonOption) -> Unit = {}
+    onSelectCryptoGrowthHorizon: (GrowthHorizonOption) -> Unit = {},
+    onSelectHoldMode: (CryptoHoldMode) -> Unit = {}
 ) {
     var activeSubTab by remember { mutableStateOf(CryptoBotSubTab.SIGNALS_BOT) }
     var selectedPnlInterval by remember { mutableStateOf(PnlViewInterval.LIVE) }
+    var signalHoldFilter by remember { mutableStateOf("ALL") } // ALL, LONG_HOLD, QUICK_SELL, HELD
 
     val heldCrypto = positions.filter { MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 }
+    val longHoldCount = remember(signals) { signals.count { it.isLongHold } }
+    val quickSellCount = remember(signals) { signals.count { !it.isLongHold } }
+    val filteredSignals = remember(signals, signalHoldFilter, positions) {
+        when (signalHoldFilter) {
+            "LONG_HOLD" -> signals.filter { it.isLongHold }
+            "QUICK_SELL" -> signals.filter { !it.isLongHold }
+            "HELD" -> signals.filter { sig -> positions.any { it.symbol == sig.symbol && it.quantity > 0.0 } }
+            else -> signals
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -220,16 +234,16 @@ fun CryptoFastBotScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "FAST CRYPTO SCALP & MOMENTUM BOT",
+                                    text = "CRYPTO BOT • LONG HOLDS & QUICK SELLS",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SeafoamCyan,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = if (config.enabled) {
-                                        "ACTIVE • ${config.cadenceSec}s Kraken Tick • Next sweep: ${nextTickSec}s"
+                                        "ACTIVE (${config.holdMode.badge}) • $longHoldCount Long Holds / $quickSellCount Quick Sells • Next: ${nextTickSec}s"
                                     } else {
-                                        "PAUSED • Toggle switch ON for high-speed crypto scans"
+                                        "PAUSED • Toggle switch ON for Long Hold & Quick Sell crypto scans"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (config.enabled) EmeraldGreen else HoneyAmber
@@ -246,49 +260,81 @@ fun CryptoFastBotScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Telemetry pills row: Crypto Total | Normal Stocks Total | Cash Ready
+                    // Hold Mode Selector: AUTO DUAL vs LONG HOLDS ONLY vs QUICK SELLS ONLY
+                    Text(
+                        text = "BOT HOLD MODE (LONG HOLD VS QUICK SELL ENGINE)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HoneyAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column {
-                            Text("CRYPTO TOTAL (${assetTotals.cryptoHeldCount})", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
-                            Text(
-                                text = FormatUtils.formatCurrency(assetTotals.cryptoTotalUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SeafoamCyan,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${FormatUtils.formatSignedCurrency(assetTotals.cryptoNetGainUsd, displayCurrency, fxRates)} (${"%+.2f".format(assetTotals.cryptoNetGainPct)}%)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (assetTotals.cryptoNetGainUsd >= 0.0) EmeraldGreen else CoralRed
-                            )
+                        CryptoHoldMode.entries.forEach { mode ->
+                            val isSelected = config.holdMode == mode
+                            val shortTitle = when (mode) {
+                                CryptoHoldMode.HYBRID_AUTO -> "⚖️ AUTO DUAL"
+                                CryptoHoldMode.LONG_HOLD_FOCUS -> "💎 LONG HOLDS"
+                                CryptoHoldMode.QUICK_SELL_FOCUS -> "⚡ QUICK SELLS"
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) IndigoPrimary else OceanBgInput)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) SeafoamCyan else OceanBorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { onSelectHoldMode(mode) }
+                                    .padding(vertical = 7.dp, horizontal = 4.dp)
+                                    .testTag("crypto_hold_mode_${mode.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = shortTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) SeafoamCyan else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("NORMAL STOCKS (${assetTotals.stockHeldCount})", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
-                            Text(
-                                text = FormatUtils.formatCurrency(assetTotals.stockTotalUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HoneyAmber,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${FormatUtils.formatSignedCurrency(assetTotals.stockNetGainUsd, displayCurrency, fxRates)} (${"%+.2f".format(assetTotals.stockNetGainPct)}%)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (assetTotals.stockNetGainUsd >= 0.0) EmeraldGreen else CoralRed
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("LIFETIME BOT P&L", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
-                            val botNetColor = if (cryptoBotPnlSummary.lifetimeNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
-                            Text(
-                                text = FormatUtils.formatSignedCurrency(cryptoBotPnlSummary.lifetimeNetPnlUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = botNetColor,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = config.holdMode.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(OceanBgCardAlt)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Shared Account Cash: ${FormatUtils.formatCurrency(availableCashUsd, displayCurrency, fxRates)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val botNetColor = if (cryptoBotPnlSummary.lifetimeNetPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                        Text(
+                            text = "Crypto Bot P&L: ${FormatUtils.formatSignedCurrency(cryptoBotPnlSummary.lifetimeNetPnlUsd, displayCurrency, fxRates)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = botNetColor,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -706,24 +752,63 @@ fun CryptoFastBotScreen(
             }
         }
 
-        // 4. Live Pair Signal Scanner Cards
+        // 4. Live Pair Signal Scanner Cards with Long Hold vs Quick Sell Filter
         item {
-            Text(
-                text = "LIVE FAST CRYPTO SIGNALS (${signals.size} ACTIVE PAIRS)",
-                style = MaterialTheme.typography.labelLarge,
-                color = SeafoamCyan,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "LIVE CRYPTO SIGNALS • $longHoldCount LONG HOLDS • $quickSellCount QUICK SELLS",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "ALL" to "ALL (${signals.size})",
+                        "LONG_HOLD" to "💎 LONG HOLDS ($longHoldCount)",
+                        "QUICK_SELL" to "⚡ QUICK SELLS ($quickSellCount)",
+                        "HELD" to "HELD (${heldCrypto.size})"
+                    ).forEach { (key, label) ->
+                        val selected = signalHoldFilter == key
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) IndigoPrimary else OceanBgCard)
+                                .border(
+                                    1.dp,
+                                    if (selected) SeafoamCyan else OceanBorderSubtle,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { signalHoldFilter = key }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .testTag("crypto_signal_filter_${key.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) SeafoamCyan else SlateTextSecondary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        items(signals, key = { it.symbol }) { sig ->
+        items(filteredSignals, key = { it.symbol }) { sig ->
             val pos = positions.firstOrNull { it.symbol == sig.symbol && it.quantity > 0.0 }
             CryptoSignalCard(
                 signal = sig,
                 position = pos,
                 orderSizeUsd = config.orderSizeUsd,
-                onBuy = { onQuickBuyCrypto(sig.symbol, config.orderSizeUsd) },
+                onBuy = { onQuickBuyCrypto(sig.symbol, sig.suggestedUsd.coerceAtLeast(config.orderSizeUsd)) },
                 onSellAll = { onQuickSellAllCrypto(sig.symbol) },
                 onOpenChart = { onOpenCoinWindow(sig.symbol) }
             )
@@ -741,7 +826,7 @@ fun CryptoFastBotScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = "FAST CRYPTO BOT TAPE",
+                            text = "CRYPTO BOT EXECUTION TAPE (LONG HOLD + QUICK SELL)",
                             style = MaterialTheme.typography.labelLarge,
                             color = SeafoamCyan,
                             fontWeight = FontWeight.Bold
@@ -773,10 +858,14 @@ private fun CryptoSignalCard(
     onOpenChart: () -> Unit
 ) {
     val actionColor = when (signal.action) {
-        "SCALP_BUY" -> EmeraldGreen
-        "TAKE_PROFIT" -> CoralRed
+        "LONG_HOLD_BUY", "QUICK_SELL_BUY", "SCALP_BUY", "SWING_BUY", "LONG_BUY" -> EmeraldGreen
+        "HOLD_LONG" -> SeafoamCyan
+        "LONG_TARGET_SELL", "QUICK_PROFIT_SELL", "TAKE_PROFIT", "STOP_LOSS" -> CoralRed
         else -> HoneyAmber
     }
+    val holdTypeBadgeColor = if (signal.isLongHold) HoneyAmber else SeafoamCyan
+    val holdTypeBadgeText = if (signal.isLongHold) "💎 LONG HOLD" else "⚡ QUICK SELL"
+
     val heldQty = position?.quantity ?: 0.0
     val openPnlUsd = if (heldQty > 0.0 && (position?.entryPriceUsd ?: 0.0) > 0.0) {
         (signal.priceUsd - position!!.entryPriceUsd) * heldQty
@@ -811,7 +900,20 @@ private fun CryptoSignalCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            ExchangeTagPill(exchange = "KRAKEN")
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(holdTypeBadgeColor.copy(alpha = 0.22f))
+                                    .border(1.dp, holdTypeBadgeColor, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = holdTypeBadgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = holdTypeBadgeColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
@@ -827,6 +929,12 @@ private fun CryptoSignalCard(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${signal.holdDurationLabel} • Target +${signal.targetGainPct}% • Trail -${signal.trailStopPct}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
                     }
                 }
 
@@ -843,6 +951,32 @@ private fun CryptoSignalCard(
                         color = if (signal.fastMove1mPct >= 0.0) EmeraldGreen else CoralRed
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Dual Score Comparison Bar (Long Hold Score vs Quick Sell Score)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(OceanBgCardAlt)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "💎 Long Hold Score: ${signal.longHoldScore}/100",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (signal.isLongHold) HoneyAmber else SlateTextSecondary,
+                    fontWeight = if (signal.isLongHold) FontWeight.Bold else FontWeight.Normal
+                )
+                Text(
+                    text = "⚡ Quick Sell Score: ${signal.quickSellScore}/100",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!signal.isLongHold) SeafoamCyan else SlateTextSecondary,
+                    fontWeight = if (!signal.isLongHold) FontWeight.Bold else FontWeight.Normal
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -869,7 +1003,7 @@ private fun CryptoSignalCard(
             Spacer(modifier = Modifier.height(2.dp))
 
             Text(
-                text = "Score ${signal.score}/100 • RSI ${"%.0f".format(signal.rsi14)} • DL Bull ${signal.dlBullishPct}% • Vol ${"%.1f".format(signal.volumeRatio)}x",
+                text = "Combined ${signal.score}/100 • RSI ${"%.0f".format(signal.rsi14)} • DL Bull ${signal.dlBullishPct}% • Vol ${"%.1f".format(signal.volumeRatio)}x",
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateTextSecondary
             )
@@ -891,10 +1025,17 @@ private fun CryptoSignalCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 DeskActionButton(
-                    label = "SCALP BUY $${orderSizeUsd.toInt()}",
+                    label = if (signal.isLongHold) {
+                        "BUY LONG HOLD ($${orderSizeUsd.toInt()})"
+                    } else {
+                        "BUY QUICK SELL ($${orderSizeUsd.toInt()})"
+                    },
                     bgColor = EmeraldGreen,
+                    textColor = Color(0xFF04141C),
                     onClick = onBuy,
-                    modifier = Modifier.weight(1.1f)
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .testTag("crypto_signal_buy_${signal.symbol}")
                 )
                 if (heldQty > 0.0) {
                     DeskActionButton(
@@ -908,7 +1049,7 @@ private fun CryptoSignalCard(
                     label = "LIVE CHART",
                     bgColor = OceanBgCardAlt,
                     onClick = onOpenChart,
-                    modifier = Modifier.weight(0.9f)
+                    modifier = Modifier.weight(0.85f)
                 )
             }
         }

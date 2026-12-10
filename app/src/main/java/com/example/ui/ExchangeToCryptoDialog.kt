@@ -244,40 +244,6 @@ fun AccountAssetSplitBanner(
                     )
                 }
             }
-
-            HorizontalDivider(color = OceanBorderSubtle, thickness = 1.dp)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(HoneyAmber.copy(alpha = 0.08f))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .testTag("asset_split_vault_row"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = "Locked 30% Gains Vault",
-                        tint = HoneyAmber,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "30% GAINS VAULT (LOCKED • NON-TRADABLE)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HoneyAmber,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    text = FormatUtils.formatCurrency(assetTotals.lockedGainsVaultUsd, displayCurrency, fxRates),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = HoneyAmber,
-                    fontWeight = FontWeight.Bold
-                )
-            }
         }
     }
 }

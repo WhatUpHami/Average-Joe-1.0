@@ -66,6 +66,7 @@ fun BotAccountsLedgerCard(
     equityHistory: List<EquityPoint> = emptyList(),
     onTransferToBot: ((BotFundingSource, Double) -> Unit)? = null,
     onRebalanceEvenly: (() -> Unit)? = null,
+    onSetCustomAiBotStartingBalance: ((Double) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tradableCashUsd = assetTotals?.cashUsd ?: BotAccountLedger.totalTradableUsdIncludingBots(account)
@@ -220,9 +221,9 @@ fun BotAccountsLedgerCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 3 Segregated Bot Wallets
+            // Unified Wallet & Bot Holdings Breakdown (No segregated phantom accounts)
             Text(
-                text = "SEGREGATED BOT WALLETS (ISOLATED CAPITAL PER BOT):",
+                text = "UNIFIED WALLET & BOT ALLOCATION (100% PROCEEDS STAY IN UNIFIED WALLET • NO PHANTOM ACCOUNTS):",
                 style = MaterialTheme.typography.labelSmall,
                 color = SeafoamCyan,
                 fontWeight = FontWeight.Bold
@@ -233,30 +234,28 @@ fun BotAccountsLedgerCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Main Desk Wallet
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(OceanBgInput)
-                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
+                        .border(1.dp, EmeraldGreen.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                         .padding(8.dp)
                 ) {
                     Text(
-                        text = "MAIN DESK",
+                        text = "WALLET CASH",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SlateTextSecondary,
+                        color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SnowTextPrimary,
+                        color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                // Crypto Bot Wallet
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -266,20 +265,19 @@ fun BotAccountsLedgerCard(
                         .padding(8.dp)
                 ) {
                     Text(
-                        text = "CRYPTO BOT",
+                        text = "CRYPTO INVESTED",
                         style = MaterialTheme.typography.labelSmall,
                         color = SeafoamCyan,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = FormatUtils.formatCurrency(account.cryptoBotCashUsd, displayCurrency, fxRates),
+                        text = FormatUtils.formatCurrency(cryptoHoldingsUsd, displayCurrency, fxRates),
                         style = MaterialTheme.typography.bodyMedium,
                         color = SeafoamCyan,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                // Expert Bot Wallet
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -289,82 +287,39 @@ fun BotAccountsLedgerCard(
                         .padding(8.dp)
                 ) {
                     Text(
-                        text = "EXPERT BOT",
+                        text = "STOCKS INVESTED",
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = FormatUtils.formatCurrency(account.expertBotCashUsd, displayCurrency, fxRates),
+                        text = FormatUtils.formatCurrency(stockHoldingsUsd, displayCurrency, fxRates),
                         style = MaterialTheme.typography.bodyMedium,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
                     )
                 }
-            }
 
-            if (onTransferToBot != null || onRebalanceEvenly != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0B251B))
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(8.dp)
                 ) {
-                    // Rebalance 33/33/33
-                    Box(
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF142436))
-                            .border(1.dp, SeafoamCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                            .clickable { onRebalanceEvenly?.invoke() }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "SPLIT 33% EVENLY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SeafoamCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // +$100 to Crypto Bot
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0B2B20))
-                            .border(1.dp, EmeraldGreen.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .clickable { onTransferToBot?.invoke(BotFundingSource.CRYPTO_BOT, 100.0) }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "+$100 CRYPTO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldGreen,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // +$100 to Expert Bot
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF2B220B))
-                            .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .clickable { onTransferToBot?.invoke(BotFundingSource.EXPERT_BOT, 100.0) }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "+$100 EXPERT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = HoneyAmber,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "TOTAL VALUE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(tradableCashUsd + cryptoHoldingsUsd + stockHoldingsUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

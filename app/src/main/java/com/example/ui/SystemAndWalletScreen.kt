@@ -34,6 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -119,7 +120,13 @@ fun SystemAndWalletScreen(
     equityHistory: List<EquityPoint> = emptyList(),
     lastWeeklyVaultAssessEpochSec: Long = 0L,
     onRunWeeklyVaultAssessmentNow: () -> Unit = {},
-    onApplyWeeklyVaultReinvestPlan: () -> Unit = {}
+    onApplyWeeklyVaultReinvestPlan: () -> Unit = {},
+    onTransferVaultToOutside: (amountUsd: Double, destinationName: String, destinationMethod: String) -> Boolean = { _, _, _ -> false },
+    onSetCustomPaperCash: (amountUsd: Double) -> Unit = {},
+    onSetVaultReservePct: (pct: Double) -> Unit = {},
+    onResetCryptoWalletTo50: () -> Unit = {},
+    onSetCustomAiBotStartingBalance: (amountUsd: Double) -> Unit = {},
+    onResetPaperAccountToZero: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeCurrency = remember(account.displayCurrency) {
@@ -348,9 +355,9 @@ fun SystemAndWalletScreen(
 
                             Text(
                                 text = if (isKrakenConfigured) {
-                                    "Kraken API credentials detected from AI Studio Secrets panel (BuildConfig.KRAKEN_API_KEY & KRAKEN_API_SECRET). You can execute live signed Kraken market & trailing-stop orders or sync live Kraken balances."
+                                    "Manual Kraken API credentials configured. You can execute live signed Kraken market & trailing-stop orders or sync live Kraken balances."
                                 } else {
-                                    "Live 1m Kraken OHLC candle feeds are active for all 20 crypto pairs (BTC, ETH, SOL, etc.). To enable live Kraken order execution and balance sync, set KRAKEN_API_KEY and KRAKEN_API_SECRET in the Secrets panel in AI Studio."
+                                    "Live 1m Kraken OHLC candle feeds are active for all 20 crypto pairs (BTC, ETH, SOL, etc.). To enable live Kraken order execution and balance sync, enter your Kraken API Key and Secret manually in the API Keys panel below."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SlateTextSecondary
@@ -531,16 +538,12 @@ fun SystemAndWalletScreen(
                                     .testTag("save_risk_settings_button")
                             )
 
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                            DeskActionButton(
-                                label = "RESET PAPER ACCOUNT (\$1,000 • \$250 CAPS • \$50 LOSS LIMIT)",
-                                bgColor = HoneyAmber,
-                                textColor = Color(0xFF140E02),
-                                onClick = onResetPaperAccount,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("reset_paper_1000_button")
+                            Text(
+                                text = "Wallet Control & Portfolio Reset Location: Open the Hamburger Menu (☰) → All AI Control → Portfolio.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan
                             )
                         }
                     }
@@ -548,18 +551,7 @@ fun SystemAndWalletScreen(
             }
 
             if (selectedSubTab == WalletSubTab.ACCOUNTS_FX) {
-                // 1A. Live Account Totals Split (Crypto vs Normal Stocks vs Cash + Locked Vault)
-                if (assetTotals != null) {
-                    item {
-                        AccountAssetSplitBanner(
-                            assetTotals = assetTotals,
-                            displayCurrency = activeCurrency,
-                            fxRates = fxRates
-                        )
-                    }
-                }
-
-                // 1A-1. Crypto vs. Stocks Gains & Losses Monitor
+                // 1A. Unified Account Crypto vs. Stocks Gains & Losses Monitor (read-only here; Wallet Control is strictly in Portfolio)
                 item {
                     BotAccountsLedgerCard(
                         account = account,
@@ -571,34 +563,8 @@ fun SystemAndWalletScreen(
                         trades = trades,
                         positions = positions,
                         quotesMap = quotesMap,
-                        equityHistory = equityHistory
-                    )
-                }
-
-                // 1A-2a. Weekly 30% Gains Vault AI Reinvest-or-Save Assessment Card
-                item {
-                    WeeklyGainsVaultAiAssessmentCard(
-                        account = account,
-                        positions = positions,
-                        quotesMap = quotesMap,
-                        trades = trades,
-                        displayCurrency = activeCurrency,
-                        fxRates = fxRates,
-                        lastWeeklyAssessEpochSec = lastWeeklyVaultAssessEpochSec,
-                        onRunWeeklyVaultAssessmentNow = onRunWeeklyVaultAssessmentNow,
-                        onApplyWeeklyVaultReinvestPlan = onApplyWeeklyVaultReinvestPlan
-                    )
-                }
-
-                // 1A-2b. Dedicated 30% Locked Gains Reserve Vault Card (Bots Blocked; Owner-Only Manual Transfer)
-                item {
-                    GainsVaultReserveCard(
-                        lockedGainsVaultUsd = account.lockedGainsVaultUsd,
-                        tradableCashUsd = totalCashUsd,
-                        activeCurrency = activeCurrency,
-                        fxRates = fxRates,
-                        biometricLockEnabled = account.biometricLockEnabled,
-                        onTransferFromVault = onTransferFromVault
+                        equityHistory = equityHistory,
+                        onSetCustomAiBotStartingBalance = null
                     )
                 }
 
@@ -897,7 +863,11 @@ private fun GainsVaultReserveCard(
     activeCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     biometricLockEnabled: Boolean = false,
-    onTransferFromVault: (amountUsd: Double, targetCurrency: SupportedCurrency, ownerConfirmed: Boolean, enteredPin: String) -> Unit = { _, _, _, _ -> }
+    onTransferFromVault: (amountUsd: Double, targetCurrency: SupportedCurrency, ownerConfirmed: Boolean, enteredPin: String) -> Unit = { _, _, _, _ -> },
+    vaultReservePct: Double = 30.0,
+    outsideAccountName: String = "",
+    outsideMethod: String = "",
+    onTransferVaultToOutside: (amountUsd: Double, destinationName: String, destinationMethod: String) -> Boolean = { _, _, _ -> false }
 ) {
     var transferAmtUsdInput by remember(lockedGainsVaultUsd) {
         mutableStateOf(if (lockedGainsVaultUsd >= 1.0) "%.2f".format(lockedGainsVaultUsd * 0.5) else "0.00")
@@ -905,6 +875,15 @@ private fun GainsVaultReserveCard(
     var targetCurrency by remember { mutableStateOf(activeCurrency) }
     var ownerConfirmed by remember { mutableStateOf(false) }
     var ownerPinInput by remember { mutableStateOf("") }
+
+    var transferDestMode by remember { mutableIntStateOf(0) }
+    var selectedOutsideMethod by remember(outsideMethod) {
+        mutableStateOf(outsideMethod.ifBlank { "Venmo" })
+    }
+    var outsideDestName by remember(outsideAccountName) {
+        mutableStateOf(outsideAccountName.ifBlank { "@my-venmo-tag" })
+    }
+    var outsideExportSuccessMsg by remember { mutableStateOf<String?>(null) }
 
     val combinedCashAndVault = (lockedGainsVaultUsd + tradableCashUsd).coerceAtLeast(0.0)
     val vaultFraction = if (combinedCashAndVault > 0.0) {
@@ -938,7 +917,7 @@ private fun GainsVaultReserveCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "30% GAINS RESERVE VAULT",
+                        text = "${vaultReservePct.toInt()}% GAINS RESERVE VAULT",
                         style = MaterialTheme.typography.labelLarge,
                         color = HoneyAmber
                     )
@@ -951,7 +930,7 @@ private fun GainsVaultReserveCard(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "30% CRYPTO & STOCK SKIM",
+                        text = "${vaultReservePct.toInt()}% CRYPTO & STOCK SKIM",
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber,
                         fontWeight = FontWeight.Bold
@@ -972,7 +951,7 @@ private fun GainsVaultReserveCard(
             Spacer(modifier = Modifier.height(4.dp))
 
             Text(
-                text = "30% of realized profit from every winning Crypto and Stock trade sweeps automatically into this Vault. Once a week, the AI assesses how you can take that money and reinvest or save it — or you can manually transfer funds to your wallet below.",
+                text = "${vaultReservePct.toInt()}% of realized profit from every winning Crypto and Stock trade sweeps automatically into this Vault. Once a week, the AI assesses how you can reinvest or save it — or you can transfer funds to your trading wallet or export out to external savings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SlateTextSecondary
             )
@@ -1025,155 +1004,358 @@ private fun GainsVaultReserveCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Owner-Only Manual Transfer Section
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = OceanBgCardAlt,
+            // Mode Toggle: Internal Trading Wallet vs Outside Savings / Venmo
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, HoneyAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OceanBgCardAlt)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (transferDestMode == 0) HoneyAmber else Color.Transparent)
+                        .clickable { transferDestMode = 0 }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "OWNER-ONLY VAULT TRANSFER -> MY WALLET",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = HoneyAmber,
+                        text = "INTERNAL WALLET",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (transferDestMode == 0) Color(0xFF140E02) else SlateTextSecondary,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (transferDestMode == 1) SeafoamCyan else Color.Transparent)
+                        .clickable { transferDestMode = 1 }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "OUTSIDE SAVINGS / VENMO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (transferDestMode == 1) Color(0xFF04141C) else SlateTextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactDeskInput(
-                            value = transferAmtUsdInput,
-                            onValueChange = { transferAmtUsdInput = it },
-                            label = "Amount (USD)",
-                            isNumber = true,
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .testTag("vault_transfer_amount_input")
-                        )
-                        for ((label, frac) in listOf("25%" to 0.25, "50%" to 0.50, "100%" to 1.0)) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(0.6f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(OceanBgCard)
-                                    .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        transferAmtUsdInput = "%.2f".format(lockedGainsVaultUsd * frac)
-                                    }
-                                    .padding(vertical = 10.dp)
-                                    .testTag("vault_pct_${label.replace("%", "")}")
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = HoneyAmber,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
+            Spacer(modifier = Modifier.height(8.dp))
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+            if (transferDestMode == 0) {
+                // Owner-Only Manual Transfer Section
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgCardAlt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, HoneyAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
                         Text(
-                            text = "Deposit into:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary,
-                            modifier = Modifier.align(Alignment.CenterVertically)
+                            text = "OWNER-ONLY VAULT TRANSFER -> MY WALLET",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = HoneyAmber,
+                            fontWeight = FontWeight.Bold
                         )
-                        for (c in SupportedCurrency.entries) {
-                            val selected = targetCurrency == c
-                            Box(
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompactDeskInput(
+                                value = transferAmtUsdInput,
+                                onValueChange = { transferAmtUsdInput = it },
+                                label = "Amount (USD)",
+                                isNumber = true,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (selected) SeafoamCyan else OceanBgCard)
-                                    .clickable { targetCurrency = c }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("vault_target_curr_${c.code}")
-                            ) {
-                                Text(
-                                    text = "${c.symbol} ${c.code}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) Color(0xFF04141C) else SnowTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                    .weight(1.3f)
+                                    .testTag("vault_transfer_amount_input")
+                            )
+                            for ((label, frac) in listOf("25%" to 0.25, "50%" to 0.50, "100%" to 1.0)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(0.6f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(OceanBgCard)
+                                        .border(1.dp, HoneyAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            transferAmtUsdInput = "%.2f".format(lockedGainsVaultUsd * frac)
+                                        }
+                                        .padding(vertical = 10.dp)
+                                        .testTag("vault_pct_${label.replace("%", "")}")
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = HoneyAmber,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if (biometricLockEnabled) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        CompactDeskInput(
-                            value = ownerPinInput,
-                            onValueChange = { ownerPinInput = it },
-                            label = "Owner Desk PIN Required",
-                            isNumber = true,
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Deposit into:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                            for (c in SupportedCurrency.entries) {
+                                val selected = targetCurrency == c
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) SeafoamCyan else OceanBgCard)
+                                        .clickable { targetCurrency = c }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("vault_target_curr_${c.code}")
+                                ) {
+                                    Text(
+                                        text = "${c.symbol} ${c.code}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) Color(0xFF04141C) else SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (biometricLockEnabled) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            CompactDeskInput(
+                                value = ownerPinInput,
+                                onValueChange = { ownerPinInput = it },
+                                label = "Owner Desk PIN Required",
+                                isNumber = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("vault_owner_pin_input")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("vault_owner_pin_input")
+                                .clickable { ownerConfirmed = !ownerConfirmed }
+                                .testTag("vault_owner_confirm_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = ownerConfirmed,
+                                onCheckedChange = { ownerConfirmed = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = HoneyAmber,
+                                    uncheckedColor = SlateTextSecondary,
+                                    checkmarkColor = Color(0xFF140E02)
+                                ),
+                                modifier = Modifier.testTag("vault_owner_confirm_checkbox")
+                            )
+                            Text(
+                                text = "I confirm I am the account owner manually unlocking Vault funds (never bots).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SnowTextPrimary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        DeskActionButton(
+                            label = if (lockedGainsVaultUsd < 0.01) {
+                                "VAULT BALANCE $0.00"
+                            } else {
+                                "TRANSFER TO MY ${targetCurrency.code} WALLET"
+                            },
+                            bgColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) EmeraldGreen else OceanBgCard,
+                            textColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) Color(0xFF04141C) else SlateTextSecondary,
+                            onClick = {
+                                val amt = transferAmtUsdInput.toDoubleOrNull() ?: 0.0
+                                onTransferFromVault(amt, targetCurrency, ownerConfirmed, ownerPinInput)
+                                if (ownerConfirmed && amt > 0.0 && lockedGainsVaultUsd >= 0.01) {
+                                    ownerConfirmed = false
+                                    ownerPinInput = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_transfer_submit_button")
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { ownerConfirmed = !ownerConfirmed }
-                            .testTag("vault_owner_confirm_row"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = ownerConfirmed,
-                            onCheckedChange = { ownerConfirmed = it },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = HoneyAmber,
-                                uncheckedColor = SlateTextSecondary,
-                                checkmarkColor = Color(0xFF140E02)
-                            ),
-                            modifier = Modifier.testTag("vault_owner_confirm_checkbox")
+                }
+            } else {
+                // Outside Savings / Venmo Export Section
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgCardAlt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SeafoamCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = "EXPORT VAULT EARNINGS -> OUTSIDE SAVINGS / VENMO",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "I confirm I am the account owner manually unlocking Vault funds (never bots).",
+                            text = "Transfer locked trade profits directly out of the app to your personal external account.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SnowTextPrimary
+                            color = SlateTextSecondary
                         )
-                    }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                    DeskActionButton(
-                        label = if (lockedGainsVaultUsd < 0.01) {
-                            "VAULT BALANCE $0.00"
-                        } else {
-                            "TRANSFER TO MY ${targetCurrency.code} WALLET"
-                        },
-                        bgColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) EmeraldGreen else OceanBgCard,
-                        textColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) Color(0xFF04141C) else SlateTextSecondary,
-                        onClick = {
-                            val amt = transferAmtUsdInput.toDoubleOrNull() ?: 0.0
-                            onTransferFromVault(amt, targetCurrency, ownerConfirmed, ownerPinInput)
-                            if (ownerConfirmed && amt > 0.0 && lockedGainsVaultUsd >= 0.01) {
-                                ownerConfirmed = false
-                                ownerPinInput = ""
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Venmo", "HYSA Savings", "Bank Account", "External Wallet").forEach { method ->
+                                val isSel = selectedOutsideMethod == method
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isSel) SeafoamCyan else OceanBgCard)
+                                        .border(1.dp, if (isSel) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(6.dp))
+                                        .clickable { selectedOutsideMethod = method }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = method,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSel) Color(0xFF04141C) else SnowTextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vault_transfer_submit_button")
-                    )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        CompactDeskInput(
+                            value = outsideDestName,
+                            onValueChange = { outsideDestName = it },
+                            label = if (selectedOutsideMethod == "Venmo") "Venmo Handle (@username)" else "$selectedOutsideMethod Account / IBAN",
+                            isNumber = false,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompactDeskInput(
+                                value = transferAmtUsdInput,
+                                onValueChange = { transferAmtUsdInput = it },
+                                label = "Export Amount ($)",
+                                isNumber = true,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                            for ((label, frac) in listOf("25%" to 0.25, "50%" to 0.50, "100%" to 1.0)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(0.6f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(OceanBgCard)
+                                        .border(1.dp, SeafoamCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            transferAmtUsdInput = "%.2f".format(lockedGainsVaultUsd * frac)
+                                        }
+                                        .padding(vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SeafoamCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { ownerConfirmed = !ownerConfirmed },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = ownerConfirmed,
+                                onCheckedChange = { ownerConfirmed = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = SeafoamCyan,
+                                    uncheckedColor = SlateTextSecondary,
+                                    checkmarkColor = Color(0xFF04141C)
+                                )
+                            )
+                            Text(
+                                text = "I authorize external payout to $selectedOutsideMethod ($outsideDestName).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SnowTextPrimary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        DeskActionButton(
+                            label = if (lockedGainsVaultUsd < 0.01) {
+                                "VAULT BALANCE $0.00"
+                            } else {
+                                "EXPORT TO $selectedOutsideMethod"
+                            },
+                            bgColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) SeafoamCyan else OceanBgCard,
+                            textColor = if (lockedGainsVaultUsd >= 0.01 && ownerConfirmed) Color(0xFF04141C) else SlateTextSecondary,
+                            onClick = {
+                                val amt = transferAmtUsdInput.toDoubleOrNull() ?: 0.0
+                                if (amt > 0.0 && ownerConfirmed && lockedGainsVaultUsd >= 0.01) {
+                                    val ok = onTransferVaultToOutside(amt, outsideDestName, selectedOutsideMethod)
+                                    if (ok) {
+                                        outsideExportSuccessMsg = "Export of $${"%.2f".format(amt)} to $selectedOutsideMethod successfully initiated!"
+                                        ownerConfirmed = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (outsideExportSuccessMsg != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = outsideExportSuccessMsg ?: "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }

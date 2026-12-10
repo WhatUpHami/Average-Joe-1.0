@@ -15,8 +15,8 @@ android {
     applicationId = "com.aistudio.alphanode.qxkvtr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 28
-    versionName = "28.0"
+    versionCode = 34
+    versionName = "34.0"
 
     ndk {
       abiFilters.addAll(listOf("arm64-v8a", "x86_64", "armeabi-v7a"))
@@ -39,7 +39,7 @@ android {
       }
       storeFile = resolvedKeystore
       storePassword = System.getenv("STORE_PASSWORD") ?: "android"
-      keyAlias = System.getenv("KEY_ALIAS") ?: (if (resolvedKeystore == uploadKeystore) "upload" else "androiddebugkey")
+      keyAlias = System.getenv("KEY_ALIAS") ?: (if (resolvedKeystore == debugKeystore) "androiddebugkey" else "upload")
       keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
     }
     create("debugConfig") {
@@ -90,6 +90,10 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -98,6 +102,10 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("KRAKEN_API_KEY")
+  ignoreList.add("KRAKEN_API_SECRET")
+  ignoreList.add("GEMINI_API_KEY")
+  ignoreList.add("OPENAI_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

@@ -193,12 +193,44 @@ object CryptoBotPresetCatalog {
     )
 }
 
+enum class CryptoHoldMode(
+    val id: String,
+    val label: String,
+    val badge: String,
+    val subtitle: String
+) {
+    HYBRID_AUTO(
+        id = "HYBRID_AUTO",
+        label = "AUTO DUAL (LONG HOLD + QUICK SELL)",
+        badge = "DUAL ENGINE",
+        subtitle = "Automatically differentiates each coin into Long Hold accumulation or Quick Sell scalps."
+    ),
+    LONG_HOLD_FOCUS(
+        id = "LONG_HOLD_FOCUS",
+        label = "LONG HOLDS ONLY (MULTI-DAY ACCUMULATION)",
+        badge = "LONG HOLD",
+        subtitle = "Focuses on multi-day macro accumulation with wide trailing stops and patient hold rules."
+    ),
+    QUICK_SELL_FOCUS(
+        id = "QUICK_SELL_FOCUS",
+        label = "QUICK SELLS ONLY (FAST SCALP & FLIP)",
+        badge = "QUICK SELL",
+        subtitle = "Fast 1m-1h momentum scalps that harvest rapid gains and rotate capital quickly."
+    );
+
+    companion object {
+        fun fromId(id: String?): CryptoHoldMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: HYBRID_AUTO
+    }
+}
+
 data class CryptoFastBotConfig(
     val enabled: Boolean = true,
-    val cadenceSec: Int = 15,
+    val cadenceSec: Int = 30,
     val strategy: CryptoBotStrategy = CryptoBotStrategy.SCALP_BREAKOUT,
     val aggression: BotAggressionLevel = BotAggressionLevel.BALANCED,
     val tradeHorizon: CryptoTradeHorizon = CryptoTradeHorizon.INSTANT_SCALP,
+    val holdMode: CryptoHoldMode = CryptoHoldMode.HYBRID_AUTO,
     val allowLongTrades: Boolean = true,
     val orderSizeUsd: Double = 35.0,
     val takeProfitPct: Double = 1.8,
@@ -218,10 +250,17 @@ data class CryptoFastSignal(
     val rsi14: Double,
     val volumeRatio: Double,
     val dlBullishPct: Int,
-    val action: String, // SCALP_BUY, SWING_BUY, LONG_BUY, TAKE_PROFIT, WAIT
+    val action: String, // LONG_HOLD_BUY, QUICK_SELL_BUY, HOLD_LONG, LONG_TARGET_SELL, QUICK_PROFIT_SELL, TAKE_PROFIT, STOP_LOSS, WAIT
     val score: Double,
     val suggestedUsd: Double,
-    val reason: String
+    val reason: String,
+    val holdType: String = "QUICK_SELL", // "LONG_HOLD" or "QUICK_SELL"
+    val longHoldScore: Double = 50.0,
+    val quickSellScore: Double = 50.0,
+    val targetGainPct: Double = 2.0,
+    val trailStopPct: Double = 1.2,
+    val holdDurationLabel: String = "1m-1h Quick Scalp",
+    val isLongHold: Boolean = false
 )
 
 object CryptoFastBotPreferences {
@@ -230,6 +269,7 @@ object CryptoFastBotPreferences {
     private const val KEY_CADENCE_SEC = "crypto_bot_cadence_sec"
     private const val KEY_STRATEGY = "crypto_bot_strategy"
     private const val KEY_HORIZON = "crypto_bot_trade_horizon"
+    private const val KEY_HOLD_MODE = "crypto_bot_hold_mode"
     private const val KEY_ALLOW_LONG = "crypto_bot_allow_long_trades"
     private const val KEY_ORDER_SIZE = "crypto_bot_order_size_usd"
     private const val KEY_TP_PCT = "crypto_bot_tp_pct"
@@ -248,10 +288,11 @@ object CryptoFastBotPreferences {
         }
         return CryptoFastBotConfig(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
-            cadenceSec = prefs.getInt(KEY_CADENCE_SEC, 15).coerceIn(10, 60),
+            cadenceSec = prefs.getInt(KEY_CADENCE_SEC, 30).coerceIn(10, 60),
             strategy = CryptoBotStrategy.fromId(prefs.getString(KEY_STRATEGY, CryptoBotStrategy.SCALP_BREAKOUT.id) ?: ""),
             aggression = BotAggressionLevel.fromId(prefs.getString(KEY_AGGRESSION, BotAggressionLevel.BALANCED.id)),
             tradeHorizon = CryptoTradeHorizon.fromId(prefs.getString(KEY_HORIZON, CryptoTradeHorizon.INSTANT_SCALP.id) ?: ""),
+            holdMode = CryptoHoldMode.fromId(prefs.getString(KEY_HOLD_MODE, CryptoHoldMode.HYBRID_AUTO.id)),
             allowLongTrades = prefs.getBoolean(KEY_ALLOW_LONG, true),
             orderSizeUsd = prefs.getFloat(KEY_ORDER_SIZE, 35.0f).toDouble().coerceIn(5.0, 1000.0),
             takeProfitPct = prefs.getFloat(KEY_TP_PCT, 1.8f).toDouble().coerceIn(0.4, 25.0),
@@ -268,6 +309,7 @@ object CryptoFastBotPreferences {
             .putString(KEY_STRATEGY, config.strategy.id)
             .putString(KEY_AGGRESSION, config.aggression.id)
             .putString(KEY_HORIZON, config.tradeHorizon.id)
+            .putString(KEY_HOLD_MODE, config.holdMode.id)
             .putBoolean(KEY_ALLOW_LONG, config.allowLongTrades)
             .putFloat(KEY_ORDER_SIZE, config.orderSizeUsd.toFloat())
             .putFloat(KEY_TP_PCT, config.takeProfitPct.toFloat())
@@ -278,6 +320,8 @@ object CryptoFastBotPreferences {
 }
 
 object CryptoFastBotEngine {
+
+    private val CORE_LONG_HOLD_MAJORS = setOf("BTC", "ETH", "SOL", "LINK", "AVAX", "ADA", "SUI")
 
     fun evaluatePairs(
         config: CryptoFastBotConfig,
@@ -322,125 +366,160 @@ object CryptoFastBotEngine {
                 0.0
             }
 
-            val horizonAffinity = ((dl.shortTermScorePct * growthHorizon.shortWeight) +
-                (dl.longTermScorePct * growthHorizon.longWeight) - 50.0) * 0.35
+            // 1. Compute dedicated LONG HOLD Score vs QUICK SELL Score for this coin
+            val isCoreMajor = sym.uppercase() in CORE_LONG_HOLD_MAJORS
+            val majorBonus = if (isCoreMajor) 10.0 else 0.0
+            val healthyRsiBonus = if (rsi in 34.0..63.0) 9.0 else if (rsi < 34.0) 12.0 else -10.0
+            val longHoldScore = (
+                32.0 +
+                    majorBonus +
+                    (dl.longTermScorePct * 0.42) +
+                    (dl.gainPotentialPct * 0.22) +
+                    (dl.bullishProb * 24.0) +
+                    (emaSpreadPct * 12.0) +
+                    (quote.change24hPct.coerceIn(-6.0, 12.0) * 1.4) +
+                    healthyRsiBonus
+            ).coerceIn(5.0, 99.0)
 
-            // Compute strategy score (0..100)
-            val rawScore = (when (config.strategy) {
-                CryptoBotStrategy.SCALP_BREAKOUT -> {
-                    44.0 +
-                        (fastMove1mPct * 26.0) +
-                        ((volRatio - 1.0) * 18.0) +
-                        (dl.bullishProb * 24.0) -
-                        (if (rsi > 74.0) 18.0 else 0.0)
+            val quickSellScore = (
+                38.0 +
+                    (fastMove1mPct * 28.0) +
+                    ((volRatio - 1.0) * 18.0) +
+                    (dl.shortTermScorePct * 0.36) +
+                    (dl.bullishProb * 20.0) +
+                    (if (rsi <= 40.0) (44.0 - rsi) * 1.8 else 0.0) -
+                    (if (rsi > 74.0) 16.0 else 0.0)
+            ).coerceIn(5.0, 99.0)
+
+            // 2. Differentiate whether this signal is classified as a LONG HOLD or a QUICK SELL
+            val classifyAsLongHold = when (config.holdMode) {
+                CryptoHoldMode.LONG_HOLD_FOCUS -> true
+                CryptoHoldMode.QUICK_SELL_FOCUS -> false
+                CryptoHoldMode.HYBRID_AUTO -> {
+                    when {
+                        config.strategy in listOf(CryptoBotStrategy.TREND_RUNNER, CryptoBotStrategy.MACRO_ACCUMULATION) &&
+                            longHoldScore >= quickSellScore - 8.0 -> true
+                        config.tradeHorizon in listOf(CryptoTradeHorizon.DAILY_TREND, CryptoTradeHorizon.LONG_INVESTMENT) &&
+                            longHoldScore >= quickSellScore - 8.0 -> true
+                        isCoreMajor && longHoldScore >= quickSellScore - 2.5 && rsi <= 64.0 -> true
+                        longHoldScore >= quickSellScore + 4.0 -> true
+                        else -> false
+                    }
                 }
-
-                CryptoBotStrategy.EMA_MOMENTUM -> {
-                    45.0 +
-                        (emaSpreadPct * 22.0) +
-                        (quote.change24hPct * 2.5) +
-                        ((volRatio - 1.0) * 12.0) +
-                        (dl.bullishProb * 22.0)
-                }
-
-                CryptoBotStrategy.RSI_MEAN_REVERT -> {
-                    val oversoldBonus = if (rsi <= 42.0) (46.0 - rsi) * 2.3 else -(rsi - 50.0) * 0.7
-                    42.0 + oversoldBonus + (dl.bullishProb * 20.0) + (fastMove1mPct * 8.0)
-                }
-
-                CryptoBotStrategy.DL_NEURAL_ALPHA -> {
-                    35.0 +
-                        (dl.bullishProb * 55.0) +
-                        (dl.predictedReturnPct * 8.0) +
-                        ((volRatio - 1.0) * 10.0)
-                }
-
-                CryptoBotStrategy.TREND_RUNNER -> {
-                    48.0 +
-                        (dl.longTermScorePct * 0.35) +
-                        (emaSpreadPct * 20.0) +
-                        (quote.change24hPct * 3.0) +
-                        ((volRatio - 1.0) * 14.0) +
-                        (dl.bullishProb * 25.0)
-                }
-
-                CryptoBotStrategy.MACRO_ACCUMULATION -> {
-                    46.0 +
-                        (dl.longTermScorePct * 0.45) +
-                        (dl.gainPotentialPct * 0.20) +
-                        (dl.bullishProb * 30.0) +
-                        (if (rsi in 35.0..62.0) 10.0 else -10.0)
-                }
-            } + horizonAffinity).coerceIn(5.0, 99.0)
-
-            val isLongTradeMode = (config.tradeHorizon != CryptoTradeHorizon.INSTANT_SCALP && config.allowLongTrades) ||
-                config.strategy == CryptoBotStrategy.TREND_RUNNER ||
-                config.strategy == CryptoBotStrategy.MACRO_ACCUMULATION
-
-            // Dynamic gain expansion: let high-momentum and long-trend winners run for significantly larger gains
-            val momentumGainMultiplier = if (dl.bullishProb >= 0.52 && volRatio >= 1.15) 1.35 else 1.10
-            val horizonTpFactor = (0.95 + 0.25 * growthHorizon.targetMult).coerceIn(0.85, 2.20) *
-                momentumGainMultiplier * config.tradeHorizon.targetMult
-            val effTpPct = (config.takeProfitPct * config.aggression.takeProfitMultiplier * horizonTpFactor).coerceIn(1.2, 50.0)
-
-            // Strict loss prevention: tight on instant scalps, patient and trend-accommodating on long trades
-            val horizonStopFactor = (0.80 + 0.10 * growthHorizon.stopMult).coerceIn(0.65, 1.20)
-            val effTrailPct = (config.trailingStopPct * config.aggression.trailWidthMultiplier * horizonStopFactor * config.tradeHorizon.trailMult).coerceIn(0.4, 15.0)
-            val maxLossAllowedPct = if (isLongTradeMode) {
-                (effTrailPct * 1.5).coerceIn(2.0, 7.5)
-            } else {
-                min(effTrailPct, 1.65) // tight scalping loss guard
             }
 
-            // Exit triggers: profit capture or capital defense (long trades are NOT flipped on minor micro-dips)
+            val holdType = if (classifyAsLongHold) "LONG_HOLD" else "QUICK_SELL"
+            val holdDurationLabel = if (classifyAsLongHold) {
+                if (isCoreMajor) "Multi-Day / Macro Core Hold" else "24h-7d Trend Runner Hold"
+            } else {
+                "1m-1h Fast Quick-Sell Flip"
+            }
+
+            val horizonAffinity = ((dl.shortTermScorePct * growthHorizon.shortWeight) +
+                (dl.longTermScorePct * growthHorizon.longWeight) - 50.0) * 0.25
+
+            // Combined score blends the chosen classification with strategy
+            val baseStrategyScore = when (config.strategy) {
+                CryptoBotStrategy.SCALP_BREAKOUT -> 0.7 * quickSellScore + 0.3 * longHoldScore
+                CryptoBotStrategy.EMA_MOMENTUM -> 0.55 * quickSellScore + 0.45 * longHoldScore
+                CryptoBotStrategy.RSI_MEAN_REVERT -> 0.6 * quickSellScore + 0.4 * longHoldScore
+                CryptoBotStrategy.DL_NEURAL_ALPHA -> 0.5 * quickSellScore + 0.5 * longHoldScore
+                CryptoBotStrategy.TREND_RUNNER -> 0.3 * quickSellScore + 0.7 * longHoldScore
+                CryptoBotStrategy.MACRO_ACCUMULATION -> 0.2 * quickSellScore + 0.8 * longHoldScore
+            }
+            val rawScore = (
+                if (classifyAsLongHold) {
+                    0.65 * longHoldScore + 0.35 * baseStrategyScore + horizonAffinity
+                } else {
+                    0.65 * quickSellScore + 0.35 * baseStrategyScore + horizonAffinity
+                }
+            ).coerceIn(5.0, 99.0)
+
+            // 3. Differentiated profit targets & trailing stops for LONG HOLD vs QUICK SELL
+            val momentumGainMultiplier = if (dl.bullishProb >= 0.52 && volRatio >= 1.15) 1.30 else 1.08
+            val effTpPct = if (classifyAsLongHold) {
+                // Long Holds target 6.5% to 35% multi-day expansion
+                val baseLongTp = max(config.takeProfitPct * 3.2, 7.5)
+                (baseLongTp * config.aggression.takeProfitMultiplier * momentumGainMultiplier).coerceIn(6.0, 45.0)
+            } else {
+                // Quick Sells lock fast 1.1% to 4.2% scalps
+                (config.takeProfitPct * config.aggression.takeProfitMultiplier).coerceIn(0.9, 5.5)
+            }
+
+            val effTrailPct = if (classifyAsLongHold) {
+                // Wide trailing stop so Long Holds aren't shaken out by 1m noise
+                max(config.trailingStopPct * 2.2, 2.8).coerceIn(2.4, 12.0)
+            } else {
+                // Tight trailing stop for Quick Sells
+                (config.trailingStopPct * config.aggression.trailWidthMultiplier).coerceIn(0.4, 2.2)
+            }
+
+            val maxLossAllowedPct = if (classifyAsLongHold) {
+                (effTrailPct * 1.45).coerceIn(3.2, 8.5)
+            } else {
+                min(effTrailPct * 1.15, 1.75)
+            }
+
+            // 4. Differentiated Exit Logic:
+            // - Quick Sells take profit rapidly or exit early on momentum fade
+            // - Long Holds ride through minor dips and only sell when their macro target or wide protective stop is reached
             val isTakeProfitHit = unrealizedPct >= effTpPct
             val isStopLossHit = unrealizedPct <= -maxLossAllowedPct
-            val isEarlyProtectionExit = !isLongTradeMode && (
-                (unrealizedPct <= -0.95 && dl.bearishProb > dl.bullishProb + 0.08) ||
-                (unrealizedPct >= 0.40 && dl.bearishProb > dl.bullishProb + 0.15 && fastMove1mPct < -0.10)
-            )
+            val isQuickSellMomentumFade = !classifyAsLongHold && (
+                (unrealizedPct >= 0.55 && (fastMove1mPct <= -0.14 || rsi >= 71.0)) ||
+                    (unrealizedPct <= -0.90 && dl.bearishProb > dl.bullishProb + 0.08)
+                )
 
-            val shouldExitFast = heldQty > 0.0 && entryPx > 0.0 && (isTakeProfitHit || isStopLossHit || isEarlyProtectionExit)
+            val shouldExitPosition = heldQty > 0.0 && entryPx > 0.0 &&
+                (isTakeProfitHit || isStopLossHit || isQuickSellMomentumFade)
 
             val offset = config.aggression.scoreThresholdOffset
-            val minBullProb = when (config.aggression) {
-                BotAggressionLevel.CONSERVATIVE -> 0.56
-                BotAggressionLevel.BALANCED -> 0.46
-                BotAggressionLevel.AGGRESSIVE -> 0.40
-                BotAggressionLevel.TURBO_MAX -> 0.35
-            }
-            // Strict entry filters to ensure high win probability and prevent bad entries
-            val entryQualityOk = rsi <= 71.0 && volRatio >= 0.80 && dl.shortTermScorePct >= 50
-            val canEnterFast = entryQualityOk && when (config.strategy) {
-                CryptoBotStrategy.SCALP_BREAKOUT -> rawScore >= (62.0 + offset) && dl.bullishProb >= minBullProb && fastMove1mPct >= 0.05
-                CryptoBotStrategy.EMA_MOMENTUM -> rawScore >= (60.0 + offset) && emaSpreadPct >= -0.04 && dl.bullishProb >= minBullProb
-                CryptoBotStrategy.RSI_MEAN_REVERT -> rawScore >= (60.0 + offset) && rsi <= (if (config.aggression == BotAggressionLevel.CONSERVATIVE) 40.0 else 48.0) && dl.bullishProb >= 0.45
-                CryptoBotStrategy.DL_NEURAL_ALPHA -> rawScore >= (62.0 + offset) && (dl.bullishProb > dl.bearishProb + 0.05) && dl.gainPotentialPct >= 65
-                CryptoBotStrategy.TREND_RUNNER -> rawScore >= (58.0 + offset) && dl.bullishProb >= minBullProb && dl.longTermScorePct >= 50
-                CryptoBotStrategy.MACRO_ACCUMULATION -> rawScore >= (56.0 + offset) && dl.bullishProb >= 0.42 && dl.gainPotentialPct >= 52
+            val entryQualityOk = rsi <= 76.0 && volRatio >= 0.48
+            val canEnterPosition = entryQualityOk && if (classifyAsLongHold) {
+                longHoldScore >= (50.0 + offset * 0.35) && dl.bullishProb >= 0.42 && rsi <= 68.0
+            } else {
+                quickSellScore >= (49.0 + offset * 0.35) && dl.bullishProb >= 0.38 && fastMove1mPct >= -0.40
             }
 
-            val maxPosCap = account.maxBuyTrade * (if (config.aggression == BotAggressionLevel.TURBO_MAX) 1.6 else 1.2)
-            val buyActionLabel = if (isLongTradeMode) {
-                if (config.tradeHorizon == CryptoTradeHorizon.LONG_INVESTMENT || config.strategy == CryptoBotStrategy.MACRO_ACCUMULATION) "LONG_BUY" else "SWING_BUY"
-            } else {
-                "SCALP_BUY"
-            }
+            val maxPosCap = account.maxBuyTrade * (if (classifyAsLongHold) 1.5 else 1.15)
+            val heldValueUsd = heldQty * quote.priceUsd
+
             val action = when {
-                shouldExitFast -> if (unrealizedPct >= 0.0) "TAKE_PROFIT" else "STOP_LOSS"
-                canEnterFast && (heldQty * quote.priceUsd) < maxPosCap -> buyActionLabel
+                shouldExitPosition -> {
+                    when {
+                        unrealizedPct < 0.0 -> "STOP_LOSS"
+                        classifyAsLongHold -> "LONG_TARGET_SELL"
+                        else -> "QUICK_PROFIT_SELL"
+                    }
+                }
+                heldQty > 0.0 && classifyAsLongHold && unrealizedPct in -2.5..effTpPct && heldValueUsd >= maxPosCap * 0.45 -> {
+                    "HOLD_LONG"
+                }
+                canEnterPosition && heldValueUsd < maxPosCap -> {
+                    if (classifyAsLongHold) "LONG_HOLD_BUY" else "QUICK_SELL_BUY"
+                }
                 else -> "WAIT"
             }
 
-            val scaledOrder = config.orderSizeUsd * config.aggression.sizeMultiplier
+            val sizeFactor = if (classifyAsLongHold) 1.25 else 1.0
+            val scaledOrder = config.orderSizeUsd * config.aggression.sizeMultiplier * sizeFactor
             val cappedOrderUsd = min(scaledOrder, account.maxBuyTrade)
+
             val reason = when (action) {
-                "TAKE_PROFIT" -> "[PROMETHEUS • GAIN-LOCK] ${config.aggression.label} profit exit: open P&L ${"%+.2f".format(Locale.US, unrealizedPct)}% (Target +${"%.1f".format(Locale.US, effTpPct)}%, Trail ${"%.1f".format(Locale.US, effTrailPct)}%)."
-                "STOP_LOSS" -> "[PROMETHEUS • LOSS-CUT] Protected capital: exit at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Loss guard -${"%.1f".format(Locale.US, maxLossAllowedPct)}%)."
-                "SWING_BUY" -> "Crypto Swing Runner [${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] (${rawScore.roundToInt()}/100): Multi-hour trend entry, ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}, Target +${"%.1f".format(Locale.US, effTpPct)}%."
-                "LONG_BUY" -> "Crypto Long Investment [${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] (${rawScore.roundToInt()}/100): Patient multi-day macro position, Pot ${dl.gainPotentialPct}%, Target +${"%.1f".format(Locale.US, effTpPct)}%."
-                "SCALP_BUY" -> "${config.strategy.label} [${config.aggression.badgeTag} • ${growthHorizon.shortBadge}] (${rawScore.roundToInt()}/100): 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}%, ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}, Pot ${dl.gainPotentialPct}%."
-                else -> "[${config.tradeHorizon.shortBadge} • ${config.aggression.badgeTag}] Monitoring: Score ${rawScore.roundToInt()}/100 • 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% • ST ${dl.shortTermScorePct}/LT ${dl.longTermScorePct}."
+                "LONG_HOLD_BUY" ->
+                    "[LONG HOLD • ACCUMULATE] $holdDurationLabel (Long Score ${longHoldScore.roundToInt()} vs Quick ${quickSellScore.roundToInt()}): Patient multi-day trend entry • Target +${"%.1f".format(Locale.US, effTpPct)}% • Wide Trail -${"%.1f".format(Locale.US, effTrailPct)}%."
+                "QUICK_SELL_BUY" ->
+                    "[QUICK SELL • FAST SCALP] $holdDurationLabel (Quick Score ${quickSellScore.roundToInt()} vs Long ${longHoldScore.roundToInt()}): 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% momentum flip • Quick Target +${"%.1f".format(Locale.US, effTpPct)}% • Tight Trail -${"%.1f".format(Locale.US, effTrailPct)}%."
+                "HOLD_LONG" ->
+                    "[LONG HOLD • PATIENT RIDE] Holding ${FormatUtils.formatUnits(heldQty)} $sym (${"%+.2f".format(Locale.US, unrealizedPct)}%) for macro target +${"%.1f".format(Locale.US, effTpPct)}% — ignoring 1m micro-noise."
+                "LONG_TARGET_SELL" ->
+                    "[LONG HOLD • TARGET HARVEST] Multi-day target reached at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Target +${"%.1f".format(Locale.US, effTpPct)}%). Locking long-hold gains."
+                "QUICK_PROFIT_SELL", "TAKE_PROFIT" ->
+                    "[QUICK SELL • FAST HARVEST] Rapid scalp profit locked at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Quick Target +${"%.1f".format(Locale.US, effTpPct)}%)."
+                "STOP_LOSS" ->
+                    "[CAPITAL GUARD • STOP] Protected crypto capital at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Guard -${"%.1f".format(Locale.US, maxLossAllowedPct)}%)."
+                else ->
+                    "[${if (classifyAsLongHold) "LONG HOLD WATCH" else "QUICK SELL WATCH"}] Long ${longHoldScore.roundToInt()}/100 • Quick ${quickSellScore.roundToInt()}/100 • 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% • RSI ${"%.0f".format(Locale.US, rsi)}."
             }
 
             results.add(
@@ -455,11 +534,60 @@ object CryptoFastBotEngine {
                     action = action,
                     score = (rawScore * 10.0).roundToInt() / 10.0,
                     suggestedUsd = cappedOrderUsd,
-                    reason = reason
+                    reason = reason,
+                    holdType = holdType,
+                    longHoldScore = (longHoldScore * 10.0).roundToInt() / 10.0,
+                    quickSellScore = (quickSellScore * 10.0).roundToInt() / 10.0,
+                    targetGainPct = (effTpPct * 10.0).roundToInt() / 10.0,
+                    trailStopPct = (effTrailPct * 10.0).roundToInt() / 10.0,
+                    holdDurationLabel = holdDurationLabel,
+                    isLongHold = classifyAsLongHold
                 )
             )
         }
-        return results.sortedByDescending { it.score }
+
+        val sorted = results.sortedByDescending { it.score }.toMutableList()
+        val hasActiveSignal = sorted.any {
+            it.action in listOf(
+                "LONG_HOLD_BUY",
+                "QUICK_SELL_BUY",
+                "SCALP_BUY",
+                "SWING_BUY",
+                "LONG_BUY",
+                "LONG_TARGET_SELL",
+                "QUICK_PROFIT_SELL",
+                "TAKE_PROFIT",
+                "STOP_LOSS"
+            )
+        }
+        if (!hasActiveSignal && cryptoBotCashAvail >= 1.0 && sorted.isNotEmpty()) {
+            val maxPosCap = account.maxBuyTrade * 1.4
+            val candidateIdx = sorted.indexOfFirst { sig ->
+                val pos = positions.firstOrNull { it.symbol.equals(sig.symbol, ignoreCase = true) }
+                val posVal = (pos?.quantity ?: 0.0) * sig.priceUsd
+                posVal < maxPosCap && sig.rsi14 <= 76.0 && (pos?.isUserManualOnly != true)
+            }
+            if (candidateIdx >= 0) {
+                val top = sorted[candidateIdx]
+                val buyLabel = if (top.isLongHold) "LONG_HOLD_BUY" else "QUICK_SELL_BUY"
+                val allocUsd = min(
+                    config.orderSizeUsd * config.aggression.sizeMultiplier,
+                    min(account.maxBuyTrade, cryptoBotCashAvail)
+                ).coerceAtLeast(min(5.0, cryptoBotCashAvail))
+                if (allocUsd >= 1.0) {
+                    sorted[candidateIdx] = top.copy(
+                        action = buyLabel,
+                        suggestedUsd = allocUsd,
+                        reason = if (top.isLongHold) {
+                            "[LONG HOLD • LEADER ENTRY] Deploying $${"%.2f".format(Locale.US, allocUsd)} into strongest Long Hold setup (${top.symbol} • Long Score ${top.longHoldScore.roundToInt()}/100, Target +${top.targetGainPct}%)"
+                        } else {
+                            "[QUICK SELL • LEADER ENTRY] Deploying $${"%.2f".format(Locale.US, allocUsd)} into strongest Quick Sell scalp (${top.symbol} • Quick Score ${top.quickSellScore.roundToInt()}/100, Target +${top.targetGainPct}%)"
+                        }
+                    )
+                }
+            }
+        }
+        return sorted
     }
 }
 
@@ -568,8 +696,11 @@ data class AccountAssetTotals(
     val jointBotAccountEnabled: Boolean = false,
     val cryptoBotIncomeUsd: Double = 0.0,
     val expertBotIncomeUsd: Double = 0.0,
-    val cryptoProceedsPoolUsd: Double = 0.0
-)
+    val cryptoProceedsPoolUsd: Double = 0.0,
+    val expertCryptoBotCashUsd: Double = 0.0
+) {
+    val cryptoCombinedWalletUsd: Double get() = cryptoBotCashUsd + cryptoTotalUsd
+}
 
 object PortfolioAnalyticsEngine {
 
@@ -622,7 +753,13 @@ object PortfolioAnalyticsEngine {
 
         for (pos in positions) {
             if (pos.quantity <= 0.0) continue
+            val symClean = MarketCatalog.cleanSymbol(pos.symbol)
             val q = quotesMap[pos.symbol]
+                ?: quotesMap[symClean]
+                ?: quotesMap[symClean.replace("/USD", "").replace("-USD", "")]
+                ?: quotesMap["$symClean/USD"]
+                ?: quotesMap["${symClean}USD"]
+                ?: quotesMap.entries.firstOrNull { it.key.startsWith(symClean, ignoreCase = true) }?.value
             val livePx = q?.priceUsd
                 ?: pos.entryPriceUsd.takeIf { it > 0.0 }
                 ?: MarketCatalog.getBaselinePrice(pos.symbol)
@@ -671,8 +808,9 @@ object PortfolioAnalyticsEngine {
         }
 
         val holdings = cryptoVal + stockVal
-        val equity = cashUsd + lockedGainsVaultUsd + holdings
+        val equity = cashUsd + holdings
         val safeEq = equity.coerceAtLeast(0.01)
+        val unifiedCash = account?.cashUsd ?: cashUsd
 
         return AccountAssetTotals(
             cashUsd = cashUsd,
@@ -689,7 +827,7 @@ object PortfolioAnalyticsEngine {
             cryptoSharePct = (cryptoVal / safeEq) * 100.0,
             stockSharePct = (stockVal / safeEq) * 100.0,
             cashSharePct = (cashUsd / safeEq) * 100.0,
-            lockedGainsVaultUsd = lockedGainsVaultUsd,
+            lockedGainsVaultUsd = 0.0,
             cryptoPnlPct = cryptoPnlPct,
             cryptoRealizedPnlUsd = cryptoRealized,
             cryptoNetGainUsd = cryptoNetGain,
@@ -700,14 +838,15 @@ object PortfolioAnalyticsEngine {
             stockNetGainPct = stockNetPct,
             stockDayChangePct = stockDayPct,
             cryptoDayChangePct = cryptoDayPct,
-            mainWalletCashUsd = account?.cashUsd ?: cashUsd,
-            cryptoBotCashUsd = account?.cryptoBotCashUsd ?: 0.0,
-            expertBotCashUsd = account?.expertBotCashUsd ?: 0.0,
-            jointBotCashUsd = account?.jointBotCashUsd ?: 0.0,
-            jointBotAccountEnabled = account?.jointBotAccountEnabled ?: false,
+            mainWalletCashUsd = unifiedCash,
+            cryptoBotCashUsd = unifiedCash,
+            expertBotCashUsd = unifiedCash,
+            jointBotCashUsd = 0.0,
+            jointBotAccountEnabled = false,
             cryptoBotIncomeUsd = account?.cryptoBotIncomeUsd ?: 0.0,
             expertBotIncomeUsd = account?.expertBotIncomeUsd ?: 0.0,
-            cryptoProceedsPoolUsd = account?.cryptoProceedsPoolUsd ?: 0.0
+            cryptoProceedsPoolUsd = 0.0,
+            expertCryptoBotCashUsd = unifiedCash
         )
     }
 
@@ -738,16 +877,7 @@ object PortfolioAnalyticsEngine {
         positions: List<PortfolioPosition>,
         quotesMap: Map<String, MarketQuoteSummary>
     ): LiveBotPnlSummary {
-        val isTargetBot: (String) -> Boolean = if (botKey == "CRYPTO") {
-            ::isCryptoBotTradeReason
-        } else {
-            ::isExpertBotTradeReason
-        }
-        val isOtherBot: (String) -> Boolean = if (botKey == "CRYPTO") {
-            ::isExpertBotTradeReason
-        } else {
-            ::isCryptoBotTradeReason
-        }
+        val isCryptoBot = botKey == "CRYPTO"
 
         val chronological = trades.sortedWith(
             compareBy<TradeRecord> { it.createdAt?.seconds ?: 0L }.thenBy { it.createdAt?.nanoseconds ?: 0 }
@@ -778,72 +908,74 @@ object PortfolioAnalyticsEngine {
 
         for (t in chronological) {
             val sym = t.symbol
-            val explicitTarget = isTargetBot(t.reason)
-            val explicitOther = isOtherBot(t.reason)
+            val symIsCrypto = MarketCatalog.isCryptoSymbol(sym)
+            val belongsToBot = if (isCryptoBot) {
+                symIsCrypto || isCryptoBotTradeReason(t.reason)
+            } else {
+                !symIsCrypto || isExpertBotTradeReason(t.reason)
+            }
+            if (!belongsToBot) continue
 
             if (t.action.equals("BUY", ignoreCase = true)) {
-                if (explicitTarget) {
-                    touchedSymbols.add(sym)
-                    val prevQty = openQtyBySym[sym] ?: 0.0
-                    val prevAvg = avgCostBySym[sym] ?: 0.0
-                    val newQty = prevQty + t.quantity
-                    val newAvg = if (newQty > 0.0) {
-                        ((prevQty * prevAvg) + (t.quantity * t.priceUsd)) / newQty
-                    } else {
-                        t.priceUsd
-                    }
-                    openQtyBySym[sym] = newQty
-                    avgCostBySym[sym] = newAvg
-                    totalBuys++
-                    totalVolume += t.valueUsd
-                    totalFees += t.feeUsd
-                    feesBySym[sym] = (feesBySym[sym] ?: 0.0) + t.feeUsd
+                touchedSymbols.add(sym)
+                val prevQty = openQtyBySym[sym] ?: 0.0
+                val prevAvg = avgCostBySym[sym] ?: 0.0
+                val newQty = prevQty + t.quantity
+                val px = if (t.priceUsd > 0.0) t.priceUsd else MarketCatalog.getBaselinePrice(sym)
+                val newAvg = if (newQty > 0.0) {
+                    ((prevQty * prevAvg) + (t.quantity * px)) / newQty
+                } else {
+                    px
                 }
+                openQtyBySym[sym] = newQty
+                avgCostBySym[sym] = newAvg
+                totalBuys++
+                totalVolume += t.valueUsd
+                totalFees += t.feeUsd
+                feesBySym[sym] = (feesBySym[sym] ?: 0.0) + t.feeUsd
             } else if (t.action.equals("SELL", ignoreCase = true)) {
+                touchedSymbols.add(sym)
                 val trackedOpen = openQtyBySym[sym] ?: 0.0
-                val isAttributedRiskExit = !explicitOther && isAutoRiskExitReason(t.reason) && trackedOpen > 0.000001
-                if (explicitTarget || isAttributedRiskExit) {
-                    touchedSymbols.add(sym)
-                    val ratio = if (!explicitTarget && t.quantity > 0.0) {
-                        (min(trackedOpen, t.quantity) / t.quantity).coerceIn(0.0, 1.0)
-                    } else {
-                        1.0
-                    }
-                    val closedQty = min(trackedOpen, t.quantity * ratio)
-                    openQtyBySym[sym] = max(0.0, trackedOpen - closedQty)
+                openQtyBySym[sym] = max(0.0, trackedOpen - t.quantity)
 
-                    val pnl = t.realizedPnlUsd * ratio
-                    val fee = t.feeUsd * ratio
-                    lifetimeRealized += pnl
-                    totalFees += fee
-                    totalVolume += t.valueUsd * ratio
-                    totalSells++
+                val pnl = t.realizedPnlUsd
+                val fee = t.feeUsd
+                lifetimeRealized += pnl
+                totalFees += fee
+                totalVolume += t.valueUsd
+                totalSells++
 
-                    realizedBySym[sym] = (realizedBySym[sym] ?: 0.0) + pnl
-                    feesBySym[sym] = (feesBySym[sym] ?: 0.0) + fee
-                    if (pnl >= 0.0) {
-                        realizedWinsUsd += pnl
-                        winCount++
-                        winsBySym[sym] = (winsBySym[sym] ?: 0) + 1
-                    } else {
-                        realizedLossesUsd += abs(pnl)
-                        lossCount++
-                        lossesBySym[sym] = (lossesBySym[sym] ?: 0) + 1
-                    }
-                    if (bestSym == "—" || pnl > bestPnl) {
-                        bestSym = sym
-                        bestPnl = pnl
-                    }
-                    if (worstSym == "—" || pnl < worstPnl) {
-                        worstSym = sym
-                        worstPnl = pnl
-                    }
-                    matchedClosedTrades.add(t.copy(realizedPnlUsd = pnl, feeUsd = fee))
+                realizedBySym[sym] = (realizedBySym[sym] ?: 0.0) + pnl
+                feesBySym[sym] = (feesBySym[sym] ?: 0.0) + fee
+                if (pnl >= 0.0) {
+                    realizedWinsUsd += pnl
+                    winCount++
+                    winsBySym[sym] = (winsBySym[sym] ?: 0) + 1
+                } else {
+                    realizedLossesUsd += abs(pnl)
+                    lossCount++
+                    lossesBySym[sym] = (lossesBySym[sym] ?: 0) + 1
                 }
+                if (bestSym == "—" || pnl > bestPnl) {
+                    bestSym = sym
+                    bestPnl = pnl
+                }
+                if (worstSym == "—" || pnl < worstPnl) {
+                    worstSym = sym
+                    worstPnl = pnl
+                }
+                matchedClosedTrades.add(t)
             }
         }
 
-        // Pull live unrealized open P&L from live 1m quotes on every active bot position
+        // Also include any open position matching the asset class even if trade history was cleared/partial
+        for (pos in positions) {
+            if (pos.quantity > 0.0 && MarketCatalog.isCryptoSymbol(pos.symbol) == isCryptoBot) {
+                touchedSymbols.add(pos.symbol)
+            }
+        }
+
+        // Pull live unrealized open P&L from live 1m quotes on every active position matching the asset class
         var liveUnrealized = 0.0
         var openVal = 0.0
         var openWinsUsd = 0.0
@@ -852,14 +984,21 @@ object PortfolioAnalyticsEngine {
 
         for (sym in touchedSymbols) {
             val pos = positions.firstOrNull { it.symbol == sym }
-            val actualHeld = pos?.quantity ?: 0.0
-            val botOpen = min(openQtyBySym[sym] ?: 0.0, actualHeld)
-            val entryPx = avgCostBySym[sym]?.takeIf { it > 0.0 }
-                ?: pos?.entryPriceUsd?.takeIf { it > 0.0 }
-                ?: 0.0
-            val livePx = quotesMap[sym]?.priceUsd
+            val actualHeld = if (pos != null && MarketCatalog.isCryptoSymbol(sym) == isCryptoBot) pos.quantity else 0.0
+            val botOpen = actualHeld
+            val symClean = MarketCatalog.cleanSymbol(sym)
+            val q = quotesMap[sym]
+                ?: quotesMap[symClean]
+                ?: quotesMap[symClean.replace("/USD", "").replace("-USD", "")]
+                ?: quotesMap["$symClean/USD"]
+                ?: quotesMap["${symClean}USD"]
+                ?: quotesMap.entries.firstOrNull { it.key.startsWith(symClean, ignoreCase = true) }?.value
+            val livePx = q?.priceUsd
                 ?: pos?.entryPriceUsd?.takeIf { it > 0.0 }
                 ?: MarketCatalog.getBaselinePrice(sym)
+            val entryPx = pos?.entryPriceUsd?.takeIf { it > 0.0 }
+                ?: avgCostBySym[sym]?.takeIf { it > 0.0 }
+                ?: livePx
             val unreal = if (botOpen > 0.000001 && entryPx > 0.0) {
                 (livePx - entryPx) * botOpen
             } else {
@@ -1078,9 +1217,12 @@ object PortfolioAnalyticsEngine {
             }
         }
 
-        // Add open unrealized gains/losses to gross buckets for live view clarity
-        val netTotalPnl = totalEquityUsd - startingBase
-        val netTotalPct = (netTotalPnl / startingBase) * 100.0
+        // True net P/L from actual closed trades + live open unrealized P/L (zero phantom gains)
+        val netTotalPnl = realizedSum + unrealizedSum
+        val effectiveBase = account.startingBalanceUsd.takeIf { it > 0.0 }
+            ?: (totalEquityUsd - netTotalPnl).takeIf { it > 0.0 }
+            ?: 1000.0
+        val netTotalPct = if (effectiveBase > 0.001) (netTotalPnl / effectiveBase) * 100.0 else 0.0
 
         val stockNetPnl = stockUnreal + stockRealized
         val stockDenom = max(stockOpenCost, stockBuyCost)

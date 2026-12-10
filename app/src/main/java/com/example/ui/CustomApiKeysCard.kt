@@ -92,6 +92,21 @@ object CustomApiPreferences {
 
     fun getSecondaryAiProvider(ctx: Context) = get(ctx, KEY_SECONDARY_AI_PROVIDER, "gemini_critic")
     fun setSecondaryAiProvider(ctx: Context, provider: String) = save(ctx, KEY_SECONDARY_AI_PROVIDER, provider)
+
+    fun clearAllManualKeys(ctx: Context) {
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_KRAKEN_KEY)
+            .remove(KEY_KRAKEN_SECRET)
+            .remove(KEY_GEMINI_KEY)
+            .remove(KEY_ALPACA_KEY)
+            .remove(KEY_ALPACA_SECRET)
+            .remove(KEY_OPENAI_KEY)
+            .remove(KEY_ANTHROPIC_KEY)
+            .remove(KEY_DEEPSEEK_KEY)
+            .remove(KEY_CUSTOM_KEY)
+            .apply()
+        com.example.data.KrakenExchangeClient.updateManualCredentials("", "")
+    }
 }
 
 @Composable
@@ -323,26 +338,48 @@ fun CustomApiKeysCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            DeskActionButton(
-                label = if (savedFeedback) "AI DEBATE & KEYS SAVED ✓" else "SAVE AI DEBATE & KEYS",
-                bgColor = if (savedFeedback) EmeraldGreen else SeafoamCyan,
-                textColor = Color(0xFF04141C),
-                onClick = {
-                    CustomApiPreferences.setActiveAiProvider(context, activeProvider)
-                    CustomApiPreferences.setDualModelEnabled(context, dualModelEnabled)
-                    CustomApiPreferences.setSecondaryAiProvider(context, secondaryProvider)
-                    CustomApiPreferences.save(context, "custom_gemini_key", geminiKey)
-                    CustomApiPreferences.save(context, "custom_openai_key", openAiKey)
-                    CustomApiPreferences.save(context, "custom_anthropic_key", anthropicKey)
-                    CustomApiPreferences.save(context, "custom_deepseek_key", deepSeekKey)
-                    CustomApiPreferences.save(context, "custom_kraken_key", krakenKey)
-                    CustomApiPreferences.save(context, "custom_kraken_secret", krakenSecret)
-                    savedFeedback = true
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("save_custom_api_keys_button")
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DeskActionButton(
+                    label = if (savedFeedback) "MANUAL TOKENS SAVED ✓" else "SAVE MANUAL TOKENS",
+                    bgColor = if (savedFeedback) EmeraldGreen else SeafoamCyan,
+                    textColor = Color(0xFF04141C),
+                    onClick = {
+                        CustomApiPreferences.setActiveAiProvider(context, activeProvider)
+                        CustomApiPreferences.setDualModelEnabled(context, dualModelEnabled)
+                        CustomApiPreferences.setSecondaryAiProvider(context, secondaryProvider)
+                        CustomApiPreferences.save(context, "custom_gemini_key", geminiKey)
+                        CustomApiPreferences.save(context, "custom_openai_key", openAiKey)
+                        CustomApiPreferences.save(context, "custom_anthropic_key", anthropicKey)
+                        CustomApiPreferences.save(context, "custom_deepseek_key", deepSeekKey)
+                        CustomApiPreferences.save(context, "custom_kraken_key", krakenKey)
+                        CustomApiPreferences.save(context, "custom_kraken_secret", krakenSecret)
+                        com.example.data.KrakenExchangeClient.updateManualCredentials(krakenKey, krakenSecret)
+                        savedFeedback = true
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_custom_api_keys_button")
+                )
+                DeskActionButton(
+                    label = "CLEAR TOKENS",
+                    bgColor = Color(0xFF3E1822),
+                    textColor = Color(0xFFFF8A80),
+                    onClick = {
+                        CustomApiPreferences.clearAllManualKeys(context)
+                        krakenKey = ""
+                        krakenSecret = ""
+                        geminiKey = ""
+                        openAiKey = ""
+                        anthropicKey = ""
+                        deepSeekKey = ""
+                        savedFeedback = false
+                    },
+                    modifier = Modifier.testTag("clear_custom_api_keys_button")
+                )
+            }
         }
     }
 }

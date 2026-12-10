@@ -90,7 +90,8 @@ fun WebullWatchlistScreen(
     onOpenStockWindow: (String) -> Unit,
     onAddSymbol: (String) -> Unit,
     onRemoveSymbol: (String) -> Unit,
-    onOpenBrowseMarkets: (String) -> Unit = {}
+    onOpenBrowseMarkets: (String) -> Unit = {},
+    onBuySymbol: (String) -> Unit = {}
 ) {
     var segment by remember { mutableStateOf(WatchlistSegment.ALL_SPLIT) }
     var sortOption by remember { mutableStateOf(WatchlistSortOption.DEFAULT) }
@@ -158,7 +159,7 @@ fun WebullWatchlistScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "WATCHLIST • LIVE 1M",
+                                    text = "WATCHLIST • LIVE 30S",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SnowTextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -442,6 +443,7 @@ fun WebullWatchlistScreen(
                             displayCurrency = displayCurrency,
                             fxRates = fxRates,
                             onClick = { onOpenStockWindow(pos.symbol) },
+                            onBuy = { onBuySymbol(pos.symbol) },
                             onRemove = { onRemoveSymbol(pos.symbol) }
                         )
                     }
@@ -480,6 +482,7 @@ fun WebullWatchlistScreen(
                             displayCurrency = displayCurrency,
                             fxRates = fxRates,
                             onClick = { onOpenStockWindow(pos.symbol) },
+                            onBuy = { onBuySymbol(pos.symbol) },
                             onRemove = { onRemoveSymbol(pos.symbol) }
                         )
                     }
@@ -564,27 +567,31 @@ private fun WebullWatchlistTableHeader() {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(OceanBgInput)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .background(OceanBgCardAlt)
+            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Symbol / Exch",
+            text = "ASSET",
             style = MaterialTheme.typography.labelSmall,
             color = SlateTextSecondary,
+            fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.weight(1.35f)
         )
         Text(
-            text = "1m Chart",
+            text = "TREND (30S)",
             style = MaterialTheme.typography.labelSmall,
             color = SlateTextSecondary,
+            fontWeight = FontWeight.ExtraBold,
             textAlign = TextAlign.Center,
             modifier = Modifier.weight(0.9f)
         )
         Text(
-            text = "Last / % Chg",
+            text = "PRICE / 24H % • TRADE",
             style = MaterialTheme.typography.labelSmall,
             color = SlateTextSecondary,
+            fontWeight = FontWeight.ExtraBold,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1.1f)
         )
@@ -599,6 +606,7 @@ private fun WebullWatchlistRow(
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     onClick: () -> Unit,
+    onBuy: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     val sym = position.symbol
@@ -727,10 +735,29 @@ private fun WebullWatchlistRow(
                         }
                     }
 
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(EmeraldGreen)
+                            .clickable { onBuy() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("watchlist_buy_$sym")
+                    ) {
+                        Text(
+                            text = "BUY",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color(0xFF04141C),
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
                     IconButton(
                         onClick = onRemove,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("watchlist_remove_$sym")
                     ) {
                         Icon(

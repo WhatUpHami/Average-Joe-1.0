@@ -135,16 +135,21 @@ test("UserAccount: owner create, partial update, cross-user denial, and shadow f
     })
   );
 
-  // Separate bot accounts + joint account toggle + separate bot incomes
+  // Unified wallet & reset to zero (startingBalanceUsd = 0.0) + AI control fields
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
-      jointBotAccountEnabled: true,
+      cashUsd: 0.0,
+      startingBalanceUsd: 0.0,
+      dailyStartEquityUsd: 0.0,
+      customPaperCashUsd: 0.0,
+      aiBotStartingBalanceUsd: 0.0,
       cryptoBotCashUsd: 0.0,
       expertBotCashUsd: 0.0,
-      jointBotCashUsd: 400.0,
-      cryptoBotIncomeUsd: 35.5,
-      expertBotIncomeUsd: -12.25,
-      cryptoProceedsPoolUsd: 150.0,
+      expertCryptoBotCashUsd: 0.0,
+      jointBotCashUsd: 0.0,
+      vaultReservePct: 0.0,
+      aiAssessmentEnabled: true,
+      aiFullControlEnabled: true,
       updatedAt: new Date(Date.now() - 1000),
     })
   );

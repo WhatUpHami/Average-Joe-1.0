@@ -95,14 +95,15 @@ fun InvestAndPerformanceScreen(
         cryptoSharePct = 0.0,
         stockSharePct = 0.0,
         cashSharePct = 100.0
-    )
+    ),
+    onResetPortfolioAndWallet: ((Double) -> Unit)? = null
 ) {
     val displayCurrency = remember(account.displayCurrency) {
         SupportedCurrency.fromCode(account.displayCurrency)
     }
 
-    var activeSubTab by remember { mutableStateOf("HOLDINGS") } // HOLDINGS or PERF
-    var holdingsFilter by remember { mutableStateOf("ALL") } // ALL, CRYPTO, STOCKS, GAINS, LOSSES, TECH & AI, ETFS
+    var activeSubTab by remember { mutableStateOf("CURRENT_INVESTMENTS") } // CURRENT_INVESTMENTS, HOLDINGS, or PERF
+    var holdingsFilter by remember { mutableStateOf("ALL") } // ALL, AI BOT, PERSONAL, CRYPTO, STOCKS, GAINS, LOSSES, TECH & AI, ETFS
     var selectedPnlInterval by remember { mutableStateOf(PnlViewInterval.LIVE) }
     var selectedPnlFilter by remember { mutableStateOf("ALL") }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
@@ -123,6 +124,8 @@ fun InvestAndPerformanceScreen(
             val px = quotesMap[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
             val pnl = (px - pos.entryPriceUsd) * pos.quantity
             when (holdingsFilter) {
+                "AI BOT" -> !pos.isUserManualOnly
+                "PERSONAL" -> pos.isUserManualOnly
                 "CRYPTO" -> MarketCatalog.isCryptoSymbol(pos.symbol)
                 "STOCKS" -> !MarketCatalog.isCryptoSymbol(pos.symbol)
                 "GAINS" -> pnl >= 0.0
@@ -154,11 +157,19 @@ fun InvestAndPerformanceScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        // Sub-tab switcher: 1M HOLDINGS | PERF & LOGS
+        // Sub-tab switcher: CURRENT INVESTMENTS | 1M HOLDINGS | PERF & LOGS
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            DeskActionButton(
+                label = "CURRENT (${heldPositions.size})",
+                bgColor = if (activeSubTab == "CURRENT_INVESTMENTS") IndigoPrimary else OceanBgCardAlt,
+                onClick = { activeSubTab = "CURRENT_INVESTMENTS" },
+                modifier = Modifier
+                    .weight(1.1f)
+                    .testTag("invest_subtab_current_investments")
+            )
             DeskActionButton(
                 label = "1M HOLDINGS (${heldPositions.size})",
                 bgColor = if (activeSubTab == "HOLDINGS") IndigoPrimary else OceanBgCardAlt,
@@ -179,7 +190,7 @@ fun InvestAndPerformanceScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (activeSubTab == "HOLDINGS") {
+        if (activeSubTab == "CURRENT_INVESTMENTS" || activeSubTab == "HOLDINGS") {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -201,12 +212,16 @@ fun InvestAndPerformanceScreen(
                             ) {
                                 Column {
                                     Text(
-                                        text = "MY INVESTMENTS • 1-MIN CANDLE TRACKER",
+                                        text = if (activeSubTab == "CURRENT_INVESTMENTS") {
+                                            "CURRENT INVESTMENTS PORTFOLIO • LIVE POSITIONS"
+                                        } else {
+                                            "MY INVESTMENTS • 1-MIN CANDLE TRACKER"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = SeafoamCyan
                                     )
                                     Text(
-                                        text = "Next 1m candle pull in %02d:%02d".format(minsLeft, secsLeft),
+                                        text = "Unified Account Cash: ${FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates)} • Next 1m candle in %02d:%02d".format(minsLeft, secsLeft),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SlateTextSecondary
                                     )
@@ -222,14 +237,6 @@ fun InvestAndPerformanceScreen(
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
-
-                            AccountAssetSplitBanner(
-                                assetTotals = assetTotals,
-                                displayCurrency = displayCurrency,
-                                fxRates = fxRates
-                            )
-
-                            Spacer(modifier = Modifier.height(8.dp))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -281,7 +288,7 @@ fun InvestAndPerformanceScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val filters = listOf("ALL", "CRYPTO", "STOCKS", "GAINS", "LOSSES", "TECH & AI", "ETFS")
+                                val filters = listOf("ALL", "AI BOT", "PERSONAL", "CRYPTO", "STOCKS", "GAINS", "LOSSES", "TECH & AI", "ETFS")
                                 for (f in filters) {
                                     Box(
                                         modifier = Modifier

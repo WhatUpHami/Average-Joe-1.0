@@ -104,7 +104,11 @@ fun StockDetailWindowDialog(
         sellAll: Boolean
     ) -> Unit)? = null,
     onSellPercentage: ((percent: Double) -> Unit)? = null,
-    onSetTargetGain: ((pct: Double) -> Unit)? = null
+    onSetTargetGain: ((pct: Double) -> Unit)? = null,
+    onArmTrailingStop: ((Double) -> Unit)? = null,
+    onDisarmTrailingStop: (() -> Unit)? = null,
+    onToggleUserManualOnly: (() -> Unit)? = null,
+    onToggleAiBotWatchlist: (() -> Unit)? = null
 ) {
     val asset = remember(symbol) { MarketCatalog.findAsset(symbol) }
     val livePrice = quote?.priceUsd ?: position?.entryPriceUsd?.takeIf { it > 0.0 }
@@ -117,12 +121,17 @@ fun StockDetailWindowDialog(
     val entryPriceUsd = if ((position?.quantity ?: 0.0) > 0.0) (position?.entryPriceUsd ?: 0.0) else 0.0
     val textMeasurer = rememberTextMeasurer()
 
-    // 0 = LIVE 1M (recent 60m candles zoom), 1 = FULL SESSION + POST (all 1-minute candles)
+    var activeSubpageTab by remember { mutableIntStateOf(0) } // 0 = Chart & AI, 1 = Buy & Sell Desk
     var chartMode by remember { mutableIntStateOf(0) }
     var useCandles by remember(symbol) { mutableStateOf(true) }
     var scrubIdx by remember { mutableStateOf<Int?>(null) }
     var selectedFracStr by remember { mutableStateOf("0.25") }
+    var customBuyCashInput by remember { mutableStateOf("50") }
     var sellPercentInput by remember { mutableStateOf("50") }
+    var trailingPctInput by remember(position?.trailingPct) {
+        val initial = if ((position?.trailingPct ?: 0.0) > 0.0) "%.1f".format(position?.trailingPct ?: 0.0) else "2.0"
+        mutableStateOf(initial)
+    }
     var targetGainInput by remember(position?.targetGainPct) {
         val initial = if ((position?.targetGainPct ?: 0.0) > 0.0) {
             "%.1f".format(position?.targetGainPct ?: 0.0)
@@ -275,7 +284,109 @@ fun StockDetailWindowDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Live Price vs Post / Past Reference Cards
+                // 1. Noticeable Shares Owned Card (Immediately reveals exact share count or 0)
+                val heldShares = position?.quantity ?: 0.0
+                val isHoldingShares = heldShares > 0.000001
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isHoldingShares) EmeraldGreen.copy(alpha = 0.16f) else OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = if (isHoldingShares) EmeraldGreen.copy(alpha = 0.8f) else OceanBorderSubtle,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .testTag("stock_detail_shares_owned_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val unitWord = if (MarketCatalog.isCryptoSymbol(symbol)) "UNITS" else "SHARES"
+                            Text(
+                                text = if (isHoldingShares) "YOU OWN: ${FormatUtils.formatUnits(heldShares)} $unitWord" else "YOU OWN: NONE (0 $unitWord)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isHoldingShares) EmeraldGreen else SeafoamCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isHoldingShares) {
+                                val curVal = heldShares * livePrice
+                                val pnlUsd = (livePrice - entryPriceUsd) * heldShares
+                                val pnlPct = if (entryPriceUsd > 0.0) ((livePrice - entryPriceUsd) / entryPriceUsd) * 100.0 else 0.0
+                                Text(
+                                    text = "Value: ${FormatUtils.formatCurrency(curVal, displayCurrency, fxRates)} • Avg Cost: ${FormatUtils.formatPriceUsd(entryPriceUsd)} • P/L: ${"%+.2f".format(pnlUsd)} (${"%+.1f".format(pnlPct)}%)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (pnlUsd >= 0) EmeraldGreen else CoralRed,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = "0 shares currently held • Switch to Buy & Sell Desk to enter",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 2. Subpage Tabs (Clean separation between Chart View and Dedicated Buy & Sell Desk)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OceanBgInput)
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (activeSubpageTab == 0) IndigoPrimary else OceanBgInput)
+                            .clickable { activeSubpageTab = 0 }
+                            .padding(vertical = 8.dp)
+                            .testTag("stock_tab_chart_ai"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "📊 LIVE CHART & AI",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (activeSubpageTab == 0) SnowTextPrimary else SlateTextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (activeSubpageTab == 1) IndigoPrimary else OceanBgInput)
+                            .clickable { activeSubpageTab = 1 }
+                            .padding(vertical = 8.dp)
+                            .testTag("stock_tab_buy_sell_desk"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "⚡ BUY & SELL DESK",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (activeSubpageTab == 1) SeafoamCyan else SlateTextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (activeSubpageTab == 0) {
+                    // Live Price vs Post / Past Reference Cards
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -700,7 +811,214 @@ fun StockDetailWindowDialog(
                     position = position
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                DeskActionButton(
+                    label = "⚡ OPEN BUY & SELL DESK",
+                    bgColor = SeafoamCyan,
+                    textColor = Color(0xFF04141C),
+                    onClick = { activeSubpageTab = 1 },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                )
+            } else {
+                // TAB 1: DEDICATED CLUTTER-FREE BUY & SELL DESK
+
+                // 1. User-Owned Portfolio Guard Toggle (Untracked by AI)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "USER-OWNED PORTFOLIO (AI HANDS-OFF)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (position?.isUserManualOnly == true) EmeraldGreen else SeafoamCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (position?.isUserManualOnly == true)
+                                    "Protected: AI bots CANNOT trade or sell this holding (analyzed only)."
+                                else
+                                    "Standard: AI bots and auto-trading can manage positions on this asset.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                        }
+                        if (onToggleUserManualOnly != null) {
+                            androidx.compose.material3.Switch(
+                                checked = position?.isUserManualOnly ?: false,
+                                onCheckedChange = { onToggleUserManualOnly() }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 2. Watchlist Auto-Trade Toggle
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI BOTS WATCHLIST AUTO-TRADE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (position?.aiBotWatchlistEnabled == true)
+                                    "Active: AI bots prioritize auto buying & selling setups on this asset."
+                                else
+                                    "Inactive: AI bots do not automatically target this symbol from watchlist.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                        }
+                        if (onToggleAiBotWatchlist != null) {
+                            androidx.compose.material3.Switch(
+                                checked = position?.aiBotWatchlistEnabled ?: false,
+                                onCheckedChange = { onToggleAiBotWatchlist() }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 3. Trailing Stops Desk Under Individual Stock
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (position?.trailingArmed == true) SeafoamCyan else OceanBorderSubtle,
+                            RoundedCornerShape(12.dp)
+                        )
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "TRAILING STOPS DESK",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val isArmed = position?.trailingArmed == true
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isArmed) SeafoamCyan.copy(alpha = 0.2f) else OceanBgCardAlt)
+                                    .border(1.dp, if (isArmed) SeafoamCyan else SlateTextSecondary, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isArmed) "ARMED (-${"%.1f".format(position?.trailingPct ?: 2.0)}%)" else "UNARMED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isArmed) SeafoamCyan else SlateTextSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Presets:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                            for (trailOpt in listOf("1.0", "1.5", "2.0", "3.0", "5.0")) {
+                                val isSel = trailingPctInput == trailOpt
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isSel) SeafoamCyan else OceanBgCardAlt)
+                                        .clickable { trailingPctInput = trailOpt }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "-$trailOpt%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSel) Color(0xFF04141C) else SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        val effTrailPct = trailingPctInput.toDoubleOrNull() ?: 2.0
+                        val trigPrice = livePrice * (1.0 - (effTrailPct / 100.0))
+                        Text(
+                            text = "Current Trigger Price: ${FormatUtils.formatPriceUsd(trigPrice)} (Ratchet up with new highs)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HoneyAmber
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DeskActionButton(
+                                label = "ARM TRAILING STOP (-${trailingPctInput}%)",
+                                bgColor = SeafoamCyan,
+                                textColor = Color(0xFF04141C),
+                                onClick = {
+                                    val p = trailingPctInput.toDoubleOrNull() ?: 2.0
+                                    onArmTrailingStop?.invoke(p)
+                                },
+                                modifier = Modifier.weight(1.5f)
+                            )
+                            if (position?.trailingArmed == true) {
+                                DeskActionButton(
+                                    label = "DISARM",
+                                    bgColor = CoralRed.copy(alpha = 0.85f),
+                                    onClick = { onDisarmTrailingStop?.invoke() },
+                                    modifier = Modifier.weight(0.8f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Fractional Share Selector Pills
                 Row(
@@ -1173,6 +1491,7 @@ fun StockDetailWindowDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

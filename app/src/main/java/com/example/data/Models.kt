@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 @Keep
@@ -12,14 +13,14 @@ data class UserAccount(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayCurrency: String = "USD",
-    val cashUsd: Double = 1000.0,
+    val cashUsd: Double = 0.0,
     val cashEur: Double = 0.0,
     val cashGbp: Double = 0.0,
     val cashJpy: Double = 0.0,
     val cashCad: Double = 0.0,
     val lockedGainsVaultUsd: Double = 0.0,
-    val startingBalanceUsd: Double = 1000.0,
-    val dailyStartEquityUsd: Double = 1000.0,
+    val startingBalanceUsd: Double = 0.0,
+    val dailyStartEquityUsd: Double = 0.0,
     val dailyDate: String = "2026-12-04",
     val minConfidence: Double = 0.62,
     val minRrRatio: Double = 1.35,
@@ -40,10 +41,18 @@ data class UserAccount(
     val jointBotAccountEnabled: Boolean = false,
     val cryptoBotCashUsd: Double = 0.0,
     val expertBotCashUsd: Double = 0.0,
+    val expertCryptoBotCashUsd: Double = 0.0,
+    val aiBotStartingBalanceUsd: Double = 0.0,
     val jointBotCashUsd: Double = 0.0,
     val cryptoBotIncomeUsd: Double = 0.0,
     val expertBotIncomeUsd: Double = 0.0,
     val cryptoProceedsPoolUsd: Double = 0.0,
+    val vaultReservePct: Double = 60.0,
+    val customPaperCashUsd: Double = 0.0,
+    val outsideSavingsAccountName: String = "",
+    val outsideSavingsTransferMethod: String = "Bank / Venmo",
+    val aiAssessmentEnabled: Boolean = true,
+    val aiFullControlEnabled: Boolean = false,
     val cryptoBotLiveRealMoney: Boolean = false,
     val expertBotLiveRealMoney: Boolean = false,
     val masterLiveRealMoney: Boolean = false,
@@ -69,6 +78,10 @@ data class PortfolioPosition(
     val trailingPct: Double = 2.0,
     val trailingHwmUsd: Double = 0.0,
     val trailingTriggerUsd: Double = 0.0,
+    @get:PropertyName("isUserManualOnly")
+    @PropertyName("isUserManualOnly")
+    val isUserManualOnly: Boolean = false,
+    val aiBotWatchlistEnabled: Boolean = false,
     val aiAction: String = "WAIT",
     val aiConfidence: Double = 0.0,
     val aiRiskPct: Double = 2.5,

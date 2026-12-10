@@ -244,14 +244,14 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 val payload = mapOf(
                     "userId" to uid,
                     "displayCurrency" to "USD",
-                    "cashUsd" to 1000.0,
+                    "cashUsd" to 0.0,
                     "cashEur" to 0.0,
                     "cashGbp" to 0.0,
                     "cashJpy" to 0.0,
                     "cashCad" to 0.0,
                     "lockedGainsVaultUsd" to 0.0,
-                    "startingBalanceUsd" to 1000.0,
-                    "dailyStartEquityUsd" to 1000.0,
+                    "startingBalanceUsd" to 0.0,
+                    "dailyStartEquityUsd" to 0.0,
                     "dailyDate" to todayDate.take(20).padEnd(8, '0'),
                     "minConfidence" to 0.62,
                     "minRrRatio" to 1.35,
@@ -272,10 +272,18 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                     "jointBotAccountEnabled" to false,
                     "cryptoBotCashUsd" to 0.0,
                     "expertBotCashUsd" to 0.0,
+                    "expertCryptoBotCashUsd" to 0.0,
+                    "aiBotStartingBalanceUsd" to 0.0,
                     "jointBotCashUsd" to 0.0,
                     "cryptoBotIncomeUsd" to 0.0,
                     "expertBotIncomeUsd" to 0.0,
                     "cryptoProceedsPoolUsd" to 0.0,
+                    "vaultReservePct" to 60.0,
+                    "customPaperCashUsd" to 0.0,
+                    "outsideSavingsAccountName" to "",
+                    "outsideSavingsTransferMethod" to "Bank / Venmo",
+                    "aiAssessmentEnabled" to true,
+                    "aiFullControlEnabled" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -293,31 +301,40 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 }
 
                 logEquityPoint(
-                    equityUsd = 1000.0,
-                    cashUsd = 1000.0,
+                    equityUsd = 0.0,
+                    cashUsd = 0.0,
                     holdingsUsd = 0.0,
                     timeLabel = "Initial"
                 )
             } else {
-                val existingAcc = snap.toObject(UserAccount::class.java)
-                if (existingAcc != null &&
-                    (existingAcc.cryptoBotCashUsd > 0.0 ||
-                        existingAcc.expertBotCashUsd > 0.0 ||
-                        existingAcc.jointBotCashUsd > 0.0 ||
-                        existingAcc.cryptoProceedsPoolUsd > 0.0)
+                val legacyCryptoCash = snap.getDouble("cryptoBotCashUsd") ?: 0.0
+                val legacyExpertCash = snap.getDouble("expertBotCashUsd") ?: 0.0
+                val legacyExpertCryptoCash = snap.getDouble("expertCryptoBotCashUsd") ?: 0.0
+                val legacyJointCash = snap.getDouble("jointBotCashUsd") ?: 0.0
+                val legacyVaultUsd = snap.getDouble("lockedGainsVaultUsd") ?: 0.0
+                val legacyVaultPct = snap.getDouble("vaultReservePct") ?: 0.0
+                val legacyEur = snap.getDouble("cashEur") ?: 0.0
+                val legacyGbp = snap.getDouble("cashGbp") ?: 0.0
+                val legacyJpy = snap.getDouble("cashJpy") ?: 0.0
+                val legacyCad = snap.getDouble("cashCad") ?: 0.0
+                if (legacyCryptoCash != 0.0 || legacyExpertCash != 0.0 || legacyExpertCryptoCash != 0.0 ||
+                    legacyJointCash != 0.0 || legacyVaultUsd != 0.0 || legacyVaultPct != 0.0 ||
+                    legacyEur != 0.0 || legacyGbp != 0.0 || legacyJpy != 0.0 || legacyCad != 0.0
                 ) {
-                    val consolidatedCash = existingAcc.cashUsd +
-                        existingAcc.cryptoBotCashUsd +
-                        existingAcc.expertBotCashUsd +
-                        existingAcc.jointBotCashUsd
+                    val currentCash = snap.getDouble("cashUsd") ?: 0.0
                     userRef.update(
                         mapOf(
-                            "cashUsd" to consolidatedCash,
+                            "cashUsd" to currentCash,
+                            "cashEur" to 0.0,
+                            "cashGbp" to 0.0,
+                            "cashJpy" to 0.0,
+                            "cashCad" to 0.0,
                             "cryptoBotCashUsd" to 0.0,
                             "expertBotCashUsd" to 0.0,
+                            "expertCryptoBotCashUsd" to 0.0,
                             "jointBotCashUsd" to 0.0,
-                            "jointBotAccountEnabled" to false,
-                            "cryptoProceedsPoolUsd" to 0.0,
+                            "lockedGainsVaultUsd" to 0.0,
+                            "vaultReservePct" to 0.0,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -328,6 +345,86 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllPositions(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        var docPath = "users/$uid/positions"
+        return try {
+            val posSnap = db.collection("users").document(uid).collection("positions").get().await()
+            for (doc in posSnap.documents) {
+                docPath = doc.reference.path
+                doc.reference.update(
+                    mapOf(
+                        "quantity" to 0.0,
+                        "entryPriceUsd" to 0.0,
+                        "trailingArmed" to false,
+                        "trailingHwmUsd" to 0.0,
+                        "trailingTriggerUsd" to 0.0,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun purgePaperDataForLiveMode(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        var docPath = "users/$uid"
+        return try {
+            val userRef = db.collection("users").document(uid)
+            docPath = userRef.path
+            userRef.update(
+                mapOf(
+                    "cashUsd" to 0.0,
+                    "cashEur" to 0.0,
+                    "cashGbp" to 0.0,
+                    "cashJpy" to 0.0,
+                    "cashCad" to 0.0,
+                    "cryptoBotCashUsd" to 0.0,
+                    "expertBotCashUsd" to 0.0,
+                    "expertCryptoBotCashUsd" to 0.0,
+                    "jointBotCashUsd" to 0.0,
+                    "cryptoProceedsPoolUsd" to 0.0,
+                    "startingBalanceUsd" to 0.0,
+                    "dailyStartEquityUsd" to 0.0,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val posSnap = userRef.collection("positions").get().await()
+            for (doc in posSnap.documents) {
+                doc.reference.update(
+                    mapOf(
+                        "quantity" to 0.0,
+                        "entryPriceUsd" to 0.0,
+                        "trailingArmed" to false,
+                        "trailingHwmUsd" to 0.0,
+                        "trailingTriggerUsd" to 0.0,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val tradesSnap = userRef.collection("trades").whereEqualTo("mode", "PAPER").get().await()
+            for (doc in tradesSnap.documents) {
+                doc.reference.delete().await()
+            }
+
+            clearEquityHistory()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -589,6 +686,40 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun clearEquityHistory(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val collPath = "users/$uid/equity"
+        return try {
+            val docs = db.collection("users").document(uid).collection("equity").get().await()
+            for (doc in docs) {
+                doc.reference.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, collPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllTrades(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val collPath = "users/$uid/trades"
+        return try {
+            val docs = db.collection("users").document(uid).collection("trades").get().await()
+            for (doc in docs) {
+                doc.reference.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, collPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun fetchAccountOnce(): UserAccount? {
         return try {
             val uid = requireUserId()
@@ -723,6 +854,23 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             emptyList()
+        }
+    }
+
+    suspend fun flushPendingWritesToGoogleAccount(): Result<Unit> {
+        return try {
+            val uid = auth.currentUser?.uid
+            if (!uid.isNullOrBlank()) {
+                db.collection("users").document(uid)
+                    .update(mapOf("updatedAt" to FieldValue.serverTimestamp()))
+                    .await()
+            }
+            db.waitForPendingWrites().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

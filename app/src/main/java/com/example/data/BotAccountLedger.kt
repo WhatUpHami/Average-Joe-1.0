@@ -1,13 +1,13 @@
 package com.example.data
 
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class BotFundingSource(val label: String) {
-    DESK("Main Wallet"),
+    DESK("Unified Wallet"),
     CRYPTO_BOT("Crypto Bot"),
-    EXPERT_BOT("Expert Bot")
+    EXPERT_BOT("Expert Bot"),
+    EXPERT_CRYPTO_BOT("Expert Crypto Bot")
 }
 
 data class BotFundingAvailability(
@@ -22,83 +22,37 @@ object BotAccountLedger {
     fun round2(value: Double): Double = (value * 100.0).roundToInt() / 100.0
 
     fun resolveSourceBot(reason: String): BotFundingSource {
+        val isCrypto = reason.contains("CRYPTO", ignoreCase = true)
         return when {
+            PortfolioAnalyticsEngine.isExpertBotTradeReason(reason) && isCrypto -> BotFundingSource.EXPERT_CRYPTO_BOT
             PortfolioAnalyticsEngine.isCryptoBotTradeReason(reason) -> BotFundingSource.CRYPTO_BOT
             PortfolioAnalyticsEngine.isExpertBotTradeReason(reason) -> BotFundingSource.EXPERT_BOT
             else -> BotFundingSource.DESK
         }
     }
 
+    /**
+     * Single unified tradable cash pool (`account.cashUsd`).
+     * Segregated phantom bot wallets are never added on top of `cashUsd`.
+     */
     fun totalTradableUsdIncludingBots(account: UserAccount): Double {
-        return max(
-            0.0,
-            account.cashUsd + account.cryptoBotCashUsd + account.expertBotCashUsd + account.jointBotCashUsd
-        )
+        return max(0.0, account.cashUsd)
     }
 
     fun computeFundingAvailability(
         account: UserAccount,
         source: BotFundingSource
     ): BotFundingAvailability {
-        return when (source) {
-            BotFundingSource.CRYPTO_BOT -> {
-                if (account.cryptoBotCashUsd > 0.0) {
-                    BotFundingAvailability(
-                        activePoolUsd = account.cryptoBotCashUsd,
-                        nonCryptoUsd = 0.0,
-                        cryptoBackedUsd = account.cryptoBotCashUsd,
-                        usingFallbackMainCash = false,
-                        sourceLabel = "Crypto Bot Wallet ($${round2(account.cryptoBotCashUsd)})"
-                    )
-                } else {
-                    // Fallback to main cash if segregated bot wallet is not yet funded
-                    val fallback = account.cashUsd
-                    BotFundingAvailability(
-                        activePoolUsd = fallback,
-                        nonCryptoUsd = fallback,
-                        cryptoBackedUsd = 0.0,
-                        usingFallbackMainCash = true,
-                        sourceLabel = "Main Cash (Fallback)"
-                    )
-                }
-            }
-            BotFundingSource.EXPERT_BOT -> {
-                if (account.expertBotCashUsd > 0.0) {
-                    BotFundingAvailability(
-                        activePoolUsd = account.expertBotCashUsd,
-                        nonCryptoUsd = account.expertBotCashUsd,
-                        cryptoBackedUsd = account.expertBotCashUsd,
-                        usingFallbackMainCash = false,
-                        sourceLabel = "Expert Bot Wallet ($${round2(account.expertBotCashUsd)})"
-                    )
-                } else {
-                    // Fallback to main cash if segregated bot wallet is not yet funded
-                    val fallback = account.cashUsd
-                    BotFundingAvailability(
-                        activePoolUsd = fallback,
-                        nonCryptoUsd = fallback,
-                        cryptoBackedUsd = 0.0,
-                        usingFallbackMainCash = true,
-                        sourceLabel = "Main Cash (Fallback)"
-                    )
-                }
-            }
-            BotFundingSource.DESK -> {
-                BotFundingAvailability(
-                    activePoolUsd = account.cashUsd,
-                    nonCryptoUsd = account.cashUsd,
-                    cryptoBackedUsd = 0.0,
-                    usingFallbackMainCash = false,
-                    sourceLabel = "Main Wallet ($${round2(account.cashUsd)})"
-                )
-            }
-        }
+        val pool = max(0.0, account.cashUsd)
+        return BotFundingAvailability(
+            activePoolUsd = pool,
+            nonCryptoUsd = pool,
+            cryptoBackedUsd = pool,
+            usingFallbackMainCash = false,
+            sourceLabel = "${source.label} • Wallet Cash ($${round2(pool)})"
+        )
     }
 
-    /**
-     * Segregated cash per bot pool. If the bot has dedicated funds in its wallet,
-     * only that wallet's cash is tradable. If empty, falls back to main desk cash.
-     */
     fun allowedUsdForBuy(
         account: UserAccount,
         source: BotFundingSource,
@@ -110,8 +64,8 @@ object BotAccountLedger {
     }
 
     /**
-     * Debits buy orders from the specific bot's segregated wallet, isolating
-     * capital so Crypto Bot and Expert Bot never deplete each other's funds.
+     * Debits buy orders directly from the single unified `account.cashUsd` wallet
+     * and keeps legacy segregated fields zeroed so phantom balances never accumulate.
      */
     fun applyBuyDebit(
         account: UserAccount,
@@ -120,51 +74,28 @@ object BotAccountLedger {
         isStockPurchase: Boolean
     ): Pair<UserAccount, Map<String, Any>> {
         val debit = max(0.0, totalDebitUsd)
-        val updates = mutableMapOf<String, Any>()
-
-        var newCash = account.cashUsd
-        var newCryptoCash = account.cryptoBotCashUsd
-        var newExpertCash = account.expertBotCashUsd
-
-        when (source) {
-            BotFundingSource.CRYPTO_BOT -> {
-                if (newCryptoCash >= debit) {
-                    newCryptoCash = round2(newCryptoCash - debit)
-                } else {
-                    val rem = debit - newCryptoCash
-                    newCryptoCash = 0.0
-                    newCash = round2(max(0.0, newCash - rem))
-                }
-            }
-            BotFundingSource.EXPERT_BOT -> {
-                if (newExpertCash >= debit) {
-                    newExpertCash = round2(newExpertCash - debit)
-                } else {
-                    val rem = debit - newExpertCash
-                    newExpertCash = 0.0
-                    newCash = round2(max(0.0, newCash - rem))
-                }
-            }
-            BotFundingSource.DESK -> {
-                newCash = round2(max(0.0, newCash - debit))
-            }
-        }
-
-        updates["cashUsd"] = newCash
-        updates["cryptoBotCashUsd"] = newCryptoCash
-        updates["expertBotCashUsd"] = newExpertCash
+        val newCash = round2(max(0.0, account.cashUsd - debit))
+        val updates = mutableMapOf<String, Any>(
+            "cashUsd" to newCash,
+            "cryptoBotCashUsd" to 0.0,
+            "expertBotCashUsd" to 0.0,
+            "expertCryptoBotCashUsd" to 0.0,
+            "jointBotCashUsd" to 0.0
+        )
 
         val updated = account.copy(
             cashUsd = newCash,
-            cryptoBotCashUsd = newCryptoCash,
-            expertBotCashUsd = newExpertCash
+            cryptoBotCashUsd = 0.0,
+            expertBotCashUsd = 0.0,
+            expertCryptoBotCashUsd = 0.0,
+            jointBotCashUsd = 0.0
         )
         return updated to updates
     }
 
     /**
-     * Credits sell proceeds back to the originating bot's segregated wallet
-     * and tracks individual bot income attribution.
+     * Credits 100% of net sell proceeds back to the unified `account.cashUsd` wallet
+     * (no safety vault skim or segregated phantom accounts) while tracking bot P/L attribution.
      */
     fun applySellCredit(
         account: UserAccount,
@@ -172,50 +103,48 @@ object BotAccountLedger {
         symbol: String,
         tradableProceedsUsd: Double,
         realizedPnlUsd: Double,
-        vaultDivertUsd: Double
+        vaultDivertUsd: Double = 0.0
     ): Pair<UserAccount, Map<String, Any>> {
-        val proceeds = max(0.0, tradableProceedsUsd)
-        val updates = mutableMapOf<String, Any>()
-
-        var newCash = account.cashUsd
-        var newCryptoCash = account.cryptoBotCashUsd
-        var newExpertCash = account.expertBotCashUsd
+        val proceeds = max(0.0, tradableProceedsUsd + max(0.0, vaultDivertUsd))
+        val newCash = round2(account.cashUsd + proceeds)
         var newCryptoIncome = account.cryptoBotIncomeUsd
         var newExpertIncome = account.expertBotIncomeUsd
 
         when (source) {
             BotFundingSource.CRYPTO_BOT -> {
-                newCryptoCash = round2(newCryptoCash + proceeds)
                 newCryptoIncome = round2(newCryptoIncome + realizedPnlUsd)
-                updates["cryptoBotCashUsd"] = newCryptoCash
-                updates["cryptoBotIncomeUsd"] = newCryptoIncome
             }
-            BotFundingSource.EXPERT_BOT -> {
-                newExpertCash = round2(newExpertCash + proceeds)
+            BotFundingSource.EXPERT_BOT, BotFundingSource.EXPERT_CRYPTO_BOT -> {
                 newExpertIncome = round2(newExpertIncome + realizedPnlUsd)
-                updates["expertBotCashUsd"] = newExpertCash
-                updates["expertBotIncomeUsd"] = newExpertIncome
             }
             BotFundingSource.DESK -> {
-                newCash = round2(newCash + proceeds)
-                updates["cashUsd"] = newCash
+                if (MarketCatalog.isCryptoSymbol(symbol)) {
+                    newCryptoIncome = round2(newCryptoIncome + realizedPnlUsd)
+                }
             }
         }
 
-        var updated = account.copy(
+        val updates = mutableMapOf<String, Any>(
+            "cashUsd" to newCash,
+            "cryptoBotCashUsd" to 0.0,
+            "expertBotCashUsd" to 0.0,
+            "expertCryptoBotCashUsd" to 0.0,
+            "jointBotCashUsd" to 0.0,
+            "lockedGainsVaultUsd" to 0.0,
+            "cryptoBotIncomeUsd" to newCryptoIncome,
+            "expertBotIncomeUsd" to newExpertIncome
+        )
+
+        val updated = account.copy(
             cashUsd = newCash,
-            cryptoBotCashUsd = newCryptoCash,
-            expertBotCashUsd = newExpertCash,
+            cryptoBotCashUsd = 0.0,
+            expertBotCashUsd = 0.0,
+            expertCryptoBotCashUsd = 0.0,
+            jointBotCashUsd = 0.0,
+            lockedGainsVaultUsd = 0.0,
             cryptoBotIncomeUsd = newCryptoIncome,
             expertBotIncomeUsd = newExpertIncome
         )
-
-        if (vaultDivertUsd > 0.0) {
-            val newVault = round2(account.lockedGainsVaultUsd + vaultDivertUsd)
-            updated = updated.copy(lockedGainsVaultUsd = newVault)
-            updates["lockedGainsVaultUsd"] = newVault
-        }
-
         return updated to updates
     }
 }

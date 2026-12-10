@@ -535,16 +535,7 @@ fun TradeDashboardScreen(
                         }
                     }
 
-                    // 2. Compact Account Totals & Crypto Exchange Strip
-                    item {
-                        AccountAssetSplitBanner(
-                            assetTotals = assetTotals,
-                            displayCurrency = displayCurrency,
-                            fxRates = fxRates
-                        )
-                    }
-
-                    // 3. My Stocks & Crypto • Live 1M Charts Header
+                    // 2. My Stocks & Crypto • Live 1M Charts Header
                     item {
                         Surface(
                             shape = RoundedCornerShape(14.dp),

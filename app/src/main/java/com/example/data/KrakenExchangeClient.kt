@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.util.Base64
-import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -82,13 +81,30 @@ class KrakenExchangeClient(
             "LTC" to "LTC"
         )
 
+        @Volatile
+        private var manualApiKey: String = ""
+
+        @Volatile
+        private var manualApiSecret: String = ""
+
+        @Volatile
+        var onKrakenApiError: ((title: String, detail: String, endpoint: String) -> Unit)? = null
+
+        fun updateManualCredentials(apiKey: String, apiSecret: String) {
+            manualApiKey = apiKey.trim()
+            manualApiSecret = apiSecret.trim()
+        }
+
+        fun syncFromPreferences(context: Context) {
+            val prefs = context.getSharedPreferences("alphanode_custom_apis", Context.MODE_PRIVATE)
+            manualApiKey = (prefs.getString("custom_kraken_key", "") ?: "").trim()
+            manualApiSecret = (prefs.getString("custom_kraken_secret", "") ?: "").trim()
+        }
+
         fun isCredentialsConfigured(): Boolean {
-            val key = BuildConfig.KRAKEN_API_KEY.trim()
-            val secret = BuildConfig.KRAKEN_API_SECRET.trim()
-            return key.isNotEmpty() &&
-                secret.isNotEmpty() &&
-                key != "YOUR_KRAKEN_API_KEY" &&
-                secret != "YOUR_KRAKEN_API_SECRET"
+            val key = manualApiKey.trim()
+            val secret = manualApiSecret.trim()
+            return key.isNotEmpty() && secret.isNotEmpty()
         }
 
         fun isLiveModeEnabled(context: Context): Boolean {
@@ -305,12 +321,12 @@ class KrakenExchangeClient(
         params: Map<String, String>
     ): JSONObject {
         if (!isCredentialsConfigured()) {
-            throw IllegalStateException(
-                "Kraken API credentials are not configured. Set KRAKEN_API_KEY and KRAKEN_API_SECRET in the AI Studio Secrets panel."
-            )
+            val msg = "Kraken API credentials are not configured. Enter your Kraken API Key and Secret manually in the API Keys panel."
+            onKrakenApiError?.invoke("Kraken API Credentials Missing", msg, uriPath)
+            throw IllegalStateException(msg)
         }
-        val apiKey = BuildConfig.KRAKEN_API_KEY.trim()
-        val apiSecret = BuildConfig.KRAKEN_API_SECRET.trim()
+        val apiKey = manualApiKey.trim()
+        val apiSecret = manualApiSecret.trim()
         val nonce = System.currentTimeMillis().toString()
 
         val orderedParams = LinkedHashMap<String, String>()
@@ -321,12 +337,18 @@ class KrakenExchangeClient(
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
 
-        val signature = computeKrakenSignature(
-            uriPath = uriPath,
-            nonce = nonce,
-            postData = postData,
-            base64Secret = apiSecret
-        )
+        val signature = try {
+            computeKrakenSignature(
+                uriPath = uriPath,
+                nonce = nonce,
+                postData = postData,
+                base64Secret = apiSecret
+            )
+        } catch (e: Exception) {
+            val err = "Invalid Kraken API Secret (Base64 HMAC-SHA512 failure): ${e.message}"
+            onKrakenApiError?.invoke("Kraken API Signature Error", err, uriPath)
+            throw IllegalStateException(err, e)
+        }
 
         val formBuilder = FormBody.Builder()
         for ((k, v) in orderedParams) {
@@ -344,13 +366,17 @@ class KrakenExchangeClient(
         httpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw RuntimeException("Kraken HTTP ${response.code}: ${bodyStr.take(140)}")
+                val err = "Kraken HTTP ${response.code}: ${bodyStr.take(180)}"
+                onKrakenApiError?.invoke("Kraken HTTP ${response.code} Failure", err, uriPath)
+                throw RuntimeException(err)
             }
             val root = JSONObject(bodyStr)
             val errors = root.optJSONArray("error")
             if (errors != null && errors.length() > 0) {
                 val errMsgs = (0 until errors.length()).map { errors.optString(it) }
-                throw RuntimeException("Kraken API: ${errMsgs.joinToString(", ")}")
+                val joined = errMsgs.joinToString(", ")
+                onKrakenApiError?.invoke("Kraken Exchange API Error", "Kraken returned error: $joined", uriPath)
+                throw RuntimeException("Kraken API: $joined")
             }
             return root
         }

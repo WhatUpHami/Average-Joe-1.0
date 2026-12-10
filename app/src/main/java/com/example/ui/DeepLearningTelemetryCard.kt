@@ -84,23 +84,7 @@ fun DeepLearningTelemetryCard(
     LaunchedEffect(Unit) {
         if (meta.latestAiPastePayload.isBlank() || DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context)) {
             isGenerating = true
-            meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
-                context = context,
-                account = account,
-                positions = positions,
-                quotesMap = quotesMap,
-                trades = trades,
-                equityHistory = equityHistory,
-                dlTelemetryMap = dlTelemetryMap,
-                triggerSource = "AUTO_24H"
-            )
-            isGenerating = false
-        }
-        while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-            if (DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context, nowMs) && !isGenerating) {
-                isGenerating = true
+            try {
                 meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
                     context = context,
                     account = account,
@@ -111,7 +95,29 @@ fun DeepLearningTelemetryCard(
                     dlTelemetryMap = dlTelemetryMap,
                     triggerSource = "AUTO_24H"
                 )
-                statusFeedback = "Auto 24-Hour DL Snapshot & Neural Tuning Completed (${meta.lastSavedFileName})."
+            } catch (_: Exception) {
+            }
+            isGenerating = false
+        }
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+            if (DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context, nowMs) && !isGenerating) {
+                isGenerating = true
+                try {
+                    meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
+                        context = context,
+                        account = account,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        trades = trades,
+                        equityHistory = equityHistory,
+                        dlTelemetryMap = dlTelemetryMap,
+                        triggerSource = "AUTO_24H"
+                    )
+                    statusFeedback = "Auto 24-Hour DL Snapshot & Neural Tuning Completed (${meta.lastSavedFileName})."
+                } catch (_: Exception) {
+                }
                 isGenerating = false
             }
         }
@@ -232,8 +238,8 @@ fun DeepLearningTelemetryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF071926))
-                    .border(1.dp, EmeraldGreen.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                    .background(OceanBgInput)
+                    .border(1.dp, EmeraldGreen.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -261,6 +267,87 @@ fun DeepLearningTelemetryCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = HoneyAmber
                     )
+                }
+            }
+
+            // Prometheus Widened Human Behavioral Parameters & 20-Resource Intelligence Matrix
+            val behavioralReport = remember(trades, positions, quotesMap) {
+                DeepLearningTradingAgent.analyzeHumanTradingBehavior(
+                    trades = trades,
+                    positions = positions,
+                    quotesMap = quotesMap
+                )
+            }
+            val resourceSnapshot = DeepLearningTradingAgent.latestExternalResourceSnapshot
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OceanBgInput)
+                    .border(1.dp, SeafoamCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+                    .testTag("prometheus_behavior_and_resources_panel")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PROMETHEUS WIDENED HUMAN BEHAVIOR & ${resourceSnapshot.activeResourceCount}-RESOURCE FUSION",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "+${"%.1f".format(behavioralReport.multiResourceAccuracyBoostPct)}% Acc",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "Behavioral Archetype: ${behavioralReport.primaryBehaviorTendency} (Resilience ${behavioralReport.behavioralResilienceScore}% • Crowd Regime: ${behavioralReport.crowdPsychologyRegime})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Herd Risk ${behavioralReport.herdCrowdingVulnerabilityPct}% | Revenge ${behavioralReport.revengeTradingScore}% | Disposition ${"%.2f".format(behavioralReport.dispositionEffectRatio)}x | Trap Shield ${behavioralReport.stopHuntTrapResistancePct}% | Whale Edge +${behavioralReport.whaleVsRetailDivergenceEdgePct}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HoneyAmber
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Multi-Resource Signals: Fear/Greed ${resourceSnapshot.fearAndGreedIndex}/100 (${resourceSnapshot.fearAndGreedLabel}) • Order-Book Imbalance ${"%.2f".format(resourceSnapshot.krakenOrderBookImbalanceRatio)}x • Whale Netflow ${resourceSnapshot.institutionalWhaleNetflowScore}/100 • VIX ${"%.1f".format(resourceSnapshot.vixMacroVolatilityLevel)} • BTC Dom ${"%.1f".format(resourceSnapshot.btcDominancePct)}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    behavioralReport.behavioralParameterVector.forEach { (paramName, paramVal) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(OceanBgInput)
+                                .border(1.dp, OceanBorderSubtle, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "$paramName: $paramVal%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan
+                            )
+                        }
+                    }
                 }
             }
 

@@ -290,6 +290,9 @@ private fun AlphaNodeAuthenticatedTerminal(
     val krakenPairSpecs by viewModel.krakenPairSpecs.collectAsStateWithLifecycle()
     val lastKrakenWalletSyncLabel by viewModel.lastKrakenWalletSyncLabel.collectAsStateWithLifecycle()
     val prometheusReportResetEpochMs by viewModel.prometheusReportResetEpochMs.collectAsStateWithLifecycle()
+    val savedWorkerUrl by viewModel.savedWorkerUrl.collectAsStateWithLifecycle()
+    val workerConfigProbeState by viewModel.workerConfigProbeState.collectAsStateWithLifecycle()
+    val networkSweepState by viewModel.networkSweepState.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(PrimaryNavTab.BOTS) }
     var selectedBotSubTab by remember { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
@@ -1323,7 +1326,12 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onResetPaperAccountToZero = { viewModel.resetPaperAccountToZero() },
                         krakenTransportStatus = krakenTransportStatus,
                         lastKrakenSyncLabel = lastKrakenWalletSyncLabel,
-                        onSetExecutionMode = { mode -> viewModel.setExecutionMode(mode) }
+                        onSetExecutionMode = { mode -> viewModel.setExecutionMode(mode) },
+                        savedWorkerUrl = savedWorkerUrl,
+                        workerConfigProbeState = workerConfigProbeState,
+                        onRunWorkerConfigCheck = { url, token -> viewModel.runWorkerConfigCheck(url, token) },
+                        networkSweepState = networkSweepState,
+                        onRunAllNetworkEndpointsTest = { url, token -> viewModel.runAllNetworkEndpointsTest(url, token) }
                     )
                 }
             }

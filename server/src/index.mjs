@@ -11,6 +11,7 @@ const DATABASE_ID = (
 const TARGET_USER_UID = (process.env.TARGET_USER_UID || "").trim();
 const WORKER_ID = (process.env.WORKER_ID || "cloud-worker-01").trim();
 const POLL_INTERVAL_MS = Math.max(5000, Number(process.env.POLL_INTERVAL_MS || 15000));
+const CONFIG_CHECK_TOKEN = (process.env.CONFIG_CHECK_TOKEN || "").trim();
 const PORT = Number(process.env.PORT || 8080);
 
 if (!TARGET_USER_UID) {
@@ -38,6 +39,8 @@ let lastTickStatus = "STARTING";
 let lastTickEpochMs = 0;
 let lastError = "";
 let cycleInProgress = false;
+let cachedConfigReport = null;
+let cachedConfigReportAtMs = 0;
 
 function formatUtcLabel(date = new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
@@ -589,9 +592,122 @@ async function runWorkerTick() {
   }
 }
 
-const server = http.createServer((req, res) => {
-  if (req.url === "/health" || req.url === "/") {
-    res.writeHead(200, { "Content-Type": "application/json" });
+function isConfigProbeAuthorized(req) {
+  if (!CONFIG_CHECK_TOKEN) return true;
+  const authHeader = String(req.headers?.authorization || "");
+  if (!authHeader.startsWith("Bearer ")) return false;
+  const supplied = Buffer.from(authHeader.slice(7).trim(), "utf8");
+  const expected = Buffer.from(CONFIG_CHECK_TOKEN, "utf8");
+  if (supplied.length !== expected.length) return false;
+  return crypto.timingSafeEqual(supplied, expected);
+}
+
+function sanitizeStatusMessage(raw) {
+  if (!raw) return "";
+  return String(raw).replace(/(key|secret|token|signature|private_key)=[^\s&]+/gi, "$1=[REDACTED]").slice(0, 180);
+}
+
+async function buildWorkerConfigCheckReport() {
+  const nowMs = Date.now();
+  if (cachedConfigReport && nowMs - cachedConfigReportAtMs < 4000) {
+    return cachedConfigReport;
+  }
+
+  let firestoreReachable = false;
+  let accountDocExists = false;
+  let executionMode = "UNKNOWN";
+  let autoTradeEnabled = false;
+  let killSwitchActive = false;
+  let maxSlippageBps = 35;
+  let slippageLimitFallbackEnabled = true;
+  let lastDailySnapshotDate = "";
+  let lastDailySnapshotSource = "";
+  let accountData = {};
+
+  try {
+    const snap = await db.collection("users").doc(TARGET_USER_UID).get();
+    firestoreReachable = true;
+    accountDocExists = snap.exists;
+    if (snap.exists) {
+      accountData = snap.data() || {};
+      executionMode = String(accountData.executionMode || "PHONE").toUpperCase();
+      autoTradeEnabled = Boolean(accountData.autoTradeEnabled);
+      killSwitchActive = Boolean(accountData.killSwitchActive);
+      maxSlippageBps = Number(accountData.maxSlippageBps || 35);
+      slippageLimitFallbackEnabled = accountData.slippageLimitFallbackEnabled !== false;
+      lastDailySnapshotDate = String(accountData.lastDailySnapshotDate || "");
+      lastDailySnapshotSource = String(accountData.lastDailySnapshotSource || "");
+    }
+  } catch (err) {
+    lastError = sanitizeStatusMessage(err?.message || err);
+  }
+
+  let krakenPublicReachable = false;
+  try {
+    const kTime = await kraken.publicGet("/0/public/Time");
+    krakenPublicReachable = Boolean(kTime?.unixtime || kTime?.rfc1123);
+  } catch (_) {
+    krakenPublicReachable = false;
+  }
+
+  const krakenCredentialsPresent = kraken.hasCredentials();
+  let krakenPrivateAuthOk = false;
+  let krakenCheckNote = krakenCredentialsPresent
+    ? "Credentials configured; verifying balance access"
+    : "No private Kraken keys in worker env (paper/public mode)";
+  if (krakenCredentialsPresent) {
+    try {
+      await kraken.fetchLiveSpotBalances();
+      krakenPrivateAuthOk = true;
+      krakenCheckNote = "Kraken private spot auth verified";
+    } catch (err) {
+      krakenPrivateAuthOk = false;
+      krakenCheckNote = `Kraken private check failed: ${sanitizeStatusMessage(err?.message || err)}`;
+    }
+  }
+
+  const ok =
+    firestoreReachable &&
+    accountDocExists &&
+    krakenPublicReachable &&
+    (!krakenCredentialsPresent || krakenPrivateAuthOk);
+
+  const report = {
+    ok,
+    workerId: WORKER_ID,
+    status: lastTickStatus,
+    authProtected: Boolean(CONFIG_CHECK_TOKEN),
+    projectConfigured: Boolean(PROJECT_ID),
+    databaseConfigured: Boolean(DATABASE_ID),
+    uidConfigured: Boolean(TARGET_USER_UID),
+    firestoreReachable,
+    accountDocExists,
+    executionMode,
+    autoTradeEnabled,
+    killSwitchActive,
+    krakenConfigured: krakenCredentialsPresent,
+    krakenPublicReachable,
+    krakenPrivateAuthOk,
+    krakenCheckNote,
+    pollIntervalMs: POLL_INTERVAL_MS,
+    maxSlippageBps,
+    slippageLimitFallbackEnabled,
+    lastDailySnapshotDate,
+    lastDailySnapshotSource,
+    lastTickEpochMs,
+    uptimeSec: Math.floor(process.uptime()),
+    serverTimeUtc: formatUtcLabel(new Date(nowMs)),
+    lastError: sanitizeStatusMessage(lastError)
+  };
+  cachedConfigReport = report;
+  cachedConfigReportAtMs = nowMs;
+  return report;
+}
+
+const server = http.createServer(async (req, res) => {
+  const path = String(req.url || "/").split("?")[0];
+  if (req.method === "GET" && (path === "/health" || path === "/")) {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(
       JSON.stringify({
         ok: true,
@@ -600,20 +716,37 @@ const server = http.createServer((req, res) => {
         lastTickEpochMs,
         pollIntervalMs: POLL_INTERVAL_MS,
         krakenConfigured: kraken.hasCredentials(),
-        databaseId: DATABASE_ID,
-        lastError
+        databaseConfigured: Boolean(DATABASE_ID),
+        uptimeSec: Math.floor(process.uptime()),
+        lastError: sanitizeStatusMessage(lastError)
       })
     );
     return;
   }
+
+  if (req.method === "GET" && path === "/config-check") {
+    if (!isConfigProbeAuthorized(req)) {
+      res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: false, error: "Unauthorized config probe" }));
+      return;
+    }
+    try {
+      const report = await buildWorkerConfigCheckReport();
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(report));
+    } catch (err) {
+      res.writeHead(500, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: false, error: sanitizeStatusMessage(err?.message || err) }));
+    }
+    return;
+  }
+
   res.writeHead(404);
   res.end("Not found");
 });
 
 server.listen(PORT, () => {
-  console.log(
-    `AverageJoeTrading Cloud Worker '${WORKER_ID}' listening on :${PORT} (DB=${DATABASE_ID}, UID=${TARGET_USER_UID})`
-  );
+  console.log(`AverageJoeTrading Cloud Worker '${WORKER_ID}' listening on :${PORT}`);
   runWorkerTick();
   setInterval(runWorkerTick, POLL_INTERVAL_MS);
 });

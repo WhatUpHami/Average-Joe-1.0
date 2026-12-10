@@ -58,6 +58,10 @@ import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
 import com.example.data.MarketCatalog
 import com.example.data.MarketDataRepository
+import com.example.data.NetworkEndpointTester
+import com.example.data.NetworkSweepUiState
+import com.example.data.WorkerConfigProbe
+import com.example.data.WorkerConfigProbeUiState
 import com.example.data.MarketNewsItem
 import com.example.data.MarketQuoteSummary
 import com.example.data.NotificationPreferences
@@ -413,6 +417,15 @@ class TradingViewModel(
 
     private val _isAiBusy = MutableStateFlow(false)
     val isAiBusy: StateFlow<Boolean> = _isAiBusy.asStateFlow()
+
+    private val _savedWorkerUrl = MutableStateFlow(WorkerConfigProbe.loadSavedWorkerUrl(appContext))
+    val savedWorkerUrl: StateFlow<String> = _savedWorkerUrl.asStateFlow()
+
+    private val _workerConfigProbeState = MutableStateFlow<WorkerConfigProbeUiState>(WorkerConfigProbeUiState.Idle)
+    val workerConfigProbeState: StateFlow<WorkerConfigProbeUiState> = _workerConfigProbeState.asStateFlow()
+
+    private val _networkSweepState = MutableStateFlow<NetworkSweepUiState>(NetworkSweepUiState.Idle)
+    val networkSweepState: StateFlow<NetworkSweepUiState> = _networkSweepState.asStateFlow()
 
     private val _isRefreshingMarket = MutableStateFlow(false)
     val isRefreshingMarket: StateFlow<Boolean> = _isRefreshingMarket.asStateFlow()
@@ -4253,6 +4266,63 @@ class TradingViewModel(
             } else {
                 "PHONE 24/7 MODE ACTIVE: On-device trading engine owns automated execution."
             }
+        }
+    }
+
+    fun runWorkerConfigCheck(rawWorkerUrl: String, optionalBearerToken: String = "") {
+        val cleanUrl = rawWorkerUrl.trim()
+        WorkerConfigProbe.saveWorkerUrl(appContext, cleanUrl)
+        _savedWorkerUrl.value = cleanUrl
+        viewModelScope.launch {
+            _workerConfigProbeState.value = WorkerConfigProbeUiState.Checking
+            val result = WorkerConfigProbe.probeConfigEndpoint(
+                rawBaseUrl = cleanUrl,
+                bearerToken = optionalBearerToken
+            )
+            _workerConfigProbeState.value = result
+            when (result) {
+                is WorkerConfigProbeUiState.Success -> {
+                    _statusBanner.value = if (result.report.ok) {
+                        "Cloud worker '${result.report.workerId}' passed all config & Kraken checks."
+                    } else {
+                        "Cloud worker responded with warnings — inspect readiness flags in 24/7 & RISK."
+                    }
+                }
+                is WorkerConfigProbeUiState.Error -> {
+                    _statusBanner.value = result.message
+                }
+                else -> {}
+            }
+        }
+    }
+
+    fun runAllNetworkEndpointsTest(
+        rawWorkerUrl: String = _savedWorkerUrl.value,
+        optionalBearerToken: String = ""
+    ) {
+        val cleanUrl = rawWorkerUrl.trim()
+        if (cleanUrl.isNotBlank()) {
+            WorkerConfigProbe.saveWorkerUrl(appContext, cleanUrl)
+            _savedWorkerUrl.value = cleanUrl
+        }
+        viewModelScope.launch {
+            _networkSweepState.value = NetworkSweepUiState.Running
+            val summary = NetworkEndpointTester.runFullSweep(
+                workerBaseUrl = cleanUrl,
+                workerBearerToken = optionalBearerToken,
+                krakenClient = krakenClient,
+                isKrakenKeysConfigured = KrakenExchangeClient.isCredentialsConfigured(),
+                firestoreConnectedCheck = {
+                    val acc = firestoreRepo.fetchAccountOnce()
+                    if (acc != null) {
+                        true to "Live sync OK (mode=${acc.executionMode})"
+                    } else {
+                        false to "Account doc unreachable or signed out"
+                    }
+                }
+            )
+            _networkSweepState.value = NetworkSweepUiState.Complete(summary)
+            _statusBanner.value = "Network Sweep: ${summary.passedCount}/${summary.totalCount} passed, ${summary.failedCount} failed, ${summary.skippedCount} skipped."
         }
     }
 

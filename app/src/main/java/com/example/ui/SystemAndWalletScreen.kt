@@ -56,16 +56,20 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
 import com.example.data.BiometricSecurityHelper
 import com.example.data.BotAccountLedger
+import com.example.data.EndpointProbeStatus
 import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
 import com.example.data.MarketQuoteSummary
+import com.example.data.NetworkEndpointResult
+import com.example.data.NetworkSweepUiState
 import com.example.data.NotificationPreferences
 import com.example.data.PortfolioPosition
 import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
+import com.example.data.WorkerConfigProbeUiState
 import kotlinx.coroutines.delay
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
@@ -140,7 +144,12 @@ fun SystemAndWalletScreen(
     onResetPaperAccountToZero: () -> Unit = {},
     krakenTransportStatus: String = "REST Ready",
     lastKrakenSyncLabel: String = "—",
-    onSetExecutionMode: (String) -> Unit = {}
+    onSetExecutionMode: (String) -> Unit = {},
+    savedWorkerUrl: String = "",
+    workerConfigProbeState: WorkerConfigProbeUiState = WorkerConfigProbeUiState.Idle,
+    onRunWorkerConfigCheck: (url: String, token: String) -> Unit = { _, _ -> },
+    networkSweepState: NetworkSweepUiState = NetworkSweepUiState.Idle,
+    onRunAllNetworkEndpointsTest: (url: String, token: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val activeCurrency = remember(account.displayCurrency) {
@@ -268,7 +277,12 @@ fun SystemAndWalletScreen(
                 item {
                     CloudExecutionAndHeartbeatCard(
                         account = account,
-                        onSetExecutionMode = onSetExecutionMode
+                        onSetExecutionMode = onSetExecutionMode,
+                        savedWorkerUrl = savedWorkerUrl,
+                        workerConfigProbeState = workerConfigProbeState,
+                        onRunWorkerConfigCheck = onRunWorkerConfigCheck,
+                        networkSweepState = networkSweepState,
+                        onRunAllNetworkEndpointsTest = onRunAllNetworkEndpointsTest
                     )
                 }
                 item {
@@ -1522,10 +1536,17 @@ private fun CurrencyBalancePill(
 @Composable
 private fun CloudExecutionAndHeartbeatCard(
     account: UserAccount,
-    onSetExecutionMode: (String) -> Unit
+    onSetExecutionMode: (String) -> Unit,
+    savedWorkerUrl: String = "",
+    workerConfigProbeState: WorkerConfigProbeUiState = WorkerConfigProbeUiState.Idle,
+    onRunWorkerConfigCheck: (url: String, token: String) -> Unit = { _, _ -> },
+    networkSweepState: NetworkSweepUiState = NetworkSweepUiState.Idle,
+    onRunAllNetworkEndpointsTest: (url: String, token: String) -> Unit = { _, _ -> }
 ) {
     val isCloudMode = account.executionMode.equals("CLOUD", ignoreCase = true)
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var workerUrlInput by remember(savedWorkerUrl) { mutableStateOf(savedWorkerUrl) }
+    var workerTokenInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -1689,7 +1710,7 @@ private fun CloudExecutionAndHeartbeatCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Worker ID: ${account.serverWorkerId.ifBlank { "Not deployed yet (export /server worker)" }}",
+                    text = "Worker ID: ${account.serverWorkerId.ifBlank { "Not deployed yet (deploy Cloud Run worker)" }}",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextSecondary
                 )
@@ -1699,7 +1720,263 @@ private fun CloudExecutionAndHeartbeatCard(
                     color = SlateTextSecondary
                 )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(OceanBgCardAlt.copy(alpha = 0.72f))
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+                    .testTag("worker_config_diagnostics_panel"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "LIVE WORKER CONFIG CHECK (/config-check)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                CompactDeskInput(
+                    value = workerUrlInput,
+                    onValueChange = { workerUrlInput = it },
+                    label = "Cloud Run HTTPS URL (e.g. https://worker.a.run.app)",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("worker_url_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactDeskInput(
+                        value = workerTokenInput,
+                        onValueChange = { workerTokenInput = it },
+                        label = "Optional Probe Bearer Token",
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("worker_token_input")
+                    )
+                    DeskActionButton(
+                        label = if (workerConfigProbeState is WorkerConfigProbeUiState.Checking) "CHECKING..." else "CHECK CONFIG",
+                        bgColor = IndigoPrimary,
+                        onClick = { onRunWorkerConfigCheck(workerUrlInput, workerTokenInput) },
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .heightIn(min = 48.dp)
+                            .testTag("worker_config_check_btn")
+                    )
+                }
+
+                when (val state = workerConfigProbeState) {
+                    is WorkerConfigProbeUiState.Idle -> {
+                        Text(
+                            text = "Verifies live Cloud Run database access, Kraken API readiness, spread ceiling, and EOD snapshot status without exposing secrets.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                    }
+                    is WorkerConfigProbeUiState.Checking -> {
+                        Text(
+                            text = "Probing Cloud Run worker config endpoint...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    is WorkerConfigProbeUiState.Error -> {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HoneyAmber,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    is WorkerConfigProbeUiState.Success -> {
+                        val rep = state.report
+                        val headlineColor = if (rep.ok) EmeraldGreen else HoneyAmber
+                        Text(
+                            text = if (rep.ok) {
+                                "ALL SYSTEMS READY • Worker '${rep.workerId}' (${rep.status})"
+                            } else {
+                                "PARTIAL READINESS • Worker '${rep.workerId}' (${rep.status})"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = headlineColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        WorkerReadinessFlagRow("Firestore + User Doc", rep.firestoreReachable && rep.accountDocExists)
+                        WorkerReadinessFlagRow("Kraken Public Feed", rep.krakenPublicReachable)
+                        WorkerReadinessFlagRow(
+                            if (rep.krakenConfigured) "Kraken Private Spot Auth" else "Kraken Keys (Paper Mode)",
+                            if (rep.krakenConfigured) rep.krakenPrivateAuthOk else true
+                        )
+                        Text(
+                            text = "Mode: ${rep.executionMode} • Poll: ${rep.pollIntervalMs / 1000L}s • Max Spread: ${"%.0f".format(rep.maxSlippageBps)} bps • EOD: ${rep.lastDailySnapshotDate.ifBlank { "Pending" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                        if (rep.krakenCheckNote.isNotBlank()) {
+                            Text(
+                                text = rep.krakenCheckNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (rep.krakenPrivateAuthOk || !rep.krakenConfigured) SlateTextSecondary else CoralRed
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(OceanBgCardAlt.copy(alpha = 0.72f))
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+                    .testTag("network_endpoints_panel"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "NETWORK ENDPOINT DIAGNOSTICS",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tests Market, FX, Macro, Kraken REST/WS, Firestore & Worker.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    DeskActionButton(
+                        label = if (networkSweepState is NetworkSweepUiState.Running) "TESTING..." else "TEST ALL ENDPOINTS",
+                        bgColor = IndigoPrimary,
+                        onClick = { onRunAllNetworkEndpointsTest(workerUrlInput, workerTokenInput) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("test_all_endpoints_btn")
+                    )
+                }
+
+                when (networkSweepState) {
+                    is NetworkSweepUiState.Idle -> {
+                        Text(
+                            text = "Tap TEST ALL ENDPOINTS to measure live HTTP/WebSocket reachability and response latency.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                    }
+                    is NetworkSweepUiState.Running -> {
+                        Text(
+                            text = "Probing all external data feeds, Kraken REST/WS, Firestore, and Worker...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SeafoamCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    is NetworkSweepUiState.Complete -> {
+                        val summary = networkSweepState.summary
+                        val headlineColor = if (summary.failedCount == 0) EmeraldGreen else CoralRed
+                        Text(
+                            text = "${summary.passedCount}/${summary.totalCount} PASS • ${summary.failedCount} FAIL • ${summary.skippedCount} SKIPPED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = headlineColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        summary.results.forEach { item ->
+                            NetworkEndpointStatusRow(item)
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
+@Composable
+private fun NetworkEndpointStatusRow(item: NetworkEndpointResult) {
+    val badgeColor = when (item.status) {
+        EndpointProbeStatus.PASS -> EmeraldGreen
+        EndpointProbeStatus.FAIL -> CoralRed
+        EndpointProbeStatus.SKIPPED -> HoneyAmber
+    }
+    val statusText = when (item.status) {
+        EndpointProbeStatus.PASS -> if (item.latencyMs > 0) "PASS ${item.latencyMs}ms" else "PASS"
+        EndpointProbeStatus.FAIL -> "FAIL"
+        EndpointProbeStatus.SKIPPED -> "SKIP"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(OceanBgCard.copy(alpha = 0.75f))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "[${item.category}] ${item.name}",
+                style = MaterialTheme.typography.labelSmall,
+                color = SnowTextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeColor,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = "${item.endpointLabel} • ${item.detail}",
+            style = MaterialTheme.typography.labelSmall,
+            color = SlateTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun WorkerReadinessFlagRow(label: String, passed: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SnowTextPrimary
+        )
+        Text(
+            text = if (passed) "READY" else "ISSUE",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (passed) EmeraldGreen else CoralRed,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
 

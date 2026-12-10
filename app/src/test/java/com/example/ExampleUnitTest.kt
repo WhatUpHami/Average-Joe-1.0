@@ -929,6 +929,107 @@ class ExampleUnitTest {
         assertEquals(72.0, summary.estimatedTaxOffsetSavingsUsd, 0.01)
         assertEquals(2, summary.eodCheckpoints.size)
     }
+
+    @Test
+    fun workerConfigProbe_enforcesHttpsPublicHostsAndParsesReport() {
+        // 1. Valid Cloud Run HTTPS URL normalizes cleanly
+        val ok = com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://worker-abc-ue.a.run.app/health")
+        assertTrue(ok.isSuccess)
+        assertEquals("https://worker-abc-ue.a.run.app/config-check", ok.getOrNull())
+
+        // 2. Rejects insecure HTTP and internal/metadata hosts
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("http://worker-abc-ue.a.run.app").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://localhost:8080").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://127.0.0.1").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://169.254.169.254").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://10.0.0.5").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://192.168.1.10").isFailure)
+        assertTrue(com.example.data.WorkerConfigProbe.validateAndBuildConfigCheckUrl("https://user:pass@worker.a.run.app").isFailure)
+
+        // 3. Parses /config-check JSON payload safely
+        val parsed = com.example.data.WorkerConfigProbe.parseConfigCheckJson(
+            """
+            {
+              "ok": true,
+              "workerId": "cloud-worker-01",
+              "status": "CLOUD_TRADING",
+              "authProtected": true,
+              "firestoreReachable": true,
+              "accountDocExists": true,
+              "executionMode": "CLOUD",
+              "autoTradeEnabled": true,
+              "killSwitchActive": false,
+              "krakenConfigured": true,
+              "krakenPublicReachable": true,
+              "krakenPrivateAuthOk": true,
+              "krakenCheckNote": "Kraken private spot auth verified",
+              "pollIntervalMs": 15000,
+              "maxSlippageBps": 35,
+              "slippageLimitFallbackEnabled": true,
+              "lastDailySnapshotDate": "2026-12-10",
+              "lastDailySnapshotSource": "CLOUD_WORKER",
+              "lastTickEpochMs": 1700000000000,
+              "uptimeSec": 420
+            }
+            """.trimIndent()
+        )
+        assertTrue(parsed.ok)
+        assertEquals("cloud-worker-01", parsed.workerId)
+        assertEquals("CLOUD", parsed.executionMode)
+        assertTrue(parsed.krakenPrivateAuthOk)
+        assertEquals(35.0, parsed.maxSlippageBps, 0.01)
+    }
+
+    @Test
+    fun networkEndpointTester_validatesHealthUrlSanitizesAndSummarizes() {
+        val healthUrl = com.example.data.NetworkEndpointTester.validateAndBuildHealthUrl("https://worker-abc-ue.a.run.app/config-check")
+        assertTrue(healthUrl.isSuccess)
+        assertEquals("https://worker-abc-ue.a.run.app/health", healthUrl.getOrNull())
+
+        assertTrue(com.example.data.NetworkEndpointTester.validateAndBuildHealthUrl("http://worker.a.run.app").isFailure)
+        assertTrue(com.example.data.NetworkEndpointTester.validateAndBuildHealthUrl("https://169.254.169.254").isFailure)
+
+        val scrubbed = com.example.data.NetworkEndpointTester.sanitizeMessage("Auth failed key=supersecret123&token=abc999")
+        assertFalse(scrubbed.contains("supersecret123"))
+        assertFalse(scrubbed.contains("abc999"))
+        assertTrue(scrubbed.contains("[REDACTED]"))
+
+        val summary = com.example.data.NetworkEndpointTester.summarizeResults(
+            listOf(
+                com.example.data.NetworkEndpointResult(
+                    id = "yahoo_chart",
+                    name = "Equities Chart Feed",
+                    category = "MARKET",
+                    endpointLabel = "query1.finance.yahoo.com",
+                    status = com.example.data.EndpointProbeStatus.PASS,
+                    httpCode = 200,
+                    latencyMs = 120L,
+                    detail = "HTTP 200"
+                ),
+                com.example.data.NetworkEndpointResult(
+                    id = "kraken_private",
+                    name = "Kraken Private Spot Auth",
+                    category = "EXCHANGE",
+                    endpointLabel = "api.kraken.com",
+                    status = com.example.data.EndpointProbeStatus.SKIPPED,
+                    detail = "Paper Mode"
+                ),
+                com.example.data.NetworkEndpointResult(
+                    id = "worker_health",
+                    name = "Cloud Worker /health",
+                    category = "WORKER",
+                    endpointLabel = "Cloud Run /health",
+                    status = com.example.data.EndpointProbeStatus.FAIL,
+                    detail = "HTTP 503"
+                )
+            )
+        )
+        assertEquals(3, summary.totalCount)
+        assertEquals(1, summary.passedCount)
+        assertEquals(1, summary.failedCount)
+        assertEquals(1, summary.skippedCount)
+    }
 }
+
 
 

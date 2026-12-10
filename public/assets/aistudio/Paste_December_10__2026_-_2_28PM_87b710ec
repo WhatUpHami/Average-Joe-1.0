@@ -1,0 +1,247 @@
+ALPHANODE — GEMINI / GOOGLE AI STUDIO ENGINEERING HANDOFF
+========================================================
+Task: reproduce or verify the completed maintenance changes, resolve outstanding software defects, and execute the diagnostics that ChatGPT could not run.
+
+Copy this entire document into Gemini with your existing AlphaNode source project. This is an instruction document, not a ZIP, APK, or compiled project. No compilation was performed while preparing this handoff.
+
+1. MASTER INSTRUCTIONS FOR GEMINI
+----------------------------------
+Act as a senior Android/Kotlin, Jetpack Compose, Firebase and software QA engineer. Work on the existing native Android application, not a replacement web app. Preserve the current UI design, navigation destinations, feature names, data models, project metadata, Firebase rules, and AI Studio signing configuration unless a demonstrated defect requires a targeted change.
+
+First inspect the actual source. Determine whether it is the original alphanode_maintenance project, the first audited revision, or Phase 2. If a change below is already present, verify it rather than reapplying it. Do not overwrite newer working code or add duplicate handlers, listeners, state variables, or services. Treat the completed changes below as historical edits, not proof of a successful Android build. Treat the proposed changes in section 5 as unfinished work.
+
+TEST SAFETY: use a disposable local Firebase emulator, fake repositories, deterministic synthetic fixtures, and mocked outbound endpoints only. Keep real-money and exchange execution disabled throughout. Do not use real credentials, deploy rules, send webhooks to real endpoints, or execute real orders, transfers, or account changes. Do not enhance trading strategies, risk algorithms or live execution. Preserve safety blocks. Exercise otherwise restricted actions through fakes that record attempted calls without submitting anything. Never bypass authentication or loosen access controls to make a test pass.
+
+Make small, reversible patches. Prioritize correctness, account isolation, data provenance, UI consistency and lifecycle behavior over reducing line count. Run tests after each change if the environment allows. If Google AI Studio cannot run native Android Gradle tasks or an emulator, produce exact patches, test files and commands for Android Studio or CI; report the tests as NOT RUN, not passed. Do not claim to have clicked buttons or benchmarked the application without actual runtime evidence.
+
+2. PROJECT BASELINE AND CHANGE INVENTORY
+----------------------------------------
+Native Kotlin / Jetpack Compose Android app; namespace com.example; application ID com.aistudio.alphanode.qxkvtr. Original configured Gradle wrapper 9.3.1, AGP 9.1.1, Kotlin catalog version 2.4.21, compile SDK 36 minor API 1, target SDK 36, min SDK 24, Java source/target 11. These values are read from the project, not independently verified as compatible or available. Resolve actual toolchain errors using compatible versions if necessary; do not blindly upgrade dependencies. Preserve AI Studio signing blocks; use an appropriate local test-only signing setup if a debug keystore is absent. Do not ask for private signing or production credentials.
+
+Direct archive comparison: 105 original regular files; 107 after Phase 1; 112 after Phase 2. All original regular-file paths retained; 12 original file contents changed overall, 7 files added. Directory entries are excluded from these counts. Phase 1 restored the executable bit on gradlew; this is a file-mode change rather than a content change.
+
+Production paths relative to app/src/main/java/com/example/:
+  MainActivity.kt                             (both phases)
+  data/FirestoreRepository.kt                 (both)
+  data/MarketDataRepository.kt                (both)
+  data/DeepLearningAnalyticsExportManager.kt  (Phase 2)
+  service/AutoTradeForegroundService.kt       (Phase 2)
+  ui/ChartComponents.kt                       (Phase 1)
+  ui/DiscoverAndNewsScreen.kt                  (Phase 1)
+  ui/StockDetailDialog.kt                      (Phase 1)
+  ui/TradeDashboardScreen.kt                   (Phase 1)
+  ui/WatchlistScreen.kt                        (Phase 1)
+  ui/DeepLearningTelemetryCard.kt              (Phase 2)
+  ui/TradingViewModel.kt                       (Phase 2)
+
+Added files (relative to project root):
+  AUDIT_REPORT.md
+  PHASE2_REPORT.md
+  app/src/androidTest/java/com/example/DiscoverNavigationTest.kt
+  app/src/main/java/com/example/data/SyncDiagnostics.kt
+  diagnostics/SMOKE_RESULTS.txt
+  diagnostics/SyncDiagnosticsSmoke.kt
+  diagnostics/run-smoke.sh
+
+3. EXACT COMPLETED CHANGES — PHASE 1
+-----------------------------------
+3.1 MainActivity.kt
+- Move the existing biometric/PIN gate ahead of the early-return secondary Wallets, Vault and Prometheus hubs. The lock must take precedence over any secondary navigation route.
+- Add Android BackHandler behavior for those hubs, returning to the primary terminal.
+- Store primary navigation and selected subtab state with saveable Compose state rather than ordinary transient state.
+- Verify all entry points, including external navigation and rotation, respect the same lock/navigation rules.
+
+3.2 ui/DiscoverAndNewsScreen.kt
+- Make parent-provided selected subtab the authoritative value when the screen is controlled by its caller. Standalone callers use local selection.
+- Remove redundant selection state and the synchronization effect that copied one selection into another.
+- Route click handling through a single selection function. Reset category filters on tab transitions, including transitions initiated outside the screen.
+- Save the search query with rememberSaveable.
+- Added DiscoverNavigationTest.kt: a Compose instrumentation regression test with fake in-memory parent state, checking click-to-parent propagation and external parent selection-to-rendered-content propagation. This test was added but never executed here.
+
+3.3 data/FirestoreRepository.kt
+- Sanitize handleFirestoreError: keep operation category, exception type, error code and a path-present boolean. Stop including email, UID, tenant ID, provider metadata, full Firestore paths, raw exception messages, or personal account data in structured logs.
+- This was a targeted logging fix, not a comprehensive review of every log call.
+
+3.4 data/MarketDataRepository.kt and quote UI
+- Relabel generated fallback prices as SIMULATED / NOT LIVE; do not give synthetic data an unqualified real provider name.
+- ui/ChartComponents.kt: simulated/no-live status takes precedence over regular market-session labels.
+- ui/WatchlistScreen.kt, ui/TradeDashboardScreen.kt, ui/StockDetailDialog.kt: use NO LIVE QUOTE when a quote is absent, rather than implying a real provider. Remove the unconditional live headline in the watchlist.
+- Phase 1 changed display labeling, not the underlying numeric fallback behavior. Phase 2 adds additional provenance safeguards; see below.
+
+4. EXACT COMPLETED CHANGES — PHASE 2
+-----------------------------------
+4.1 data/SyncDiagnostics.kt (new standalone helper)
+- Introduced CloudSnapshot<T>(value, fromCache, pendingWrites). isConfirmed is true only when !fromCache && !pendingWrites.
+- Introduced CloudAvailability enum: CONNECTING, READY, OFFLINE, MISSING, RETRYING.
+- retryDelayMs(attempt) returns an exponential retry delay from 1,000 ms to 32,000 ms, capped at attempt 5 and clamped at zero.
+- retryCloudListener uses Flow.retryWhen; propagates CancellationException, reports failures, and retries only while the bound session remains current, including a recheck after the delay.
+- isProviderQuote recognizes the existing exact provider labels "Kraken 1m" and "Yahoo 1m" and requires finite positive prices. It rejects unknown, synthetic and invalid prices. This is a provenance filter, NOT proof of time freshness.
+- Standalone diagnostic runner and tests added under diagnostics/.
+
+4.2 data/FirestoreRepository.kt
+- Bind the repository to the authenticated UID present when the instance is created. isSessionCurrent() checks the current auth UID against the bound UID. requireUserId() must not silently adopt a different user's UID.
+- observeAccount() and observePositions() now emit CloudSnapshot wrappers and request metadata changes. Preserve the distinction between cache, pending writes and confirmed server data.
+- Other collection flows (trades, alerts, equity history, limit orders) retry after listener errors rather than terminating permanently. They do not yet expose individual freshness states to their UI consumers.
+- fetchAccountOnce() and fetchPositionsOnce() request server-only results and reject cache/pending results. A positions read failure propagates rather than returning an apparently valid empty portfolio.
+- Remove user-specific raw identifiers from the structured error path, retaining Phase 1 logging safeguards.
+
+4.3 ui/TradingViewModel.kt — account state and lifecycle
+- Introduce confirmed account/position readiness and a fail-closed unavailable account state. currentAccount(), currentPosition() and currentPositionsList() no longer treat unconfirmed state as ready.
+- Separate connecting, missing, offline, retrying and confirmed listener conditions. Pending writes do not replace the last confirmed primary snapshot.
+- Remove the previous two-second snapshot-merging heuristic and duplicate bootstrap snapshot publications. Confirmed listeners own primary state publication.
+- Remove unused snapshot timing state. Existing optimistic mutation caches elsewhere remain unfinished and require integration tests.
+- Clear the global Kraken error callback during onCleared() only if it still belongs to the disposed ViewModel.
+
+4.4 MainActivity.kt and service/AutoTradeForegroundService.kt
+- Give the authenticated Compose subtree its own disposable ViewModelStore. Clear it on explicit sign-out and disposal; stop the foreground service on explicit logout.
+- Do not automatically restart sign-in merely because current user becomes null.
+- Gate the account terminal until both primary cloud listeners are confirmed. Hide financial balances and account actions when unavailable, rather than showing stale data as current. Preserve saveable navigation across temporary removal of the terminal.
+- Foreground service checks its bound session before another cycle and rejects incomplete/synthetic batches.
+- Configuration recreation now recreates the session ViewModel. Rotation, process recreation, sign-out race conditions and cancellation of external callbacks still need device tests. Remote requests already sent cannot be recalled by local cancellation.
+
+4.5 ui/TradingViewModel.kt and data/MarketDataRepository.kt — refresh and provenance
+- refreshAllMarketQuotes uses an atomic single-flight claim so multiple callers do not start overlapping primary refresh jobs. Release the claim on completion/failure/cancellation.
+- Mark incomplete or synthetic quote batches INCOMPLETE; skip existing downstream batch processing and clear derived preview/telemetry signals rather than displaying old results as current. Retain simulated labels for display.
+- Existing internal action paths check cloud readiness, completed provider batch state and valid provider quote classification; these are conservative safety restrictions. Do not remove them. One missing quote can pause the whole batch; refresh can pause actions. Do not interpret provider labels as proof of freshness.
+- Other direct quote consumers and existing synthetic calculation paths remain to be audited. Keep all action paths disabled outside isolated mock tests. Do not add or improve real execution paths.
+
+4.6 ui/DeepLearningTelemetryCard.kt
+- Replace stale initial-composition captures with current inputs, using updated state where needed.
+- Move one-second display countdown to small TelemetryCountdown composable. Expensive due-time checks run every 30 seconds instead of every second (60 to 2 scheduled checks per minute, calculated 96.7% reduction; not a measured CPU/battery gain).
+- Manual handlers reject overlapping work within the card, expose failure feedback, and reset busy flags in finally blocks. Do not swallow coroutine cancellation.
+
+4.7 data/DeepLearningAnalyticsExportManager.kt
+- Serialize snapshot generation across callers and recheck the automatic due condition inside the lock.
+- Reject simulated/invalid quote inputs and mismatched accounts.
+- Scope local metadata and private export storage to the authenticated user. Previous shared metadata deliberately not migrated; users need to reconfigure export settings.
+- Previously exported public Downloads files remain and are not private. Public export, clipboard/share and webhook paths still need consent, isolation, and failure tests with fake destinations.
+
+5. OUTSTANDING DEFECTS — PROPOSED FIXES FOR GEMINI
+-------------------------------------------------
+These are instructions for further development, not claims of completed edits. Confirm each issue against the source before changing it.
+
+P0 — BUILD AND TEST FOUNDATION
+- Provision JDK compatible with the configured AGP/Gradle, Android SDK platform/build tools matching compileSdk, and an emulator. Confirm the declared versions actually resolve. First reproduce any build error with a stack trace; correct the specific missing dependency, incompatible API or type mismatch rather than suppressing errors.
+- Establish fake repository/provider interfaces and a test dependency-injection path before UI automation. Keep production config separate. For all diagnostics use non-production Firebase project IDs and network fakes; block external requests from tests by default.
+- Audit test-only signing, missing debug keystore, absent .env and the app's named Firestore database. Do not put secrets in source, BuildConfig, logs or test fixtures.
+
+P0 — CLOUD STATE CONSISTENCY AND ACCOUNT ISOLATION
+- Extend the explicit availability model to trades, alerts, equity history and limit orders. Use a typed state such as Loading / Ready(value, confirmedAt) / Cached / Pending / Error / Missing. Render a genuine empty result only after a confirmed successful empty snapshot. Do not confuse a failed fetch with an empty list.
+- Distinguish transient errors from permission denied, unauthenticated and malformed data. Retry only recoverable failures with bounded backoff; surface permanent errors rather than retrying forever. Preserve coroutine cancellation.
+- Audit all optimistic caches, update handlers and repository mutation methods. Use one authoritative state publication path per entity. Show pending UI separately; reconcile confirmed snapshots and report rejected updates. Test these operations only with fake data/emulator, with no financial execution or real transfers.
+- Give each login session a unique generation ID as well as UID. Scope coroutines, listener registration, refresh requests, callbacks, settings and cached results to that generation. Drop late results from disposed generations, even if the same UID signs in again. Cancel and unregister on sign-out; clear local sensitive UI state before the next account appears.
+- Review singleton objects, SharedPreferences, global callbacks, in-memory market/account caches, notification state, exported files and foreground jobs for cross-account leakage. Default to no access when signed out. Ensure sign-out remains accessible from loading/error screens.
+- Verify rotation and process recreation do not create parallel listeners, duplicate initialization, bypass the lock or mix sessions. Prefer a lifecycle-aware session owner whose cleanup is explicit and testable; do not depend solely on a composable disappearing.
+
+P0 — QUOTE PROVENANCE AND UI FRESHNESS
+- Replace string-only provenance checks for display/state classification with a typed source/status model; represent observed timestamp, receipt time, missing values and synthetic/demo values distinctly. Preserve labels and show the last update or unavailable state. Do not invent timestamps or label cached data live.
+- Identify every direct provider call, fallback quote consumer and alternative refresh path by searching fetchQuoteAndCharts, isProviderQuote, SIMULATED, NO LIVE QUOTE, baseline/synthetic summary helpers and market-refresh state. In fake tests verify that missing/invalid/synthetic/stale values are never presented as live or used to unlock restricted actions.
+- Keep simulation and confirmed display datasets separate. Do not enable any real-money or autonomous execution while fixing data classification. Use fake clocks and deterministic fixtures to exercise old, future-dated, missing and out-of-order updates.
+- A partial data response should visibly identify which symbols are unavailable. Do not silently combine old and new responses into a misleading current total. Preserve the existing fail-closed action block.
+
+P1 — NAVIGATION AND ALL BUTTONS / UI SYNC
+- Inventory all onClick, clickable, onCheckedChange, onValueChange, onDismissRequest, menu and navigation handlers. The original scan found 354 click/toggle occurrences, not 354 unique controls. Follow each callback through its caller, ViewModel and fake repository to detect default no-op callbacks, mismatched IDs, wrong tabs, dead routes, stale captures and redundant handlers.
+- Establish one source of truth for navigation and screen state. Avoid two mutable values representing the same selection. For controlled composables render the parent state, forward events exactly once, and render the resulting state. Preserve navigation across configuration changes without restoring sensitive data into a different session.
+- Add stable test tags to meaningful controls and status labels. Do not use coordinate-only click scripts. Verify each control has a real action, intended disabled reason, or a documented placeholder. Fix unintended no-ops, not deliberate disabled safety controls.
+- Standardize asynchronous UI operation state (Idle / Loading / Success / Error). Disable duplicate taps while pending, reset flags in finally, render useful errors, and do not leave indefinite spinners. Display progress and errors close to the control. Keep settings toggles synchronized with authoritative fake/server state; handle rejection without silently flipping them back.
+- Check all tabs, search/filter interactions, secondary hubs, back behavior, details, menus, dialogs, scrolling, refresh, notification dismissal, empty/loading states and every existing feature screen. Verify lock precedence over routes and dialogs. For restricted action buttons, test disabled behavior and use fake callbacks only.
+
+P1 — TELEMETRY AND REFRESH RACES
+- Verify single-flight behavior with many concurrent fake refresh requests. A failure or cancellation must release busy state; a later refresh must work. Ignore out-of-order or previous-session results. A skipped duplicate should not incorrectly show completion.
+- Test manual and scheduled telemetry operations racing with one another, automatic due-time recheck, and errors during fake file output. Keep expensive work outside UI composition and avoid broad retry loops.
+- Review webhook/copy/share delivery separately using local dummy destinations, explicit user initiation and redacted fake payloads; do not send real account or telemetry information. Ensure private export folders, file references and metadata cannot be shared across users.
+- Use a fake clock for countdown and schedule tests. Verify rotation does not start duplicate loops and the newest inputs are used. Test clock changes and cancellation on disposal.
+
+P2 — BLOAT AND ARCHITECTURE REFACTOR
+- Original large files (approx decimal KB): TradingViewModel 254.2; MainActivity 104.1; TradeDashboardScreen 103.6; BotsHubScreen 94.5; StockDetailDialog 83.8. TradingViewModel had roughly 132 function declarations. Phase 2 extracted SyncDiagnostics only; the large architecture is not yet split.
+- First characterize existing behavior with unit and Compose tests. Extract one concern at a time: account read/availability state, quote presentation state, refresh coordination, notification UI, telemetry presentation and navigation state. Keep ViewModel as a lifecycle-aware coordinator; use typed immutable screen state, narrow dependencies and explicit UI event callbacks. Keep existing restricted actions disabled and unchanged.
+- Do not merely move a 250 KB class into multiple equally coupled files. Avoid new global state or duplicated StateFlows. Use lifecycle-aware collection at the narrowest useful screen boundary and immutable UI state with stable keys for lazy lists. Preserve state across configuration changes where appropriate.
+- MainActivity originally collected 48+ flows at the root. Measure recomposition before deciding which collections to move. A countdown tick should invalidate only the countdown; a symbol update should not unnecessarily invalidate unrelated tabs. Cache expensive pure display transformations by their actual inputs, not by arbitrary timers.
+- Audit unused imports, unreachable code, duplicate helpers, duplicate polling, unnecessary derived-state copies, large repeated composable layouts and unused dependencies. Use lint and compiler evidence; check dynamic references, reflection, resources and tests before removing any code. Do not delete entire features to make the project smaller. Do not enable release shrinking without testing it separately.
+
+6. DIAGNOSTICS ALREADY EXECUTED BY CHATGPT
+------------------------------------------
+Phase 1: original Kotlin PSI syntax 55 files / 41,083 lines / 0 errors; patched 56 files / 41,115 lines / 0 errors. XML 12, JSON 6, TOML 1 parsed; Firestore test JavaScript and wrapper shell syntax passed. Archive integrity passed. Phase 2: 58 Kotlin files / 41,359 lines / 0 syntax errors, including standalone smoke test source; XML 12, JSON 6, TOML 1; JS and shell syntax passed. Kotlin PSI parser was syntax-only (local Kotlin 1.9); it does not prove Android type compatibility.
+
+Phase 2 standalone Kotlin compilation/runtime: 13/13 checks passed:
+  1. Server acknowledgement
+  2. Cached data is not confirmed
+  3. Pending write is not confirmed
+  4. Exponential backoff
+  5. Backoff capped
+  6. Backoff lower bound
+  7. Known provider labels
+  8. Synthetic quote rejected
+  9. Unknown source rejected
+ 10. Invalid prices rejected
+ 11. Failed listener reconnects
+ 12. Inactive session does not retry
+ 13. Cancellation propagates without retry
+These were tests of extracted helpers and fake flows, not Android runtime or Firebase integration.
+
+BLOCKED / NOT RUN: Android Gradle compile, full JVM unit suite, Android lint, instrumentation, every-button interaction, Firebase rules emulator, API integration and runtime performance profiling. Gradle wrapper could not download Gradle 9.3.1 due to UnknownHostException services.gradle.org; no Android SDK/emulator and missing @firebase/rules-unit-testing. Do not convert these blocked tests to PASS without execution evidence.
+
+7. COMMANDS FOR GEMINI TO RUN IN A PROVISIONED TEST ENVIRONMENT
+---------------------------------------------------------------
+Do not compile or unpack a ZIP for this handoff; use the existing source checkout in AI Studio or Android Studio. The commands below are for Gemini or a local/CI runner, not commands already executed during this handoff.
+
+From the Android project root, with safe test dependencies and credentials configured:
+  java -version
+  ./gradlew --version
+  ./gradlew :app:compileDebugKotlin --stacktrace
+  ./gradlew :app:assembleDebug --stacktrace
+  ./gradlew :app:testDebugUnitTest --stacktrace
+  ./gradlew :app:lintDebug --stacktrace
+  bash diagnostics/run-smoke.sh
+  adb devices -l
+  ./gradlew :app:connectedDebugAndroidTest --stacktrace
+
+Use gradlew.bat on Windows. If a task name differs, inspect ./gradlew tasks --all rather than inventing tasks. If wrapper permissions fail, restore executable permission on Unix. Capture lint findings even though the current Gradle lint settings disable abortOnError. Confirm the standalone script's local Kotlin and coroutine-JAR requirements; it is independent of the Android build. Record actual exit codes and relevant reports under app/build/reports and app/build/test-results. Do not use release signing or deployment commands.
+
+Firestore local rules: firestore.test.js uses node:test, @firebase/rules-unit-testing, default project demo-no-project and local port 8085. firebase.json configures a named database; the rules test may use the default database. Check that the application test setup, rules and emulator database IDs agree. Create an isolated test-only Firebase config if needed; do not edit production config just to pass tests. Install compatible Firebase JS SDK, rules-unit-testing and firebase-tools in a test workspace; retain a lockfile if creating a test package. Example commands after setup:
+  node --check firestore.test.js
+  npx firebase emulators:exec --project demo-no-project --only firestore "node --test firestore.test.js"
+The emulator must run against the intended rules file and disposable demo project, not a production endpoint. Set FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 if required by the runner. Verify test rules are loaded and fail on an unauthorized access attempt. Never use firebase deploy. For Android tests use explicit emulator/fake initialization before repository construction; Android emulator host access commonly uses 10.0.2.2 rather than 127.0.0.1. Use fake auth or local Auth emulator; never production auth.
+
+8. REQUIRED TEST MATRIX AND ACCEPTANCE CONDITIONS
+-------------------------------------------------
+For each case record test ID, screen/component, preconditions, action, expected result, actual result, PASS/FAIL/BLOCKED/NOT RUN, test filename and evidence. Add automated tests for reproducible failures, fix the underlying source, and rerun. Examples below are minimum coverage, not a substitute for enumerating actual screens.
+
+T01 BUILD: debug compiles and assembles with actual compatible dependencies; JVM tests and lint run; no unresolved errors hidden by suppression.
+T02 NAVIGATION: every primary tab and secondary hub opens the intended content; parent/child selection remains identical; back and rotation restore correct tab; DiscoverNavigationTest passes.
+T03 LOCK: locked session cannot expose secondary screens, balances or account dialogs; fake unlock resumes intended safe destination. Test back, rotation and process restoration.
+T04 CONTROLS: click/toggle inventory covers every accessible control, including menu actions and default callbacks. Each expected fake event occurs once, with matching rendered state. Disabled controls stay disabled with a clear reason.
+T05 ERROR UI: simulate timeout, malformed response, permission denied, cancellation and missing provider values. No crash, false success, stale-as-current value, or stuck spinner.
+T06 ACCOUNT READS: confirmed empty, missing account, cache-only, pending write and server-confirmed states remain distinct. Offline/read failure does not show old balance as current. Reconnection updates state exactly once.
+T07 LISTENERS: transient failure reconnects without duplicate listeners; cancellation and permanent authorization failure stop appropriate work. Verify collection-level freshness indicators.
+T08 SESSION: sign-out during pending fake request, fast A -> B switching, and A -> sign-out -> A; no account A data or callbacks affect a new session. Verify service shutdown and settings/export isolation.
+T09 ROTATION: repeat screen recreation and background/foreground transitions; no duplicated listeners/jobs, navigation corruption, or lock bypass.
+T10 REFRESH: concurrent refresh taps, retry after failure, cancellation, out-of-order fake responses and old-session completion; one active primary refresh, no stuck busy flag, no late stale overwrite.
+T11 QUOTES: deterministic fake source/status cases (missing, invalid, synthetic, delayed, stale and valid display fixture); correct visible status, restricted real actions remain disabled, stale derived data is not displayed as current.
+T12 TELEMETRY: new inputs reflected, countdown updates independently, overlapping requests coalesce/reject consistently, fake output failure releases busy state, scheduled checks use fake clock; no real webhook sent.
+T13 FIRESTORE RULES: unauthenticated access denied; cross-user reads/writes denied; valid test-user paths allowed where rules intend; malformed/unauthorized writes rejected. Do not weaken rules to force a pass.
+T14 DATA RECONCILIATION: use fake/emulator data only; pending UI state, rejection, retry, concurrent updates and confirmed snapshots reconcile without duplicated state or silent data loss.
+T15 PRIVACY: logs contain no email, account IDs, credentials, raw paths, private account payloads or sensitive raw exceptions. No private exports visible to a different test session.
+T16 PERFORMANCE: profile same mock dataset, same emulator/device and build configuration before and after changes. No unsupported percentage claims; report measured numbers with units and conditions.
+
+9. PERFORMANCE MEASUREMENT PLAN
+--------------------------------
+Collect baseline and post-change measurements with identical test data and settings. Use Android Studio profiler, Compose Layout Inspector recomposition counts, frame metrics and network/mock request counters. If supported, add a separate debug/test benchmark configuration using AndroidX Benchmark or Macrobenchmark; do not add unnecessary production dependencies. Warm up consistently and repeat comparable trials; report medians and variability.
+
+Measure cold/warm startup (ms), tab-switch frame timing and missed frames, refresh latency (ms) with the same fake delay, peak/steady heap usage (MB), active coroutine/listener counts, request counts per refresh/minute, and recompositions of root/telemetry/screen components. Test long idle sessions, repeated navigation, and sign-out/re-entry for retained session state. Existing 60/min -> 2/min telemetry check reduction is calculated from scheduling intervals only, not a measured resource benchmark.
+
+10. REQUIRED FINAL DELIVERABLE FROM GEMINI
+------------------------------------------
+Return a concise engineering report with:
+- Starting source revision and which completed fixes were already present.
+- Exact files and symbols changed; provide reviewable source patches or apply them to the existing project when possible.
+- Root cause and fix for each defect, distinguishing historical Phase 1/2 work from new Gemini work.
+- Every test command actually executed, exit status, test counts, relevant report paths, failed test evidence and retest results.
+- Completed button/route inventory and per-control test results (include intentional disabled controls).
+- Before/after measurements only where actually recorded.
+- Remaining blockers, untested behavior, tradeoffs and assumptions. If a test cannot run, provide the exact command and required environment to reproduce it.
+- Preserve prior audit reports. Add GEMINI_MAINTENANCE_REPORT.md and regression tests if modifying the source; do not create a replacement project or deploy anything.
+
+Definition of done: source changes are reviewable; no new syntax/type/lint errors in actual executed checks; account/session isolation and lock tests pass; fake UI actions and data freshness state stay synchronized; runtime coverage and benchmark gaps are explicitly documented. The project is a development/mock-testing candidate only. No production or real-money readiness claim.
+
+END OF HANDOFF

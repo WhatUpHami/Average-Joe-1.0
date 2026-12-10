@@ -52,6 +52,7 @@ import java.util.Locale
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
 import com.example.data.TradeRecord
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
@@ -684,6 +685,7 @@ private fun WebullWatchlistRow(
                     }
                 }
 
+                val hasLiveQuote = SyncDiagnostics.isProviderQuote(quote)
                 // Middle Column: Compact Webull 1m Sparkline with Amber Buy-In Reference Line
                 Box(
                     modifier = Modifier
@@ -694,8 +696,8 @@ private fun WebullWatchlistRow(
                         symbol = sym,
                         minuteSeries = quote?.minuteSeries.orEmpty(),
                         currentPriceUsd = priceUsd,
-                        marketOpen = quote?.marketOpen ?: true,
-                        sourceName = quote?.sourceName ?: "1m",
+                        marketOpen = if (hasLiveQuote) quote!!.marketOpen else false,
+                        sourceName = SyncDiagnostics.displaySourceLabel(quote),
                         entryPriceUsd = entryPx,
                         buyFillPrices = buyFillPrices,
                         candles1m = quote?.candles1m.orEmpty(),
@@ -712,9 +714,9 @@ private fun WebullWatchlistRow(
                 ) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = FormatUtils.formatPriceUsd(priceUsd),
+                            text = if (hasLiveQuote) FormatUtils.formatPriceUsd(priceUsd) else "NO LIVE QUOTE",
                             style = MaterialTheme.typography.labelLarge,
-                            color = SnowTextPrimary,
+                            color = if (hasLiveQuote) SnowTextPrimary else HoneyAmber,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
@@ -723,25 +725,34 @@ private fun WebullWatchlistRow(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(chgColor)
+                                .background(if (hasLiveQuote) chgColor else HoneyAmber.copy(alpha = 0.25f))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "%+.2f%%".format(chg24h),
+                                text = if (hasLiveQuote) "%+.2f%%".format(chg24h) else "SIM / NOT LIVE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = Color(0xFF04141C),
+                                color = if (hasLiveQuote) Color(0xFF04141C) else HoneyAmber,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1
                             )
                         }
                         if (heldQty > 0.0 && entryPx > 0.0) {
-                            val heldVal = heldQty * priceUsd
-                            Text(
-                                text = "${FormatUtils.formatCurrency(heldVal, displayCurrency, fxRates)} (${"%+.1f".format(pnlPct)}%)",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                color = if (pnlPct >= 0.0) EmeraldGreen else CoralRed,
-                                maxLines = 1
-                            )
+                            if (hasLiveQuote) {
+                                val heldVal = heldQty * priceUsd
+                                Text(
+                                    text = "${FormatUtils.formatCurrency(heldVal, displayCurrency, fxRates)} (${"%+.1f".format(pnlPct)}%)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = if (pnlPct >= 0.0) EmeraldGreen else CoralRed,
+                                    maxLines = 1
+                                )
+                            } else {
+                                Text(
+                                    text = "Held ${FormatUtils.formatUnits(heldQty)} • Awaiting Live",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = HoneyAmber,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 

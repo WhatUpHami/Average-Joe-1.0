@@ -10,7 +10,9 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -19,8 +21,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import org.json.JSONArray
-import org.json.JSONObject
 
 enum class OperationType(val value: String) {
     CREATE("create"),
@@ -31,54 +31,162 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
-fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+/**
+ * Pure non-PII diagnostic formatter for Firestore errors.
+ * Never includes UID, email, emailVerified, tenantId, providerData, raw Firestore path, or raw exception messages.
+ */
+fun buildSanitizedFirestoreErrorPayload(
+    exception: Throwable,
+    operationType: OperationType,
+    path: String?,
+    authPresent: Boolean = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+): String {
     val causes = generateSequence(exception) { it.cause }
     val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
-
-    val providerInfoList = currentUser?.providerData?.map { provider ->
-        JSONObject().apply {
-            put("providerId", provider.providerId)
-            put("email", provider.email)
-        }
-    } ?: emptyList()
-
-    val authInfoJson = JSONObject().apply {
-        put("userId", currentUser?.uid)
-        put("email", currentUser?.email)
-        put("emailVerified", currentUser?.isEmailVerified)
-        put("tenantId", currentUser?.tenantId)
-        put("providerInfo", JSONArray(providerInfoList))
-    }
-
-    val errorInfoJson = JSONObject().apply {
-        put("error", rootError.message ?: rootError.toString())
-        put("operationType", operationType.value)
-        put("path", path)
-        put("authInfo", authInfoJson)
-    }
-
-    val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
-    return jsonString
+    val summary = SyncDiagnostics.sanitizeErrorForLog(
+        operation = operationType.value,
+        error = rootError,
+        pathPresent = !path.isNullOrBlank()
+    )
+    return "$summary auth_present=$authPresent"
 }
 
-class FirestoreRepository(private val db: FirebaseFirestore) {
+fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+    val sanitized = buildSanitizedFirestoreErrorPayload(
+        exception = exception,
+        operationType = operationType,
+        path = path
+    )
+    runCatching { Log.e("FirestoreError", sanitized) }
+    return sanitized
+}
+
+interface TradingCloudRepository {
+    val sessionGenerationId: Long
+    val boundUid: String?
+    fun isSessionCurrent(): Boolean
+
+    fun observeAccount(): Flow<CloudSnapshot<UserAccount?>>
+    fun observePositions(): Flow<CloudSnapshot<List<PortfolioPosition>>>
+    fun observeTradesState(): Flow<CloudCollectionState<TradeRecord>>
+    fun observeAlertsState(): Flow<CloudCollectionState<PriceAlert>>
+    fun observeEquityHistoryState(): Flow<CloudCollectionState<EquityPoint>>
+    fun observeLimitOrdersState(): Flow<CloudCollectionState<LimitOrder>>
+    fun observeAuditLogsState(): Flow<CloudCollectionState<AuditLogEntry>>
+
+    fun observeTrades(): Flow<List<TradeRecord>>
+    fun observeAlerts(): Flow<List<PriceAlert>>
+    fun observeEquityHistory(): Flow<List<EquityPoint>>
+    fun observeLimitOrders(): Flow<List<LimitOrder>>
+    fun observeAuditLogs(): Flow<List<AuditLogEntry>>
+
+    suspend fun ensureDefaultAccountAndPositions(todayDate: String): Result<Unit>
+    suspend fun clearAllPositions(): Result<Unit>
+    suspend fun purgePaperDataForLiveMode(): Result<Unit>
+    suspend fun updateAccountFields(fields: Map<String, Any>): Result<Unit>
+    suspend fun upsertPositionIfAbsent(symbol: String, name: String, category: String): Result<Unit>
+    suspend fun updatePositionFields(symbol: String, fields: Map<String, Any>): Result<Unit>
+    suspend fun deletePosition(symbol: String): Result<Unit>
+    suspend fun recordTrade(
+        symbol: String,
+        action: String,
+        orderType: String,
+        priceUsd: Double,
+        quantity: Double,
+        valueUsd: Double,
+        feeUsd: Double,
+        realizedPnlUsd: Double,
+        trailPct: Double,
+        confidence: Double,
+        reason: String,
+        timeLabel: String,
+        mode: String = "PAPER",
+        expectedPriceUsd: Double = 0.0,
+        slippageUsd: Double = 0.0,
+        slippagePct: Double = 0.0,
+        executionVenue: String = "PHONE",
+        exchangeTxId: String = ""
+    ): Result<Unit>
+    suspend fun logAuditEvent(
+        eventType: String,
+        actor: String,
+        symbol: String,
+        summary: String,
+        detail: String,
+        timeLabel: String,
+        expectedPriceUsd: Double = 0.0,
+        executedPriceUsd: Double = 0.0,
+        slippagePct: Double = 0.0,
+        exchangeTxId: String = ""
+    ): Result<Unit>
+    suspend fun addPriceAlert(symbol: String, conditionType: String, threshold: Double, note: String): Result<Unit>
+    suspend fun updatePriceAlert(alertId: String, fields: Map<String, Any>): Result<Unit>
+    suspend fun deletePriceAlert(alertId: String): Result<Unit>
+    suspend fun logEquityPoint(equityUsd: Double, cashUsd: Double, holdingsUsd: Double, timeLabel: String): Result<Unit>
+    suspend fun clearEquityHistory(): Result<Unit>
+    suspend fun clearAllTrades(): Result<Unit>
+    suspend fun clearAllLimitOrders(): Result<Unit>
+
+    suspend fun fetchAccountOnce(): UserAccount?
+    suspend fun fetchPositionsOnce(): List<PortfolioPosition>
+    suspend fun fetchAlertsOnce(): List<PriceAlert>
+    suspend fun fetchActiveLimitOrdersOnce(): List<LimitOrder>
+
+    suspend fun fetchAccountOnceStrict(): Result<UserAccount?>
+    suspend fun fetchPositionsOnceStrict(): Result<List<PortfolioPosition>>
+    suspend fun fetchActiveLimitOrdersOnceStrict(): Result<List<LimitOrder>>
+
+    suspend fun addLimitOrder(
+        symbol: String,
+        side: String,
+        triggerCondition: String,
+        targetPriceUsd: Double,
+        orderUsdAmount: Double,
+        orderUnits: Double,
+        sellAll: Boolean,
+        trailingStopPct: Double,
+        note: String
+    ): Result<String>
+    suspend fun updateLimitOrder(orderId: String, fields: Map<String, Any>): Result<Unit>
+    suspend fun deleteLimitOrder(orderId: String): Result<Unit>
+    suspend fun flushPendingWritesToGoogleAccount(): Result<Unit>
+}
+
+class FirestoreRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+    boundUidOverride: String? = null
+) : TradingCloudRepository {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
+        db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        auth = Firebase.auth,
+        boundUidOverride = null
     )
 
-    private val auth = Firebase.auth
+    override val sessionGenerationId: Long = SyncDiagnostics.nextSessionGenerationId()
+    override val boundUid: String? = boundUidOverride ?: auth.currentUser?.uid
+
+    override fun isSessionCurrent(): Boolean {
+        val pinned = boundUid
+        val live = auth.currentUser?.uid
+        return !pinned.isNullOrBlank() && live == pinned
+    }
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+        val pinned = boundUid
+        val live = auth.currentUser?.uid
+        if (pinned.isNullOrBlank() || live.isNullOrBlank()) {
+            throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+        }
+        if (live != pinned) {
+            throw SessionMismatchException("Authenticated user changed; stale session repository blocked.")
+        }
+        return pinned
     }
 
     private fun sanitizeId(raw: String): String {
@@ -86,192 +194,191 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         return cleaned.ifBlank { "item_${System.currentTimeMillis()}" }
     }
 
-    fun observeAccount(): Flow<UserAccount?> = flow {
+    override fun observeAccount(): Flow<CloudSnapshot<UserAccount?>> = flow {
         val uid = requireUserId()
         val path = "users/$uid"
         emitAll(
-            db.collection("users").document(uid)
-                .snapshots()
-                .map { snapshot ->
-                    if (snapshot.exists()) {
-                        snapshot.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    } else {
-                        null
+            SyncDiagnostics.retryCloudListener(sessionCheck = { isSessionCurrent() }) {
+                db.collection("users").document(uid)
+                    .snapshots(MetadataChanges.INCLUDE)
+                    .map { snapshot ->
+                        val account = if (snapshot.exists()) {
+                            snapshot.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        } else {
+                            null
+                        }
+                        CloudSnapshot(
+                            value = account,
+                            fromCache = snapshot.metadata.isFromCache,
+                            hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                            sessionGenerationId = sessionGenerationId,
+                            ownerUid = uid
+                        )
                     }
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                if (isSessionCurrent()) {
+                    handleFirestoreError(error, OperationType.GET, path)
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
-                    }
-                    throw error
-                }
+                throw error
+            }
         )
     }
 
-    fun observePositions(): Flow<List<PortfolioPosition>> = flow {
+    override fun observePositions(): Flow<CloudSnapshot<List<PortfolioPosition>>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/positions"
         emitAll(
-            db.collection("users").document(uid).collection("positions")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(PortfolioPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+            SyncDiagnostics.retryCloudListener(sessionCheck = { isSessionCurrent() }) {
+                db.collection("users").document(uid).collection("positions")
+                    .snapshots(MetadataChanges.INCLUDE)
+                    .map { snapshot ->
+                        val items = snapshot.toObjects(
+                            PortfolioPosition::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                        CloudSnapshot(
+                            value = items,
+                            fromCache = snapshot.metadata.isFromCache,
+                            hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                            sessionGenerationId = sessionGenerationId,
+                            ownerUid = uid
+                        )
                     }
-                    throw error
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                if (isSessionCurrent()) {
+                    handleFirestoreError(error, OperationType.LIST, path)
                 }
+                throw error
+            }
         )
     }
 
-    fun observeTrades(): Flow<List<TradeRecord>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/trades"
+    private fun <T> observeCollectionState(
+        collectionName: String,
+        queryBuilder: (String) -> Query,
+        mapper: (com.google.firebase.firestore.QuerySnapshot) -> List<T>
+    ): Flow<CloudCollectionState<T>> = flow {
+        emit(CloudCollectionState.Loading)
+        val uid = try {
+            requireUserId()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val (cat, _) = SyncDiagnostics.classifyException(e)
+            emit(CloudCollectionState.Error(cat, e.javaClass.simpleName))
+            return@flow
+        }
+        val path = "users/$uid/$collectionName"
         emitAll(
-            db.collection("users").document(uid).collection("trades")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+            SyncDiagnostics.retryCloudListener(sessionCheck = { isSessionCurrent() }) {
+                queryBuilder(uid)
+                    .snapshots(MetadataChanges.INCLUDE)
+                    .map { snapshot ->
+                        val items = mapper(snapshot)
+                        when {
+                            snapshot.metadata.hasPendingWrites() -> CloudCollectionState.Pending(items)
+                            snapshot.metadata.isFromCache -> CloudCollectionState.Cached(items)
+                            else -> CloudCollectionState.Ready(items)
+                        }
                     }
-                    throw error
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                if (isSessionCurrent()) {
+                    handleFirestoreError(error, OperationType.LIST, path)
                 }
+                val (cat, _) = SyncDiagnostics.classifyException(error)
+                val fsCode = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()?.code?.name ?: error.javaClass.simpleName
+                emit(CloudCollectionState.Error(cat, fsCode))
+            }
         )
     }
 
-    fun observeAlerts(): Flow<List<PriceAlert>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/alerts"
-        emitAll(
-            db.collection("users").document(uid).collection("alerts")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
+    override fun observeTradesState(): Flow<CloudCollectionState<TradeRecord>> =
+        observeCollectionState(
+            collectionName = "trades",
+            queryBuilder = { uid ->
+                db.collection("users").document(uid).collection("trades")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+            },
+            mapper = { snapshot ->
+                snapshot.toObjects(TradeRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         )
-    }
 
-    fun observeEquityHistory(): Flow<List<EquityPoint>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/equity"
-        emitAll(
-            db.collection("users").document(uid).collection("equity")
-                .orderBy("createdAt", Query.Direction.ASCENDING)
-                .limitToLast(360)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(EquityPoint::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
+    override fun observeAlertsState(): Flow<CloudCollectionState<PriceAlert>> =
+        observeCollectionState(
+            collectionName = "alerts",
+            queryBuilder = { uid ->
+                db.collection("users").document(uid).collection("alerts")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+            },
+            mapper = { snapshot ->
+                snapshot.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         )
-    }
 
-    fun observeLimitOrders(): Flow<List<LimitOrder>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/limitOrders"
-        emitAll(
-            db.collection("users").document(uid).collection("limitOrders")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
+    override fun observeEquityHistoryState(): Flow<CloudCollectionState<EquityPoint>> =
+        observeCollectionState(
+            collectionName = "equity",
+            queryBuilder = { uid ->
+                db.collection("users").document(uid).collection("equity")
+                    .orderBy("createdAt", Query.Direction.ASCENDING)
+                    .limitToLast(360)
+            },
+            mapper = { snapshot ->
+                snapshot.toObjects(EquityPoint::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         )
-    }
+
+    override fun observeLimitOrdersState(): Flow<CloudCollectionState<LimitOrder>> =
+        observeCollectionState(
+            collectionName = "limitOrders",
+            queryBuilder = { uid ->
+                db.collection("users").document(uid).collection("limitOrders")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+            },
+            mapper = { snapshot ->
+                snapshot.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        )
 
     @Volatile
     private var latestAuditHash: String = "GENESIS"
 
-    fun observeAuditLogs(): Flow<List<AuditLogEntry>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/auditLogs"
-        emitAll(
-            db.collection("users").document(uid).collection("auditLogs")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(120)
-                .snapshots()
-                .map { snapshot ->
-                    val list = snapshot.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    list.firstOrNull()?.entryHash?.takeIf { it.isNotBlank() }?.let {
-                        latestAuditHash = it
-                    }
-                    list
+    override fun observeAuditLogsState(): Flow<CloudCollectionState<AuditLogEntry>> =
+        observeCollectionState(
+            collectionName = "auditLogs",
+            queryBuilder = { uid ->
+                db.collection("users").document(uid).collection("auditLogs")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(120)
+            },
+            mapper = { snapshot ->
+                val list = snapshot.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                list.firstOrNull()?.entryHash?.takeIf { it.isNotBlank() }?.let {
+                    latestAuditHash = it
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
+                list
+            }
         )
-    }
 
-    suspend fun ensureDefaultAccountAndPositions(todayDate: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+    override fun observeTrades(): Flow<List<TradeRecord>> = observeTradesState().map { it.itemsOrEmpty() }
+    override fun observeAlerts(): Flow<List<PriceAlert>> = observeAlertsState().map { it.itemsOrEmpty() }
+    override fun observeEquityHistory(): Flow<List<EquityPoint>> = observeEquityHistoryState().map { it.itemsOrEmpty() }
+    override fun observeLimitOrders(): Flow<List<LimitOrder>> = observeLimitOrdersState().map { it.itemsOrEmpty() }
+    override fun observeAuditLogs(): Flow<List<AuditLogEntry>> = observeAuditLogsState().map { it.itemsOrEmpty() }
+
+    override suspend fun ensureDefaultAccountAndPositions(todayDate: String): Result<Unit> {
+        var docPath = "users/session"
         return try {
             val uid = requireUserId()
             val userRef = db.collection("users").document(uid)
             docPath = userRef.path
-            val snap = userRef.get().await()
+            val snap = userRef.get(Source.SERVER).await()
             if (!snap.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
@@ -395,10 +502,11 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun clearAllPositions(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val collPath = "users/$uid/positions"
+    override suspend fun clearAllPositions(): Result<Unit> {
+        var collPath = "users/session/positions"
         return try {
+            val uid = requireUserId()
+            collPath = "users/$uid/positions"
             val posSnap = db.collection("users").document(uid).collection("positions").get().await()
             val resetPayload = mapOf(
                 "quantity" to 0.0,
@@ -424,10 +532,10 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun purgePaperDataForLiveMode(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        var docPath = "users/$uid"
+    override suspend fun purgePaperDataForLiveMode(): Result<Unit> {
+        var docPath = "users/session"
         return try {
+            val uid = requireUserId()
             val userRef = db.collection("users").document(uid)
             docPath = userRef.path
             userRef.update(
@@ -487,8 +595,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updateAccountFields(fields: Map<String, Any>): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+    override suspend fun updateAccountFields(fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/session"
         return try {
             val uid = requireUserId()
             val userRef = db.collection("users").document(uid)
@@ -505,13 +613,13 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun upsertPositionIfAbsent(
+    override suspend fun upsertPositionIfAbsent(
         symbol: String,
         name: String,
         category: String
     ): Result<Unit> {
         val symId = sanitizeId(symbol.uppercase())
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        var docPath = "users/session/positions/$symId"
         return try {
             val uid = requireUserId()
             val posRef = db.collection("users").document(uid).collection("positions").document(symId)
@@ -555,9 +663,9 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updatePositionFields(symbol: String, fields: Map<String, Any>): Result<Unit> {
+    override suspend fun updatePositionFields(symbol: String, fields: Map<String, Any>): Result<Unit> {
         val symId = sanitizeId(symbol.uppercase())
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        var docPath = "users/session/positions/$symId"
         return try {
             val uid = requireUserId()
             val posRef = db.collection("users").document(uid).collection("positions").document(symId)
@@ -574,9 +682,9 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deletePosition(symbol: String): Result<Unit> {
+    override suspend fun deletePosition(symbol: String): Result<Unit> {
         val symId = sanitizeId(symbol.uppercase())
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/$symId"
+        var docPath = "users/session/positions/$symId"
         return try {
             val uid = requireUserId()
             val posRef = db.collection("users").document(uid).collection("positions").document(symId)
@@ -591,7 +699,7 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun recordTrade(
+    override suspend fun recordTrade(
         symbol: String,
         action: String,
         orderType: String,
@@ -604,14 +712,14 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         confidence: Double,
         reason: String,
         timeLabel: String,
-        mode: String = "PAPER",
-        expectedPriceUsd: Double = 0.0,
-        slippageUsd: Double = 0.0,
-        slippagePct: Double = 0.0,
-        executionVenue: String = "PHONE",
-        exchangeTxId: String = ""
+        mode: String,
+        expectedPriceUsd: Double,
+        slippageUsd: Double,
+        slippagePct: Double,
+        executionVenue: String,
+        exchangeTxId: String
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trades"
+        var docPath = "users/session/trades"
         return try {
             val uid = requireUserId()
             val tradeRef = db.collection("users").document(uid).collection("trades").document()
@@ -651,19 +759,19 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun logAuditEvent(
+    override suspend fun logAuditEvent(
         eventType: String,
         actor: String,
         symbol: String,
         summary: String,
         detail: String,
         timeLabel: String,
-        expectedPriceUsd: Double = 0.0,
-        executedPriceUsd: Double = 0.0,
-        slippagePct: Double = 0.0,
-        exchangeTxId: String = ""
+        expectedPriceUsd: Double,
+        executedPriceUsd: Double,
+        slippagePct: Double,
+        exchangeTxId: String
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/auditLogs"
+        var docPath = "users/session/auditLogs"
         return try {
             val uid = requireUserId()
             val auditRef = db.collection("users").document(uid).collection("auditLogs").document()
@@ -719,13 +827,13 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun addPriceAlert(
+    override suspend fun addPriceAlert(
         symbol: String,
         conditionType: String,
         threshold: Double,
         note: String
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts"
+        var docPath = "users/session/alerts"
         return try {
             val uid = requireUserId()
             val alertRef = db.collection("users").document(uid).collection("alerts").document()
@@ -757,8 +865,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updatePriceAlert(alertId: String, fields: Map<String, Any>): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts/$alertId"
+    override suspend fun updatePriceAlert(alertId: String, fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/session/alerts/$alertId"
         return try {
             val uid = requireUserId()
             require(alertId.isNotBlank()) { "Alert ID cannot be blank" }
@@ -776,8 +884,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deletePriceAlert(alertId: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/alerts/$alertId"
+    override suspend fun deletePriceAlert(alertId: String): Result<Unit> {
+        var docPath = "users/session/alerts/$alertId"
         return try {
             val uid = requireUserId()
             require(alertId.isNotBlank()) { "Alert ID cannot be blank" }
@@ -793,13 +901,13 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun logEquityPoint(
+    override suspend fun logEquityPoint(
         equityUsd: Double,
         cashUsd: Double,
         holdingsUsd: Double,
         timeLabel: String
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/equity"
+        var docPath = "users/session/equity"
         return try {
             val uid = requireUserId()
             val eqRef = db.collection("users").document(uid).collection("equity").document()
@@ -823,10 +931,11 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun clearEquityHistory(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val collPath = "users/$uid/equity"
+    override suspend fun clearEquityHistory(): Result<Unit> {
+        var collPath = "users/session/equity"
         return try {
+            val uid = requireUserId()
+            collPath = "users/$uid/equity"
             val docs = db.collection("users").document(uid).collection("equity").get().await()
             for (chunk in docs.documents.chunked(400)) {
                 val batch = db.batch()
@@ -844,10 +953,11 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun clearAllTrades(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val collPath = "users/$uid/trades"
+    override suspend fun clearAllTrades(): Result<Unit> {
+        var collPath = "users/session/trades"
         return try {
+            val uid = requireUserId()
+            collPath = "users/$uid/trades"
             val docs = db.collection("users").document(uid).collection("trades").get().await()
             for (chunk in docs.documents.chunked(400)) {
                 val batch = db.batch()
@@ -865,10 +975,11 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun clearAllLimitOrders(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val collPath = "users/$uid/limitOrders"
+    override suspend fun clearAllLimitOrders(): Result<Unit> {
+        var collPath = "users/session/limitOrders"
         return try {
+            val uid = requireUserId()
+            collPath = "users/$uid/limitOrders"
             val docs = db.collection("users").document(uid).collection("limitOrders").get().await()
             for (chunk in docs.documents.chunked(400)) {
                 val batch = db.batch()
@@ -886,47 +997,83 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun fetchAccountOnce(): UserAccount? {
+    override suspend fun fetchAccountOnceStrict(): Result<UserAccount?> {
+        var docPath = "users/session"
         return try {
             val uid = requireUserId()
-            val snap = db.collection("users").document(uid).get().await()
-            if (snap.exists()) {
+            docPath = "users/$uid"
+            val snap = db.collection("users").document(uid).get(Source.SERVER).await()
+            val account = if (snap.exists()) {
                 snap.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             } else {
                 null
             }
+            Result.success(account)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            null
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
         }
     }
 
-    suspend fun fetchPositionsOnce(): List<PortfolioPosition> {
+    override suspend fun fetchPositionsOnceStrict(): Result<List<PortfolioPosition>> {
+        var collPath = "users/session/positions"
         return try {
             val uid = requireUserId()
-            val snap = db.collection("users").document(uid).collection("positions").get().await()
-            snap.toObjects(PortfolioPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            collPath = "users/$uid/positions"
+            val snap = db.collection("users").document(uid).collection("positions").get(Source.SERVER).await()
+            val items = snap.toObjects(PortfolioPosition::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(items)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emptyList()
+            handleFirestoreError(e, OperationType.LIST, collPath)
+            Result.failure(e)
         }
     }
 
-    suspend fun fetchAlertsOnce(): List<PriceAlert> {
+    override suspend fun fetchActiveLimitOrdersOnceStrict(): Result<List<LimitOrder>> {
+        var collPath = "users/session/limitOrders"
         return try {
             val uid = requireUserId()
-            val snap = db.collection("users").document(uid).collection("alerts").get().await()
+            collPath = "users/$uid/limitOrders"
+            val snap = db.collection("users").document(uid)
+                .collection("limitOrders")
+                .whereEqualTo("status", "ACTIVE")
+                .get(Source.SERVER)
+                .await()
+            val items = snap.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, collPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchAccountOnce(): UserAccount? = fetchAccountOnceStrict().getOrNull()
+
+    override suspend fun fetchPositionsOnce(): List<PortfolioPosition> =
+        fetchPositionsOnceStrict().getOrDefault(emptyList())
+
+    override suspend fun fetchAlertsOnce(): List<PriceAlert> {
+        var collPath = "users/session/alerts"
+        return try {
+            val uid = requireUserId()
+            collPath = "users/$uid/alerts"
+            val snap = db.collection("users").document(uid).collection("alerts").get(Source.SERVER).await()
             snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, collPath)
             emptyList()
         }
     }
 
-    suspend fun addLimitOrder(
+    override suspend fun addLimitOrder(
         symbol: String,
         side: String,
         triggerCondition: String,
@@ -937,7 +1084,7 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         trailingStopPct: Double,
         note: String
     ): Result<String> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders"
+        var docPath = "users/session/limitOrders"
         return try {
             val uid = requireUserId()
             val orderRef = db.collection("users").document(uid).collection("limitOrders").document()
@@ -971,8 +1118,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updateLimitOrder(orderId: String, fields: Map<String, Any>): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders/$orderId"
+    override suspend fun updateLimitOrder(orderId: String, fields: Map<String, Any>): Result<Unit> {
+        var docPath = "users/session/limitOrders/$orderId"
         return try {
             val uid = requireUserId()
             require(orderId.isNotBlank()) { "Limit order ID cannot be blank" }
@@ -990,8 +1137,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteLimitOrder(orderId: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/limitOrders/$orderId"
+    override suspend fun deleteLimitOrder(orderId: String): Result<Unit> {
+        var docPath = "users/session/limitOrders/$orderId"
         return try {
             val uid = requireUserId()
             require(orderId.isNotBlank()) { "Limit order ID cannot be blank" }
@@ -1007,35 +1154,21 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun fetchActiveLimitOrdersOnce(): List<LimitOrder> {
+    override suspend fun fetchActiveLimitOrdersOnce(): List<LimitOrder> =
+        fetchActiveLimitOrdersOnceStrict().getOrDefault(emptyList())
+
+    override suspend fun flushPendingWritesToGoogleAccount(): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val snap = db.collection("users").document(uid)
-                .collection("limitOrders")
-                .whereEqualTo("status", "ACTIVE")
-                .get()
+            db.collection("users").document(uid)
+                .update(mapOf("updatedAt" to FieldValue.serverTimestamp()))
                 .await()
-            snap.toObjects(LimitOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    suspend fun flushPendingWritesToGoogleAccount(): Result<Unit> {
-        return try {
-            val uid = auth.currentUser?.uid
-            if (!uid.isNullOrBlank()) {
-                db.collection("users").document(uid)
-                    .update(mapOf("updatedAt" to FieldValue.serverTimestamp()))
-                    .await()
-            }
             db.waitForPendingWrites().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/session")
             Result.failure(e)
         }
     }

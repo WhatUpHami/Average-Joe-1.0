@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ fun WalletsHubScreen(
     lastKrakenSyncLabel: String = "Not synced",
     onSyncKrakenBalances: () -> Unit = {}
 ) {
+    BackHandler { onNavigateBack() }
     var allocationAmtInput by remember { mutableStateOf("100.00") }
     var allocationTarget by remember { mutableStateOf("SAVINGS_VAULT") } // "SAVINGS_VAULT" or "CRYPTO_STOCKS"
 

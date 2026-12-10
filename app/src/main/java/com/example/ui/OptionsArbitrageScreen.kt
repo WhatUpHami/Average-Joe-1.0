@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.SupportedCurrency
@@ -30,6 +32,7 @@ fun OptionsArbitrageScreen(
     fxRates: Map<String, Double>,
     onNavigateBack: () -> Unit
 ) {
+    BackHandler { onNavigateBack() }
     val coroutineScope = rememberCoroutineScope()
     var volatilityMode by remember { mutableStateOf("IRON CONDOR") }
     var targetSymbol by remember { mutableStateOf("SPY") }
@@ -47,6 +50,7 @@ fun OptionsArbitrageScreen(
     }
 
     Scaffold(
+        modifier = Modifier.testTag("options_arbitrage_screen"),
         containerColor = OceanBgApp,
         topBar = {
             Surface(

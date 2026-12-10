@@ -491,14 +491,22 @@ fun GoogleSignInGateScreen(
 
 @Composable
 fun BiometricOrPinLockScreen(
+    ownerUid: String? = null,
     onUnlocked: () -> Unit
 ) {
     val context = LocalContext.current
-    val savedPin = remember { BiometricSecurityHelper.getSavedPin(context) }
+    val savedPin = remember(ownerUid) { BiometricSecurityHelper.getSavedPin(context, ownerUid) }
     val hardwareBioAvailable = remember { BiometricSecurityHelper.isHardwareBiometricAvailable(context) }
-    var enteredPin by remember { mutableStateOf("") }
-    var feedbackMessage by remember {
-        mutableStateOf("Enter your Trading Desk PIN (Default: $savedPin) or tap Biometric Verify.")
+    val isDefaultPin = savedPin == "2468"
+    var enteredPin by remember(ownerUid) { mutableStateOf("") }
+    var feedbackMessage by remember(ownerUid, savedPin) {
+        mutableStateOf(
+            if (isDefaultPin) {
+                "Enter your Trading Desk PIN (Default: 2468) or tap Biometric Verify."
+            } else {
+                "Enter your Trading Desk PIN or tap Biometric Verify."
+            }
+        )
     }
     var isError by remember { mutableStateOf(false) }
 
@@ -506,7 +514,8 @@ fun BiometricOrPinLockScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(OceanBgApp)
-            .padding(20.dp),
+            .padding(20.dp)
+            .testTag("biometric_lock_screen"),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -614,14 +623,22 @@ fun BiometricOrPinLockScreen(
                                             "CLR" -> {
                                                 enteredPin = ""
                                                 isError = false
-                                                feedbackMessage = "PIN cleared. Default PIN is $savedPin."
+                                                feedbackMessage = if (isDefaultPin) {
+                                                    "PIN cleared. Default PIN is 2468."
+                                                } else {
+                                                    "PIN cleared. Enter your Trading Desk PIN."
+                                                }
                                             }
                                             "OK" -> {
                                                 if (enteredPin == savedPin) {
                                                     onUnlocked()
                                                 } else {
                                                     isError = true
-                                                    feedbackMessage = "Incorrect PIN. Try $savedPin."
+                                                    feedbackMessage = if (isDefaultPin) {
+                                                        "Incorrect PIN. Default PIN is 2468."
+                                                    } else {
+                                                        "Incorrect PIN. Please try again."
+                                                    }
                                                     enteredPin = ""
                                                 }
                                             }

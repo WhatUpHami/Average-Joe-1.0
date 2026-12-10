@@ -62,6 +62,7 @@ import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
 import com.example.ui.theme.CoralRed
@@ -553,10 +554,17 @@ fun TradeDashboardScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val liveCount = sortedPositions.count { SyncDiagnostics.isProviderQuote(quotesMap[it.symbol]) }
+                                    val headerTitle = when {
+                                        sortedPositions.isEmpty() -> "MY STOCKS & CRYPTO • LIVE 1M (0)"
+                                        liveCount == sortedPositions.size -> "MY STOCKS & CRYPTO • LIVE 1M (${sortedPositions.size})"
+                                        liveCount == 0 -> "MY STOCKS & CRYPTO • NO LIVE QUOTES (${sortedPositions.size})"
+                                        else -> "MY STOCKS & CRYPTO • LIVE $liveCount/${sortedPositions.size}"
+                                    }
                                     Text(
-                                        text = "MY STOCKS & CRYPTO • LIVE 1M (${sortedPositions.size})",
+                                        text = headerTitle,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = EmeraldGreen,
+                                        color = if (liveCount == sortedPositions.size) EmeraldGreen else HoneyAmber,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
@@ -1223,12 +1231,13 @@ private fun TrackedPositionCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             // 1M Live Sparkline / Candlestick Chart with Buy Entry Lines
+            val hasLiveQuote = SyncDiagnostics.isProviderQuote(quote)
             MinuteSparklineChart(
                 symbol = sym,
                 minuteSeries = quote?.minuteSeries.orEmpty(),
                 currentPriceUsd = priceUsd,
-                marketOpen = quote?.marketOpen ?: true,
-                sourceName = quote?.sourceName ?: "Yahoo 1m",
+                marketOpen = if (hasLiveQuote) quote!!.marketOpen else false,
+                sourceName = SyncDiagnostics.displaySourceLabel(quote),
                 entryPriceUsd = if (heldQty > 0.0) entryPx else 0.0,
                 buyFillPrices = buyFillPrices,
                 candles1m = quote?.candles1m.orEmpty(),

@@ -248,7 +248,9 @@ data class MarketQuoteSummary(
     val bidPriceUsd: Double = 0.0,
     val askPriceUsd: Double = 0.0,
     val spreadPct: Double = 0.0,
-    val vwap24hUsd: Double = 0.0
+    val vwap24hUsd: Double = 0.0,
+    val provenanceStatus: QuoteProvenanceStatus = QuoteProvenanceStatus.LIVE_PROVIDER,
+    val isSimulated: Boolean = false
 )
 
 data class MarketNewsItem(

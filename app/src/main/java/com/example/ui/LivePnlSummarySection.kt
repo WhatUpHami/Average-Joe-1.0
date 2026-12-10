@@ -743,9 +743,9 @@ fun LazyListScope.botLifetimePnlItems(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "LIVE 1M PULL • ${activeSummary.updatedTimeLabel}",
+                            text = "1M DESK SYNC • ${activeSummary.updatedTimeLabel}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldGreen
+                            color = SeafoamCyan
                         )
                     }
                     DeskActionButton(

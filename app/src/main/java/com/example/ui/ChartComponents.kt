@@ -399,8 +399,9 @@ fun MinuteSparklineChart(
     candles1m: List<OhlcvCandle> = emptyList(),
     compactMode: Boolean = false
 ) {
+    var intervalMinutes by remember(symbol) { mutableIntStateOf(1) }
     var showCandles by remember(symbol) { mutableStateOf(false) }
-    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(true) }
     var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     val textMeasurer = rememberTextMeasurer()
 
@@ -408,34 +409,45 @@ fun MinuteSparklineChart(
         if (minuteSeries.size >= 2) minuteSeries.takeLast(60)
         else listOf(currentPriceUsd * 0.998, currentPriceUsd)
     }
-    val candleSlice = remember(candles1m, ptsList, currentPriceUsd) {
+    val base1mCandles = remember(candles1m, ptsList, currentPriceUsd) {
         if (candles1m.size >= 2) {
-            candles1m.takeLast(36)
+            candles1m
         } else {
             val nowSec = System.currentTimeMillis() / 1000L
-            val pairs = ptsList.takeLast(36).mapIndexed { idx, p -> (nowSec - (35 - idx) * 60L) to p }
+            val pairs = ptsList.mapIndexed { idx, p -> (nowSec - (ptsList.size - 1 - idx) * 60L) to p }
             buildRenderCandles(emptyList(), pairs, currentPriceUsd)
         }
     }
+    val candleSlice = remember(base1mCandles, intervalMinutes) {
+        val series = if (intervalMinutes == 5) {
+            RsiTechnicalCalculator.resampleCandles(base1mCandles, 5)
+        } else {
+            base1mCandles
+        }
+        series.takeLast(36)
+    }
+    val displayLinePts = remember(candleSlice, ptsList, intervalMinutes) {
+        if (intervalMinutes == 5) candleSlice.map { it.close } else ptsList
+    }
 
-    val firstPx = ptsList.firstOrNull() ?: currentPriceUsd
-    val lastPx = ptsList.lastOrNull() ?: currentPriceUsd
-    val prevMinPx = if (ptsList.size >= 2) ptsList[ptsList.size - 2] else firstPx
-    val chg1mPct = if (prevMinPx > 0.0) ((lastPx - prevMinPx) / prevMinPx) * 100.0 else 0.0
+    val firstPx = displayLinePts.firstOrNull() ?: currentPriceUsd
+    val lastPx = displayLinePts.lastOrNull() ?: currentPriceUsd
+    val prevMinPx = if (displayLinePts.size >= 2) displayLinePts[displayLinePts.size - 2] else firstPx
+    val chgBarPct = if (prevMinPx > 0.0) ((lastPx - prevMinPx) / prevMinPx) * 100.0 else 0.0
     val chgWindowPct = if (firstPx > 0.0) ((lastPx - firstPx) / firstPx) * 100.0 else 0.0
     val isUp = if (entryPriceUsd > 0.0) lastPx >= entryPriceUsd else lastPx >= firstPx
     val lineColor = if (isUp) EmeraldGreen else CoralRed
 
-    val minVal = remember(ptsList, candleSlice, entryPriceUsd, buyFillPrices, showCandles) {
-        val baseMin = if (showCandles) candleSlice.minOf { it.low } else (ptsList.minOrNull() ?: currentPriceUsd)
+    val minVal = remember(displayLinePts, candleSlice, entryPriceUsd, buyFillPrices, showCandles) {
+        val baseMin = if (showCandles) candleSlice.minOf { it.low } else (displayLinePts.minOrNull() ?: currentPriceUsd)
         val refs = buildList {
             if (entryPriceUsd > 0.0) add(entryPriceUsd)
             buyFillPrices.filter { it > 0.0 }.forEach { add(it) }
         }
         if (refs.isEmpty()) baseMin else min(baseMin, refs.min())
     }
-    val maxVal = remember(ptsList, candleSlice, entryPriceUsd, buyFillPrices, showCandles) {
-        val baseMax = if (showCandles) candleSlice.maxOf { it.high } else (ptsList.maxOrNull() ?: currentPriceUsd)
+    val maxVal = remember(displayLinePts, candleSlice, entryPriceUsd, buyFillPrices, showCandles) {
+        val baseMax = if (showCandles) candleSlice.maxOf { it.high } else (displayLinePts.maxOrNull() ?: currentPriceUsd)
         val refs = buildList {
             if (entryPriceUsd > 0.0) add(entryPriceUsd)
             buyFillPrices.filter { it > 0.0 }.forEach { add(it) }
@@ -521,20 +533,44 @@ fun MinuteSparklineChart(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val sessionLabel = if (sourceName.contains("Kraken", ignoreCase = true)) {
-                "KRAKEN 24/7"
-            } else if (marketOpen) {
-                "REG MKT"
-            } else {
-                "EXT/CLOSED"
+            val sessionLabel = when {
+                sourceName.contains("SIMULATED", ignoreCase = true) ||
+                    sourceName.contains("NO LIVE", ignoreCase = true) ||
+                    sourceName.contains("UNAVAILABLE", ignoreCase = true) ||
+                    sourceName.contains("Catalog", ignoreCase = true) -> "SIMULATED / NOT LIVE"
+                sourceName.contains("Kraken", ignoreCase = true) -> "KRAKEN 24/7"
+                marketOpen -> "REG MKT"
+                else -> "EXT/CLOSED"
             }
+            val tfTag = if (intervalMinutes == 5) "5M" else "1M"
             Text(
-                text = "1M (${ptsList.size}m • $sessionLabel)  1m ${"%+.2f".format(chg1mPct)}% | ${"%+.2f".format(chgWindowPct)}%",
+                text = "$tfTag (${if (showCandles) candleSlice.size else displayLinePts.size}b • $sessionLabel)  ${if (intervalMinutes == 5) "5m" else "1m"} ${"%+.2f".format(chgBarPct)}% | ${"%+.2f".format(chgWindowPct)}%",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (chg1mPct >= 0.0) EmeraldGreen else CoralRed,
+                color = if (chgBarPct >= 0.0) EmeraldGreen else CoralRed,
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.padding(horizontal = 3.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (intervalMinutes == 5) IndigoPrimary else OceanBgCardAlt)
+                    .border(
+                        1.dp,
+                        if (intervalMinutes == 5) SeafoamCyan else OceanBorderSubtle,
+                        RoundedCornerShape(5.dp)
+                    )
+                    .clickable { intervalMinutes = if (intervalMinutes == 1) 5 else 1 }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("spark_tf_toggle_$symbol")
+            ) {
+                Text(
+                    text = tfTag,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SnowTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.padding(horizontal = 2.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
@@ -595,10 +631,10 @@ fun MinuteSparklineChart(
             }
         }
 
-        val sparkRsiSeries = remember(ptsList, candleSlice, showCandles, showRsiOverlay) {
+        val sparkRsiSeries = remember(displayLinePts, candleSlice, showCandles, showRsiOverlay) {
             if (!showRsiOverlay) emptyList()
             else {
-                val closes = if (showCandles) candleSlice.map { it.close } else ptsList
+                val closes = if (showCandles) candleSlice.map { it.close } else displayLinePts
                 RsiTechnicalCalculator.computeRsiSeries(closes, period = 14)
             }
         }
@@ -654,8 +690,8 @@ fun MinuteSparklineChart(
                     plotH = plotH
                 )
             } else {
-                val coords = ptsList.mapIndexed { idx, v ->
-                    val x = padX + (idx.toFloat() / max(1, ptsList.size - 1).toFloat()) * plotW
+                val coords = displayLinePts.mapIndexed { idx, v ->
+                    val x = padX + (idx.toFloat() / max(1, displayLinePts.size - 1).toFloat()) * plotW
                     val norm = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
                     val y = padY + (1f - norm) * plotH
                     Offset(x, y)
@@ -731,7 +767,8 @@ fun MinuteSparklineChart(
                 symbol = symbol,
                 rsiSeries = sparkRsiSeries,
                 scrubIndex = null,
-                useCandleCenters = showCandles
+                useCandleCenters = showCandles,
+                intervalLabel = if (intervalMinutes == 5) "5M" else "1M"
             )
         }
         if (showVolumePanel && candleSlice.isNotEmpty()) {
@@ -757,9 +794,10 @@ fun InteractiveOneMinChart(
     candles1m: List<OhlcvCandle> = emptyList(),
     buyFillPrices: List<Double> = emptyList()
 ) {
-    var windowBarsCount by remember { mutableIntStateOf(60) } // 60=1H, 180=3H, 360=6H, 0=ALL (1m candles)
+    var windowBarsCount by remember { mutableIntStateOf(60) } // 60=1H, 180=3H, 360=6H, 0=ALL (1m base candles)
+    var intervalMinutes by remember(symbol) { mutableIntStateOf(1) }
     var useCandles by remember(symbol) { mutableStateOf(true) }
-    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(true) }
     var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     var scrubIndex by remember { mutableStateOf<Int?>(null) }
     val textMeasurer = rememberTextMeasurer()
@@ -772,11 +810,18 @@ fun InteractiveOneMinChart(
         )
     }
 
-    val activeCandles = remember(fullCandles, windowBarsCount) {
+    val windowed1mCandles = remember(fullCandles, windowBarsCount) {
         if (windowBarsCount > 0 && fullCandles.size > windowBarsCount) {
             fullCandles.takeLast(windowBarsCount)
         } else {
             fullCandles
+        }
+    }
+    val activeCandles = remember(windowed1mCandles, intervalMinutes) {
+        if (intervalMinutes == 5) {
+            RsiTechnicalCalculator.resampleCandles(windowed1mCandles, 5)
+        } else {
+            windowed1mCandles
         }
     }
     val activeRsiSeries = remember(activeCandles, showRsiOverlay) {
@@ -867,6 +912,27 @@ fun InteractiveOneMinChart(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                val tfLabel = if (intervalMinutes == 5) "5M" else "1M"
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (intervalMinutes == 5) IndigoPrimary else OceanBgCardAlt)
+                        .border(1.dp, if (intervalMinutes == 5) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(6.dp))
+                        .clickable {
+                            intervalMinutes = if (intervalMinutes == 1) 5 else 1
+                            scrubIndex = null
+                        }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("chart_tf_toggle_$symbol")
+                ) {
+                    Text(
+                        text = tfLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -931,7 +997,7 @@ fun InteractiveOneMinChart(
                         .padding(horizontal = 7.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (safeScrubIdx != null) "RESET" else "LIVE 1M",
+                        text = if (safeScrubIdx != null) "RESET" else "LIVE $tfLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (safeScrubIdx != null) HoneyAmber else SeafoamCyan,
                         fontWeight = FontWeight.Bold
@@ -949,16 +1015,18 @@ fun InteractiveOneMinChart(
         val costBasisUsd = heldQuantity * (if (entryPriceUsd > 0.0) entryPriceUsd else activePrice)
         val barPnlUsd = barValueUsd - costBasisUsd
         val barPnlPct = if (entryPriceUsd > 0.0) ((activePrice - entryPriceUsd) / entryPriceUsd) * 100.0 else 0.0
+        val tfReadout = if (intervalMinutes == 5) "5M" else "1M"
+        val tfLower = if (intervalMinutes == 5) "5m" else "1m"
 
         Text(
             text = if (safeScrubIdx != null) {
                 if (useCandles) {
                     "[$timeStr] O ${FormatUtils.formatPriceUsd(activeCandle.open)} H ${FormatUtils.formatPriceUsd(activeCandle.high)} L ${FormatUtils.formatPriceUsd(activeCandle.low)} C ${FormatUtils.formatPriceUsd(activePrice)} (${"%+.2f".format(barPnlPct)}% vs Buy)"
                 } else {
-                    "SCRUB [$timeStr] ${FormatUtils.formatPriceUsd(activePrice)} (1m ${"%+.2f".format(chg1mPct)}%) • P/L ${FormatUtils.formatSignedCurrency(barPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(barPnlPct)}%)"
+                    "SCRUB [$timeStr] ${FormatUtils.formatPriceUsd(activePrice)} ($tfLower ${"%+.2f".format(chg1mPct)}%) • P/L ${FormatUtils.formatSignedCurrency(barPnlUsd, displayCurrency, fxRates)} (${"%+.2f".format(barPnlPct)}%)"
                 }
             } else {
-                "1M ${if (useCandles) "CANDLESTICKS" else "LINE"} (${activeCandles.size}m) • 1m ${"%+.2f".format(chg1mPct)}% • Win ${"%+.2f".format(chgWinPct)}% • Drag to inspect"
+                "$tfReadout ${if (useCandles) "CANDLESTICKS" else "LINE"} (${activeCandles.size} bars) • $tfLower ${"%+.2f".format(chg1mPct)}% • Win ${"%+.2f".format(chgWinPct)}% • Drag to inspect"
             },
             style = MaterialTheme.typography.labelSmall,
             color = if (safeScrubIdx != null) SeafoamCyan else if (barPnlUsd >= 0.0) EmeraldGreen else CoralRed
@@ -1166,7 +1234,8 @@ fun InteractiveOneMinChart(
                 symbol = symbol,
                 rsiSeries = activeRsiSeries,
                 scrubIndex = safeScrubIdx,
-                useCandleCenters = useCandles
+                useCandleCenters = useCandles,
+                intervalLabel = if (intervalMinutes == 5) "5M" else "1M"
             )
         }
 

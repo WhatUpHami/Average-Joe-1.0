@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import com.example.data.PortfolioPosition
 import com.example.data.PriceAlert
 import com.example.data.ScreenerItem
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
 import com.example.data.TradeArchetype
 import com.example.data.TradeDiscoverySetup
 import com.example.data.TradeRecord
@@ -119,24 +121,38 @@ fun DiscoverAndNewsScreen(
     onSubTabChanged: (String) -> Unit = {},
     onRunScreenerAutoInvest: () -> Unit = {}
 ) {
-    var activeSubTab by remember { mutableStateOf(selectedSubTabOverride ?: "WATCHLIST") } // WATCHLIST, DISCOVER_TRADES, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
-    LaunchedEffect(selectedSubTabOverride) {
-        if (!selectedSubTabOverride.isNullOrBlank() && selectedSubTabOverride != activeSubTab) {
-            activeSubTab = selectedSubTabOverride
+    var localSubTab by rememberSaveable { mutableStateOf("WATCHLIST") } // WATCHLIST, DISCOVER_TRADES, KRAKEN_CRYPTO, EQUITIES, SCREENER, ALERTS_NEWS
+    val activeSubTab = selectedSubTabOverride?.takeIf { it.isNotBlank() } ?: localSubTab
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf("ALL") }
+    var lastObservedSubTab by rememberSaveable { mutableStateOf(activeSubTab) }
+    LaunchedEffect(activeSubTab) {
+        if (lastObservedSubTab != activeSubTab) {
+            selectedCategory = "ALL"
+            lastObservedSubTab = activeSubTab
         }
     }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("ALL") }
-    var selectedTradeArchetype by remember { mutableStateOf(TradeArchetype.ALL) }
-    var selectedDiscoveryMarket by remember { mutableStateOf("ALL") } // ALL, CRYPTO, STOCK
+    var selectedTradeArchetypeName by rememberSaveable { mutableStateOf(TradeArchetype.ALL.name) }
+    val selectedTradeArchetype = remember(selectedTradeArchetypeName) {
+        TradeArchetype.entries.firstOrNull { it.name == selectedTradeArchetypeName } ?: TradeArchetype.ALL
+    }
+    var selectedDiscoveryMarket by rememberSaveable { mutableStateOf("ALL") } // ALL, CRYPTO, STOCK
 
     // Alert creation form state
-    var alertSymbolInput by remember { mutableStateOf("BTC") }
-    var alertCondition by remember { mutableStateOf("PRICE_ABOVE") }
-    var alertThresholdInput by remember { mutableStateOf("98000.0") }
-    var alertNoteInput by remember { mutableStateOf("Kraken breakout alert") }
-    var selectedNewsSource by remember { mutableStateOf("ALL") }
-    var showSourcesDirectory by remember { mutableStateOf(false) }
+    var alertSymbolInput by rememberSaveable { mutableStateOf("BTC") }
+    var alertCondition by rememberSaveable { mutableStateOf("PRICE_ABOVE") }
+    var alertThresholdInput by rememberSaveable { mutableStateOf("98000.0") }
+    var alertNoteInput by rememberSaveable { mutableStateOf("Kraken breakout alert") }
+    var selectedNewsSource by rememberSaveable { mutableStateOf("ALL") }
+    var showSourcesDirectory by rememberSaveable { mutableStateOf(false) }
+
+    val switchSubTab: (String) -> Unit = { target ->
+        if (activeSubTab != target) {
+            selectedCategory = "ALL"
+        }
+        localSubTab = target
+        onSubTabChanged(target)
+    }
 
     val filteredCatalog = remember(activeSubTab, searchQuery, selectedCategory) {
         val q = searchQuery.trim().uppercase()
@@ -171,10 +187,7 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "WATCHLIST",
                 bgColor = if (activeSubTab == "WATCHLIST") IndigoPrimary else OceanBgCardAlt,
-                onClick = {
-                    activeSubTab = "WATCHLIST"
-                    onSubTabChanged("WATCHLIST")
-                },
+                onClick = { switchSubTab("WATCHLIST") },
                 modifier = Modifier
                     .width(98.dp)
                     .testTag("discover_subtab_watchlist")
@@ -182,10 +195,7 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "DISCOVER TRADES",
                 bgColor = if (activeSubTab == "DISCOVER_TRADES") IndigoPrimary else OceanBgCardAlt,
-                onClick = {
-                    activeSubTab = "DISCOVER_TRADES"
-                    onSubTabChanged("DISCOVER_TRADES")
-                },
+                onClick = { switchSubTab("DISCOVER_TRADES") },
                 modifier = Modifier
                     .width(136.dp)
                     .testTag("discover_subtab_discover_trades")
@@ -193,11 +203,7 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "CRYPTO",
                 bgColor = if (activeSubTab == "KRAKEN_CRYPTO") IndigoPrimary else OceanBgCardAlt,
-                onClick = {
-                    activeSubTab = "KRAKEN_CRYPTO"
-                    selectedCategory = "ALL"
-                    onSubTabChanged("KRAKEN_CRYPTO")
-                },
+                onClick = { switchSubTab("KRAKEN_CRYPTO") },
                 modifier = Modifier
                     .width(82.dp)
                     .testTag("discover_subtab_kraken_crypto")
@@ -205,11 +211,7 @@ fun DiscoverAndNewsScreen(
             DeskActionButton(
                 label = "STOCKS",
                 bgColor = if (activeSubTab == "EQUITIES") IndigoPrimary else OceanBgCardAlt,
-                onClick = {
-                    activeSubTab = "EQUITIES"
-                    selectedCategory = "ALL"
-                    onSubTabChanged("EQUITIES")
-                },
+                onClick = { switchSubTab("EQUITIES") },
                 modifier = Modifier
                     .width(82.dp)
                     .testTag("discover_subtab_equities")
@@ -232,11 +234,7 @@ fun DiscoverAndNewsScreen(
                     onOpenStockWindow = onOpenStockDetail,
                     onAddSymbol = onAddSymbol,
                     onRemoveSymbol = onRemoveSymbol,
-                    onOpenBrowseMarkets = { targetTab ->
-                        activeSubTab = targetTab
-                        selectedCategory = "ALL"
-                        onSubTabChanged(targetTab)
-                    },
+                    onOpenBrowseMarkets = { targetTab -> switchSubTab(targetTab) },
                     onBuySymbol = onBuyWithTrail
                 )
             }
@@ -246,7 +244,7 @@ fun DiscoverAndNewsScreen(
                     discoveryList = tradeDiscoveryList,
                     quotesMap = quotesMap,
                     selectedArchetype = selectedTradeArchetype,
-                    onSelectArchetype = { selectedTradeArchetype = it },
+                    onSelectArchetype = { selectedTradeArchetypeName = it.name },
                     selectedMarket = selectedDiscoveryMarket,
                     onSelectMarket = { selectedDiscoveryMarket = it },
                     searchQuery = searchQuery,
@@ -319,7 +317,8 @@ fun DiscoverAndNewsScreen(
 
                     items(filteredCatalog, key = { it.symbol }) { asset ->
                         val quote = quotesMap[asset.symbol]
-                        val price = quote?.priceUsd ?: MarketCatalog.getBaselinePrice(asset.symbol)
+                        val isLiveProvider = SyncDiagnostics.isProviderQuote(quote)
+                        val price = quote?.priceUsd ?: 0.0
                         val chg24h = quote?.change24hPct ?: 0.0
 
                         Surface(
@@ -354,17 +353,31 @@ fun DiscoverAndNewsScreen(
                                             ExchangeTagPill(exchange = asset.exchange)
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = FormatUtils.formatPriceUsd(price),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = SeafoamCyan
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "(${"%+.2f".format(chg24h)}%)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (chg24h >= 0.0) EmeraldGreen else CoralRed
-                                            )
+                                            if (isLiveProvider) {
+                                                Text(
+                                                    text = FormatUtils.formatPriceUsd(price),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = SeafoamCyan
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "(${"%+.2f".format(chg24h)}%)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (chg24h >= 0.0) EmeraldGreen else CoralRed
+                                                )
+                                            } else if (quote != null && price > 0.0) {
+                                                Text(
+                                                    text = "${FormatUtils.formatPriceUsd(price)} • ${SyncDiagnostics.SIMULATED_SOURCE_LABEL}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = HoneyAmber
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = SyncDiagnostics.NO_LIVE_QUOTE_LABEL,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = HoneyAmber
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = "${asset.category} • ${asset.note}",
@@ -1336,6 +1349,7 @@ private fun DiscoverTradesContent(
         items(filtered, key = { "${it.symbol}_${it.archetype.id}" }) { setup ->
             TradeDiscoveryCard(
                 setup = setup,
+                hasLiveQuote = SyncDiagnostics.isProviderQuote(quotesMap[setup.symbol]),
                 onBuy = { onBuy(setup.symbol) },
                 onAskAi = { onAskAi(setup.symbol) },
                 onOpenDetail = { onOpenDetail(setup.symbol) },
@@ -1348,6 +1362,7 @@ private fun DiscoverTradesContent(
 @Composable
 private fun TradeDiscoveryCard(
     setup: TradeDiscoverySetup,
+    hasLiveQuote: Boolean,
     onBuy: () -> Unit,
     onAskAi: () -> Unit,
     onOpenDetail: () -> Unit,
@@ -1445,15 +1460,19 @@ private fun TradeDiscoveryCard(
             ) {
                 Column {
                     Text(
-                        text = FormatUtils.formatPriceUsd(setup.priceUsd),
+                        text = if (hasLiveQuote) FormatUtils.formatPriceUsd(setup.priceUsd) else "NO LIVE QUOTE",
                         style = MaterialTheme.typography.labelLarge,
-                        color = SnowTextPrimary,
+                        color = if (hasLiveQuote) SnowTextPrimary else HoneyAmber,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${"%+.2f".format(Locale.US, setup.change24hPct)}% (24h)",
+                        text = if (hasLiveQuote) "${"%+.2f".format(Locale.US, setup.change24hPct)}% (24h)" else "SIMULATED / NOT LIVE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (setup.change24hPct >= 0.0) EmeraldGreen else CoralRed,
+                        color = when {
+                            !hasLiveQuote -> HoneyAmber
+                            setup.change24hPct >= 0.0 -> EmeraldGreen
+                            else -> CoralRed
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

@@ -42,8 +42,11 @@ import com.example.data.ProfitFirstBotPreferences
 import com.example.data.ProfitFirstDlBotEngine
 import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
+import com.example.data.TradingCloudRepository
 import com.example.data.UserAccount
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +133,7 @@ object AutoTradeCoordinator {
     fun startIfEnabled(context: Context) {
         val appCtx = context.applicationContext
         if (!initFromContext(appCtx)) return
+        if (FirebaseApp.getApps(appCtx).isEmpty()) return
         if (Firebase.auth.currentUser == null) return
         try {
             val intent = Intent(appCtx, AutoTradeForegroundService::class.java)
@@ -166,7 +170,7 @@ class AutoTradeForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopJob: Job? = null
 
-    private lateinit var firestoreRepo: FirestoreRepository
+    private lateinit var firestoreRepo: TradingCloudRepository
     private val marketRepo = MarketDataRepository()
     private val aiRepo = AiTradingRepository()
     private val krakenClient = KrakenExchangeClient()
@@ -269,10 +273,20 @@ class AutoTradeForegroundService : Service() {
             }
             AutoTradeCoordinator.lastAutoCycleEpochMs = nowMs
 
-            var account = firestoreRepo.fetchAccountOnce() ?: return@withLock
-            var positions = firestoreRepo.fetchPositionsOnce()
+            if (!firestoreRepo.isSessionCurrent()) {
+                val activeUid = Firebase.auth.currentUser?.uid
+                if (activeUid.isNullOrBlank()) {
+                    AutoTradeCoordinator.updateStatus("24/7 Service waiting for active account session")
+                    stopSelf()
+                    return@withLock
+                }
+                firestoreRepo = FirestoreRepository(applicationContext)
+            }
+
+            var account = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return@withLock
+            var positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { return@withLock }
             val alerts = firestoreRepo.fetchAlertsOnce()
-            val limitOrders = firestoreRepo.fetchActiveLimitOrdersOnce()
+            val limitOrders = firestoreRepo.fetchActiveLimitOrdersOnceStrict().getOrElse { return@withLock }
 
             if (account.killSwitchActive) {
                 val pausedText = "Kill Switch Active • Auto-trade bots paused"
@@ -309,16 +323,19 @@ class AutoTradeForegroundService : Service() {
                 } catch (_: Exception) {
                 }
             }
-            if (quotesMap.isEmpty()) return@withLock
+            if (!SyncDiagnostics.hasAnyProviderQuote(quotesMap)) {
+                AutoTradeCoordinator.updateStatus("24/7 Service holding: no live provider quotes")
+                return@withLock
+            }
             latestBgQuotesMap = quotesMap
             if (System.currentTimeMillis() - AutoTradeCoordinator.lastForegroundHeartbeatMs < 15_000L) {
                 return@withLock
             }
 
             // Re-fetch fresh account and positions AFTER the network quote loop so stale cash is never written back
-            account = firestoreRepo.fetchAccountOnce() ?: return@withLock
-            positions = firestoreRepo.fetchPositionsOnce()
-            if (account.killSwitchActive) return@withLock
+            account = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return@withLock
+            positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { return@withLock }
+            if (account.killSwitchActive || !firestoreRepo.isSessionCurrent()) return@withLock
 
             val fxRates = marketRepo.fetchFxRates()
             val totalCash = computeCashUsd(account, fxRates)
@@ -367,8 +384,8 @@ class AutoTradeForegroundService : Service() {
                 val pos = mutablePositions[i]
                 if (pos.quantity <= 0.0) continue
                 val quote = quotesMap[pos.symbol] ?: continue
+                if (!SyncDiagnostics.isProviderQuote(quote)) continue
                 val px = quote.priceUsd
-                if (px <= 0.0) continue
 
                 if (pos.trailingArmed && pos.trailingPct > 0.0) {
                     var hwm = pos.trailingHwmUsd.takeIf { it > 0.0 } ?: px
@@ -458,6 +475,7 @@ class AutoTradeForegroundService : Service() {
             for (alert in alerts) {
                 if (!alert.active) continue
                 val q = quotesMap[alert.symbol] ?: continue
+                if (!SyncDiagnostics.isProviderQuote(q)) continue
                 val price = q.priceUsd
                 val rsi = q.rsi14 ?: 50.0
                 val hit = when (alert.conditionType) {
@@ -488,8 +506,8 @@ class AutoTradeForegroundService : Service() {
             for (ord in limitOrders) {
                 if (ord.status != "ACTIVE" || ord.id.isBlank()) continue
                 val q = quotesMap[ord.symbol] ?: continue
+                if (!SyncDiagnostics.isProviderQuote(q)) continue
                 val px = q.priceUsd
-                if (px <= 0.0) continue
                 val hit = when (ord.triggerCondition) {
                     "AT_OR_ABOVE" -> px >= ord.targetPriceUsd
                     "AT_OR_BELOW" -> px <= ord.targetPriceUsd
@@ -620,8 +638,10 @@ class AutoTradeForegroundService : Service() {
                     growthHorizon = expertHorizon
                 )
                 for (plan in report.plans.filter { it.action == "SELL" }) {
+                    val quote = quotesMap[plan.symbol]
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val pos = positions.firstOrNull { it.symbol == plan.symbol && it.quantity > 0.0 } ?: continue
-                    val px = quotesMap[plan.symbol]?.priceUsd ?: continue
+                    val px = quote!!.priceUsd
                     val sold = performBgSell(
                         account = account,
                         position = pos,
@@ -634,15 +654,17 @@ class AutoTradeForegroundService : Service() {
                     )
                     if (sold != null) {
                         account = sold.first
-                        positions = firestoreRepo.fetchPositionsOnce()
+                        positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
                         executedEvents.add("SELL ${plan.symbol}")
                     }
                 }
                 for (plan in report.plans.filter { it.action == "BUY" }) {
-                    val px = quotesMap[plan.symbol]?.priceUsd ?: continue
+                    val quote = quotesMap[plan.symbol]
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
+                    val px = quote!!.priceUsd
                     val asset = MarketCatalog.findAsset(plan.symbol)
                     firestoreRepo.upsertPositionIfAbsent(plan.symbol, asset.name, asset.category)
-                    positions = firestoreRepo.fetchPositionsOnce()
+                    positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
                     val pos = positions.firstOrNull { it.symbol == plan.symbol }
                     val bought = performBgBuy(
                         account = account,
@@ -658,13 +680,14 @@ class AutoTradeForegroundService : Service() {
                     )
                     if (bought != null) {
                         account = bought
-                        positions = firestoreRepo.fetchPositionsOnce()
+                        positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
                         executedEvents.add("BUY ${plan.symbol}")
                     }
                 }
             } else if (account.autoTradeEnabled) {
                 for (pos in positions) {
                     val quote = quotesMap[pos.symbol] ?: continue
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
                     val dl = DeepLearningTradingAgent.runOnlineTrainingAndInference(
                         quote = quote,
@@ -753,6 +776,7 @@ class AutoTradeForegroundService : Service() {
                     growthHorizon = cryptoHorizon
                 )
                 for (sig in cryptoSignals.filter { it.action == "TAKE_PROFIT" || it.action == "STOP_LOSS" }.take(2)) {
+                    if (!SyncDiagnostics.isProviderQuote(quotesMap[sig.symbol])) continue
                     val pos = positions.firstOrNull { it.symbol == sig.symbol && it.quantity > 0.0 } ?: continue
                     if (pos.isUserManualOnly) continue
                     val sold = performBgSell(
@@ -767,12 +791,13 @@ class AutoTradeForegroundService : Service() {
                     )
                     if (sold != null) {
                         account = sold.first
-                        positions = firestoreRepo.fetchPositionsOnce()
+                        positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
                         executedEvents.add("CRYPTO-EXIT ${sig.symbol}")
                     }
                 }
                 val sweepLimit = cryptoConfig.aggression.maxTradesPerSweep.coerceIn(1, 3)
                 for (sig in cryptoSignals.filter { it.action in listOf("SCALP_BUY", "SWING_BUY", "LONG_BUY") }.take(sweepLimit)) {
+                    if (!SyncDiagnostics.isProviderQuote(quotesMap[sig.symbol])) continue
                     val existingPos = positions.firstOrNull { it.symbol == sig.symbol }
                     if (existingPos?.isUserManualOnly == true) continue
                     val botCashLeft = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.CRYPTO_BOT).activePoolUsd
@@ -849,10 +874,15 @@ class AutoTradeForegroundService : Service() {
                 executedEvents.add("EOD Tax Snapshot ($today)")
             }
 
-            // Automatic 6-Hour Deep Learning Telemetry Snapshot & Download
-            if (DeepLearningAnalyticsExportManager.isSixHourSnapshotDue(applicationContext)) {
+            // Automatic 24-Hour Deep Learning Telemetry Snapshot (internal private storage, provider quotes only)
+            if (SyncDiagnostics.hasAnyProviderQuote(quotesMap) &&
+                DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(
+                    context = applicationContext,
+                    uid = firestoreRepo.boundUid
+                )
+            ) {
                 try {
-                    val savedMeta = DeepLearningAnalyticsExportManager.generateAndSaveSixHourSnapshot(
+                    val savedMeta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
                         context = applicationContext,
                         account = finalAccount,
                         positions = finalPositions,
@@ -861,16 +891,19 @@ class AutoTradeForegroundService : Service() {
                         equityHistory = emptyList(),
                         dlTelemetryMap = emptyMap(),
                         growthHorizon = GrowthHorizonPreferences.getDeskHorizon(applicationContext),
-                        triggerSource = "AUTO_6H_BG_SERVICE"
+                        triggerSource = "AUTO_24H_BG_SERVICE",
+                        explicitUid = firestoreRepo.boundUid
                     )
-                    executedEvents.add("6H DL Telemetry Auto-Saved")
+                    executedEvents.add("24H DL Telemetry Auto-Saved")
                     if (finalAccount.pushAlertsEnabled) {
                         AlertNotificationHelper.sendNotification(
                             applicationContext,
-                            "6-Hour Deep Learning Snapshot Ready",
-                            "Auto-downloaded ${savedMeta.lastSavedFileName} to Downloads. Open PORTFOLIO -> PERFORMANCE to copy & send to AI Studio."
+                            "24-Hour Deep Learning Snapshot Ready",
+                            "Saved ${savedMeta.lastSavedFileName} to private app storage."
                         )
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
@@ -910,10 +943,12 @@ class AutoTradeForegroundService : Service() {
         fundingSource: BotFundingSource = BotAccountLedger.resolveSourceBot(reason),
         stockGainPotentialPct: Double? = null
     ): UserAccount? {
-        if (priceUsd <= 0.0) return null
-        val liveAccount = firestoreRepo.fetchAccountOnce() ?: return null
+        if (priceUsd <= 0.0 || !firestoreRepo.isSessionCurrent()) return null
+        val quoteCheck = latestBgQuotesMap[symbol]
+        if (!SyncDiagnostics.isProviderQuote(quoteCheck)) return null
+        val liveAccount = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return null
         if (liveAccount.killSwitchActive) return null
-        val livePos = firestoreRepo.fetchPositionsOnce().firstOrNull { it.symbol == symbol } ?: existingPos
+        val livePos = firestoreRepo.fetchPositionsOnceStrict().getOrNull()?.firstOrNull { it.symbol == symbol } ?: existingPos
         val isStock = !MarketCatalog.isCryptoSymbol(symbol)
         val isLiveKraken = KrakenExchangeClient.isLiveModeEnabled(applicationContext) && !isStock
 
@@ -1121,9 +1156,12 @@ class AutoTradeForegroundService : Service() {
         confidence: Double,
         reason: String
     ): Pair<UserAccount, PortfolioPosition>? {
-        val liveAccount = firestoreRepo.fetchAccountOnce() ?: return null
+        if (!firestoreRepo.isSessionCurrent()) return null
+        val quoteCheck = latestBgQuotesMap[position.symbol]
+        if (!SyncDiagnostics.isProviderQuote(quoteCheck)) return null
+        val liveAccount = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return null
         if (liveAccount.killSwitchActive) return null
-        var livePos = firestoreRepo.fetchPositionsOnce().firstOrNull { it.symbol == position.symbol } ?: return null
+        var livePos = firestoreRepo.fetchPositionsOnceStrict().getOrNull()?.firstOrNull { it.symbol == position.symbol } ?: return null
         if (priceUsd <= 0.0) return null
 
         val isLiveKraken = KrakenExchangeClient.isLiveModeEnabled(applicationContext) &&

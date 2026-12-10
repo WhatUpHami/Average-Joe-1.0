@@ -17,6 +17,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 object FormatUtils {
     fun formatCurrency(amountUsd: Double, currency: SupportedCurrency, fxRates: Map<String, Double>): String {
@@ -125,7 +127,13 @@ object AlertNotificationHelper {
 
 object BiometricSecurityHelper {
     private const val PREFS_NAME = "alphanode_security_prefs"
-    private const val KEY_PIN = "trading_desk_pin"
+    private const val KEY_PIN_PREFIX = "trading_desk_pin_"
+
+    private fun resolvePinKey(uid: String?): String {
+        val effectiveUid = uid?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.google.firebase.Firebase.auth.currentUser?.uid }.getOrNull()
+        return KEY_PIN_PREFIX + SyncDiagnostics.scopeKeyForUid(effectiveUid)
+    }
 
     fun isHardwareBiometricAvailable(context: Context): Boolean {
         return try {
@@ -141,22 +149,22 @@ object BiometricSecurityHelper {
         }
     }
 
-    fun getSavedPin(context: Context): String {
+    fun getSavedPin(context: Context, uid: String? = null): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_PIN, "2468") ?: "2468"
+        return prefs.getString(resolvePinKey(uid), "2468") ?: "2468"
     }
 
-    fun savePin(context: Context, newPin: String) {
+    fun savePin(context: Context, newPin: String, uid: String? = null) {
         val cleaned = newPin.filter { it.isDigit() }.take(6).ifBlank { "2468" }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_PIN, cleaned)
+            .putString(resolvePinKey(uid), cleaned)
             .apply()
     }
 
-    fun verifyPin(context: Context, entered: String): Boolean {
+    fun verifyPin(context: Context, entered: String, uid: String? = null): Boolean {
         val cleaned = entered.filter { it.isDigit() }
-        return cleaned.isNotEmpty() && cleaned == getSavedPin(context)
+        return cleaned.isNotEmpty() && cleaned == getSavedPin(context, uid)
     }
 }
 

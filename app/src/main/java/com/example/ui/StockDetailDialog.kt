@@ -59,6 +59,7 @@ import com.example.data.MarketQuoteSummary
 import com.example.data.OhlcvCandle
 import com.example.data.PortfolioPosition
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -111,6 +112,8 @@ fun StockDetailWindowDialog(
     onToggleAiBotWatchlist: (() -> Unit)? = null
 ) {
     val asset = remember(symbol) { MarketCatalog.findAsset(symbol) }
+    val hasLiveQuote = SyncDiagnostics.isProviderQuote(quote)
+    val provenanceLabel = SyncDiagnostics.displaySourceLabel(quote)
     val livePrice = quote?.priceUsd ?: position?.entryPriceUsd?.takeIf { it > 0.0 }
         ?: MarketCatalog.getBaselinePrice(symbol)
     val prevClose = quote?.prevCloseUsd?.takeIf { it > 0.0 } ?: livePrice
@@ -123,8 +126,9 @@ fun StockDetailWindowDialog(
 
     var activeSubpageTab by remember { mutableIntStateOf(0) } // 0 = Chart & AI, 1 = Buy & Sell Desk
     var chartMode by remember { mutableIntStateOf(0) }
+    var intervalMinutes by remember(symbol) { mutableIntStateOf(1) }
     var useCandles by remember(symbol) { mutableStateOf(true) }
-    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(true) }
     var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     var scrubIdx by remember { mutableStateOf<Int?>(null) }
     var selectedFracStr by remember { mutableStateOf("0.25") }
@@ -182,7 +186,14 @@ fun StockDetailWindowDialog(
         limitOrders.filter { it.symbol == symbol && it.status == "ACTIVE" && it.targetPriceUsd > 0.0 }
     }
 
-    val activeCandles = if (chartMode == 0) liveZoom1mCandles else postAndFullDay1mCandles
+    val baseWindow1mCandles = if (chartMode == 0) liveZoom1mCandles else postAndFullDay1mCandles
+    val activeCandles = remember(baseWindow1mCandles, intervalMinutes) {
+        if (intervalMinutes == 5) {
+            RsiTechnicalCalculator.resampleCandles(baseWindow1mCandles, 5)
+        } else {
+            baseWindow1mCandles
+        }
+    }
     val activeRsiSeries = remember(activeCandles, showRsiOverlay) {
         if (!showRsiOverlay) emptyList()
         else RsiTechnicalCalculator.computeRsiSeries(activeCandles.map { it.close }, period = 14)
@@ -256,20 +267,20 @@ fun StockDetailWindowDialog(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(EmeraldGreen.copy(alpha = 0.18f))
-                                        .border(1.dp, EmeraldGreen.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                        .background((if (hasLiveQuote) EmeraldGreen else HoneyAmber).copy(alpha = 0.18f))
+                                        .border(1.dp, (if (hasLiveQuote) EmeraldGreen else HoneyAmber).copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = "LIVE 1M • ${nextRefreshSec}s",
+                                        text = if (hasLiveQuote) "LIVE 1M • ${nextRefreshSec}s" else "$provenanceLabel • ${nextRefreshSec}s",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = EmeraldGreen,
+                                        color = if (hasLiveQuote) EmeraldGreen else HoneyAmber,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
                             Text(
-                                text = "${asset.name} • ${asset.category} • ${quote?.sourceName ?: "Live Desk"}",
+                                text = "${asset.name} • ${asset.category} • $provenanceLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
@@ -407,9 +418,13 @@ fun StockDetailWindowDialog(
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text(
-                                text = "LIVE PRICE (${if (quote?.marketOpen != false) "ACTIVE" else "REGULAR"})",
+                                text = if (hasLiveQuote) {
+                                    "LIVE PRICE (${if (quote?.marketOpen != false) "ACTIVE" else "REGULAR"})"
+                                } else {
+                                    "$provenanceLabel PRICE"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SeafoamCyan
+                                color = if (hasLiveQuote) SeafoamCyan else HoneyAmber
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
@@ -572,7 +587,12 @@ fun StockDetailWindowDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "LIVE 1M",
+                                    text = when {
+                                        !hasLiveQuote && intervalMinutes == 5 -> "SIM 5M"
+                                        !hasLiveQuote -> "SIM 1M"
+                                        intervalMinutes == 5 -> "LIVE 5M"
+                                        else -> "LIVE 1M"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SnowTextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -580,7 +600,32 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(0.95f)
+                                    .weight(0.6f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (intervalMinutes == 5) IndigoPrimary else OceanBgCardAlt)
+                                    .border(
+                                        1.dp,
+                                        if (intervalMinutes == 5) SeafoamCyan else OceanBorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        intervalMinutes = if (intervalMinutes == 1) 5 else 1
+                                        scrubIdx = null
+                                    }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_chart_tf_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (intervalMinutes == 5) "5M" else "1M",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.9f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (chartMode == 1) IndigoPrimary else OceanBgCardAlt)
                                     .clickable {
@@ -600,7 +645,7 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(0.8f)
+                                    .weight(0.75f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (useCandles) EmeraldGreen else OceanBgCardAlt)
                                     .clickable { useCandles = !useCandles }
@@ -617,7 +662,7 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(0.65f)
+                                    .weight(0.6f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
                                     .border(
@@ -639,7 +684,7 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(0.65f)
+                                    .weight(0.6f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
                                     .border(
@@ -667,6 +712,7 @@ fun StockDetailWindowDialog(
                         val ptTimeLabel = if (activeCandle.timestampSec > 0L) timeFmt.format(Date(activeCandle.timestampSec * 1000L)) else "Now"
                         val lineColor = if (activeCandles.last().close >= firstVal) EmeraldGreen else CoralRed
                         val vsEntryPct = if (entryPriceUsd > 0.0) ((activeCandle.close - entryPriceUsd) / entryPriceUsd) * 100.0 else null
+                        val tfLower = if (intervalMinutes == 5) "5m" else "1m"
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -682,7 +728,7 @@ fun StockDetailWindowDialog(
                                         "[$ptTimeLabel] ${FormatUtils.formatPriceUsd(activeCandle.close)} (${"%+.2f".format(ptChangePct)}%)$entryNote"
                                     }
                                 } else {
-                                    "${if (useCandles) "1m Candles" else "1m Line"} (${activeCandles.size}m) • Drag crosshair"
+                                    "${if (useCandles) "$tfLower Candles" else "$tfLower Line"} (${activeCandles.size} bars) • Drag crosshair"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (safeScrub != null) SeafoamCyan else lineColor,
@@ -911,7 +957,8 @@ fun StockDetailWindowDialog(
                                 symbol = symbol,
                                 rsiSeries = activeRsiSeries,
                                 scrubIndex = safeScrub,
-                                useCandleCenters = useCandles
+                                useCandleCenters = useCandles,
+                                intervalLabel = if (intervalMinutes == 5) "5M" else "1M"
                             )
                         }
 

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -58,13 +59,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,8 +81,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.example.data.AiPreAssessmentAutopilotEngine
+import com.example.data.CloudAvailability
+import com.example.data.SyncDiagnostics
+import com.example.data.UserAccount
+import com.example.service.AutoTradeCoordinator
 import com.example.ui.VaultHubScreen
 import com.example.ui.PrometheusBotHubScreen
 import com.example.ui.WalletsHubScreen
@@ -167,6 +178,8 @@ fun AlphaNodeRootApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var manualSignOutRequested by rememberSaveable { mutableStateOf(false) }
+    var sessionCounter by rememberSaveable { mutableIntStateOf(0) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -184,7 +197,14 @@ fun AlphaNodeRootApp() {
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val nextUser = auth.currentUser
+            if (nextUser != null) {
+                manualSignOutRequested = false
+            }
+            if (nextUser?.uid != currentUser?.uid) {
+                sessionCounter++
+            }
+            currentUser = nextUser
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -192,9 +212,10 @@ fun AlphaNodeRootApp() {
         }
     }
 
-    LaunchedEffect(currentUser) {
-        if (currentUser == null) {
+    LaunchedEffect(currentUser, manualSignOutRequested) {
+        if (currentUser == null && !manualSignOutRequested) {
             attemptAutoSignIn(context) {
+                manualSignOutRequested = false
                 currentUser = Firebase.auth.currentUser
             }
         }
@@ -204,26 +225,120 @@ fun AlphaNodeRootApp() {
     if (user == null) {
         GoogleSignInGateScreen(
             onSignInSuccess = {
+                manualSignOutRequested = false
+                sessionCounter++
                 currentUser = Firebase.auth.currentUser
             }
         )
     } else {
-        key(user.uid) {
-            val viewModel: TradingViewModel = viewModel(
-                key = user.uid,
-                factory = TradingViewModel.provideFactory(context)
-            )
-            AlphaNodeAuthenticatedTerminal(
-                viewModel = viewModel,
-                userEmail = user.email ?: user.displayName ?: "Cloud Trader",
-                onSignOut = {
-                    coroutineScope.launch {
-                        signOutUser(context)
-                        currentUser = null
-                    }
+        key(user.uid, sessionCounter) {
+            val sessionStoreOwner = remember(user.uid, sessionCounter) {
+                object : ViewModelStoreOwner {
+                    override val viewModelStore: ViewModelStore = ViewModelStore()
                 }
-            )
+            }
+            DisposableEffect(sessionStoreOwner) {
+                onDispose {
+                    sessionStoreOwner.viewModelStore.clear()
+                }
+            }
+            CompositionLocalProvider(LocalViewModelStoreOwner provides sessionStoreOwner) {
+                val viewModel: TradingViewModel = viewModel(
+                    viewModelStoreOwner = sessionStoreOwner,
+                    key = "${user.uid}_$sessionCounter",
+                    factory = TradingViewModel.provideFactory(context)
+                )
+                AlphaNodeAuthenticatedTerminal(
+                    viewModel = viewModel,
+                    userEmail = user.email ?: user.displayName ?: "Cloud Trader",
+                    onSignOut = {
+                        manualSignOutRequested = true
+                        AutoTradeCoordinator.stopService(context)
+                        coroutineScope.launch {
+                            signOutUser(context)
+                            currentUser = null
+                            sessionCounter++
+                        }
+                    }
+                )
+            }
         }
+    }
+}
+
+@Composable
+internal fun AlphaNodeSecurityAndHubGate(
+    ownerUid: String?,
+    account: UserAccount,
+    accountAvailability: CloudAvailability,
+    sessionUnlocked: Boolean,
+    showOptionsArbitrage: Boolean,
+    showTaxLossHarvesting: Boolean,
+    showWalletsHub: Boolean,
+    showPrometheusBotHub: Boolean,
+    showVaultHub: Boolean,
+    onUnlocked: () -> Unit,
+    optionsHubContent: @Composable () -> Unit,
+    taxHubContent: @Composable () -> Unit,
+    walletsHubContent: @Composable () -> Unit,
+    prometheusHubContent: @Composable () -> Unit,
+    vaultHubContent: @Composable () -> Unit,
+    mainContent: @Composable () -> Unit
+) {
+    val anySecondaryHubOpen = showOptionsArbitrage ||
+        showTaxLossHarvesting ||
+        showWalletsHub ||
+        showPrometheusBotHub ||
+        showVaultHub
+
+    if (account.biometricLockEnabled && !sessionUnlocked) {
+        BiometricOrPinLockScreen(
+            ownerUid = ownerUid,
+            onUnlocked = onUnlocked
+        )
+        return
+    }
+
+    if (!sessionUnlocked && accountAvailability == CloudAvailability.LOADING && anySecondaryHubOpen) {
+        Surface(
+            color = OceanBgApp,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("security_loading_gate")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = SeafoamCyan)
+                    Text(
+                        text = "Verifying Desk Security...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Checking lock state before opening protected hubs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateTextSecondary
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    when {
+        showOptionsArbitrage -> optionsHubContent()
+        showTaxLossHarvesting -> taxHubContent()
+        showWalletsHub -> walletsHubContent()
+        showPrometheusBotHub -> prometheusHubContent()
+        showVaultHub -> vaultHubContent()
+        else -> mainContent()
     }
 }
 
@@ -290,144 +405,142 @@ private fun AlphaNodeAuthenticatedTerminal(
     val krakenPairSpecs by viewModel.krakenPairSpecs.collectAsStateWithLifecycle()
     val lastKrakenWalletSyncLabel by viewModel.lastKrakenWalletSyncLabel.collectAsStateWithLifecycle()
     val prometheusReportResetEpochMs by viewModel.prometheusReportResetEpochMs.collectAsStateWithLifecycle()
+    val accountAvailability by viewModel.accountAvailability.collectAsStateWithLifecycle()
     val savedWorkerUrl by viewModel.savedWorkerUrl.collectAsStateWithLifecycle()
     val workerConfigProbeState by viewModel.workerConfigProbeState.collectAsStateWithLifecycle()
     val networkSweepState by viewModel.networkSweepState.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf(PrimaryNavTab.BOTS) }
-    var selectedBotSubTab by remember { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
-    var selectedDiscoverSubTab by remember { mutableStateOf("WATCHLIST") }
-    var showVaultHubScreen by remember { mutableStateOf(false) }
-    var showPrometheusBotHub by remember { mutableStateOf(false) }
-    var showWalletsHubScreen by remember { mutableStateOf(false) }
-    var showOptionsArbitrageScreen by remember { mutableStateOf(false) }
-    var showTaxLossHarvestingScreen by remember { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(PrimaryNavTab.BOTS) }
+    var selectedBotSubTab by rememberSaveable { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
+    var selectedDiscoverSubTab by rememberSaveable { mutableStateOf("WATCHLIST") }
+    var showVaultHubScreen by rememberSaveable { mutableStateOf(false) }
+    var showPrometheusBotHub by rememberSaveable { mutableStateOf(false) }
+    var showWalletsHubScreen by rememberSaveable { mutableStateOf(false) }
+    var showOptionsArbitrageScreen by rememberSaveable { mutableStateOf(false) }
+    var showTaxLossHarvestingScreen by rememberSaveable { mutableStateOf(false) }
 
     val displayCurrency = remember(account.displayCurrency) {
         SupportedCurrency.fromCode(account.displayCurrency)
     }
 
-    if (showOptionsArbitrageScreen) {
-        OptionsArbitrageScreen(
-            account = account,
-            displayCurrency = displayCurrency,
-            fxRates = fxRates,
-            onNavigateBack = { showOptionsArbitrageScreen = false }
-        )
-        return
-    }
-
-    if (showTaxLossHarvestingScreen) {
-        TaxLossHarvestingScreen(
-            account = account,
-            positions = positions,
-            quotesMap = quotesMap,
-            displayCurrency = displayCurrency,
-            fxRates = fxRates,
-            onHarvestLosses = {
-                positions.filter { pos ->
-                    val curPx = quotesMap[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
-                    (curPx - pos.entryPriceUsd) * pos.quantity < 0.0
-                }.forEach { pos ->
-                    viewModel.executeSellPercentage(pos.symbol, 100.0)
-                }
-            },
-            onNavigateBack = { showTaxLossHarvestingScreen = false },
-            trades = trades,
-            onCaptureDailySnapshot = { viewModel.captureDailyEquityAndTaxSnapshot(force = true) }
-        )
-        return
-    }
-
-    if (showWalletsHubScreen) {
-        WalletsHubScreen(
-            account = account,
-            displayCurrency = displayCurrency,
-            fxRates = fxRates,
-            onWithdrawCash = { amt, dest, method ->
-                viewModel.withdrawWalletCash(amt, dest, method)
-            },
-            onAllocateCapital = { amt, target ->
-                viewModel.allocateWalletCapital(amt, target)
-            },
-            onNavigateBack = {
-                showWalletsHubScreen = false
-            },
-            krakenLiveMode = krakenLiveMode,
-            krakenTransportStatus = krakenTransportStatus,
-            lastKrakenSyncLabel = lastKrakenWalletSyncLabel,
-            onSyncKrakenBalances = { viewModel.syncKrakenLiveBalances() }
-        )
-        return
-    }
-
-    if (showPrometheusBotHub) {
-        PrometheusBotHubScreen(
-            account = account,
-            positions = positions,
-            quotesMap = quotesMap,
-            trades = trades,
-            displayCurrency = displayCurrency,
-            fxRates = fxRates,
-            onNavigateBack = {
-                showPrometheusBotHub = false
-            },
-            onRunAiCycle = {
-                viewModel.runPortfolioAiCycle(executeTrades = account.autoTradeEnabled)
-            },
-            reportResetEpochMs = prometheusReportResetEpochMs,
-            deepLearningAgentLogs = profitBotLogs,
-            cryptoBotLogs = cryptoBotLogs,
-            onResetReportCard = {
-                viewModel.resetPrometheusReportCard()
-            }
-        )
-        return
-    }
-
-    if (showVaultHubScreen) {
-        VaultHubScreen(
-            account = account,
-            displayCurrency = displayCurrency,
-            fxRates = fxRates,
-            weeklyVaultAssessment = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+    AlphaNodeSecurityAndHubGate(
+        ownerUid = viewModel.boundUid ?: account.userId,
+        account = account,
+        accountAvailability = accountAvailability,
+        sessionUnlocked = sessionUnlocked,
+        showOptionsArbitrage = showOptionsArbitrageScreen,
+        showTaxLossHarvesting = showTaxLossHarvestingScreen,
+        showWalletsHub = showWalletsHubScreen,
+        showPrometheusBotHub = showPrometheusBotHub,
+        showVaultHub = showVaultHubScreen,
+        onUnlocked = { viewModel.unlockSession() },
+        optionsHubContent = {
+            OptionsArbitrageScreen(
+                account = account,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onNavigateBack = { showOptionsArbitrageScreen = false }
+            )
+        },
+        taxHubContent = {
+            TaxLossHarvestingScreen(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onHarvestLosses = {
+                    positions.filter { pos ->
+                        val quote = quotesMap[pos.symbol]
+                        SyncDiagnostics.isProviderQuote(quote) &&
+                            (quote!!.priceUsd - pos.entryPriceUsd) * pos.quantity < 0.0
+                    }.forEach { pos ->
+                        viewModel.executeSellPercentage(pos.symbol, 100.0)
+                    }
+                },
+                onNavigateBack = { showTaxLossHarvestingScreen = false },
+                trades = trades,
+                onCaptureDailySnapshot = { viewModel.captureDailyEquityAndTaxSnapshot(force = true) }
+            )
+        },
+        walletsHubContent = {
+            WalletsHubScreen(
+                account = account,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onWithdrawCash = { amt, dest, method ->
+                    viewModel.withdrawWalletCash(amt, dest, method)
+                },
+                onAllocateCapital = { amt, target ->
+                    viewModel.allocateWalletCapital(amt, target)
+                },
+                onNavigateBack = {
+                    showWalletsHubScreen = false
+                },
+                krakenLiveMode = krakenLiveMode,
+                krakenTransportStatus = krakenTransportStatus,
+                lastKrakenSyncLabel = lastKrakenWalletSyncLabel,
+                onSyncKrakenBalances = { viewModel.syncKrakenLiveBalances() }
+            )
+        },
+        prometheusHubContent = {
+            PrometheusBotHubScreen(
                 account = account,
                 positions = positions,
                 quotesMap = quotesMap,
                 trades = trades,
-                lastAssessedEpochSec = lastWeeklyVaultAssessEpochSec
-            ),
-            onTransferFromVault = { amt: Double, curr: SupportedCurrency, confirmed: Boolean, pin: String ->
-                viewModel.transferFromVaultToWallet(amt, curr, confirmed, pin)
-            },
-            onTransferWalletToVault = { amt: Double, curr: SupportedCurrency ->
-                viewModel.transferWalletToVault(amt, curr)
-            },
-            onTransferVaultToOutside = { amt: Double, destName: String, destMethod: String ->
-                viewModel.transferVaultToOutsideSavings(amt, destName, destMethod)
-            },
-            onRunWeeklyVaultAssessmentNow = {
-                viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false)
-            },
-            onApplyWeeklyVaultReinvestPlan = {
-                viewModel.applyWeeklyVaultAiReinvestPlan()
-            },
-            onSetVaultReservePct = { pct: Double ->
-                viewModel.setVaultReservePct(pct)
-            },
-            onNavigateBack = {
-                showVaultHubScreen = false
-            }
-        )
-        return
-    }
-
-    if (account.biometricLockEnabled && !sessionUnlocked) {
-        BiometricOrPinLockScreen(
-            onUnlocked = { viewModel.unlockSession() }
-        )
-        return
-    }
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onNavigateBack = {
+                    showPrometheusBotHub = false
+                },
+                onRunAiCycle = {
+                    viewModel.runPortfolioAiCycle(executeTrades = account.autoTradeEnabled)
+                },
+                reportResetEpochMs = prometheusReportResetEpochMs,
+                deepLearningAgentLogs = profitBotLogs,
+                cryptoBotLogs = cryptoBotLogs,
+                onResetReportCard = {
+                    viewModel.resetPrometheusReportCard()
+                }
+            )
+        },
+        vaultHubContent = {
+            VaultHubScreen(
+                account = account,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                weeklyVaultAssessment = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+                    account = account,
+                    positions = positions,
+                    quotesMap = quotesMap,
+                    trades = trades,
+                    lastAssessedEpochSec = lastWeeklyVaultAssessEpochSec
+                ),
+                onTransferFromVault = { amt: Double, curr: SupportedCurrency, confirmed: Boolean, pin: String ->
+                    viewModel.transferFromVaultToWallet(amt, curr, confirmed, pin)
+                },
+                onTransferWalletToVault = { amt: Double, curr: SupportedCurrency ->
+                    viewModel.transferWalletToVault(amt, curr)
+                },
+                onTransferVaultToOutside = { amt: Double, destName: String, destMethod: String ->
+                    viewModel.transferVaultToOutsideSavings(amt, destName, destMethod)
+                },
+                onRunWeeklyVaultAssessmentNow = {
+                    viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false)
+                },
+                onApplyWeeklyVaultReinvestPlan = {
+                    viewModel.applyWeeklyVaultAiReinvestPlan()
+                },
+                onSetVaultReservePct = { pct: Double ->
+                    viewModel.setVaultReservePct(pct)
+                },
+                onNavigateBack = {
+                    showVaultHubScreen = false
+                }
+            )
+        }
+    ) {
 
     val totalCashUsd = remember(account, fxRates) {
         viewModel.totalCashInUsd(account, fxRates)
@@ -1646,6 +1759,7 @@ private fun AlphaNodeAuthenticatedTerminal(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1816,8 +1930,8 @@ private fun SideNavigationMenuDialog(
     onQuickBuySymbol: (String) -> Unit,
     onOpenSymbolChart: (String) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var aiControlExpanded by remember { mutableStateOf(true) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var aiControlExpanded by rememberSaveable { mutableStateOf(true) }
 
     val allMenuEntries = remember {
         listOf(
@@ -2025,7 +2139,13 @@ private fun SideNavigationMenuDialog(
                         fontWeight = FontWeight.Bold
                     )
                     matchingAssets.forEach { asset ->
-                        val px = quotesMap[asset.symbol]?.priceUsd ?: MarketCatalog.getBaselinePrice(asset.symbol)
+                        val quote = quotesMap[asset.symbol]
+                        val hasLive = SyncDiagnostics.isProviderQuote(quote)
+                        val pxLabel = if (hasLive) {
+                            FormatUtils.formatPriceUsd(quote!!.priceUsd)
+                        } else {
+                            "NO LIVE QUOTE"
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = OceanBgCardAlt,
@@ -2048,9 +2168,9 @@ private fun SideNavigationMenuDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${asset.category} • ${FormatUtils.formatPriceUsd(px)}",
+                                        text = "${asset.category} • $pxLabel",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = SeafoamCyan
+                                        color = if (hasLive) SeafoamCyan else HoneyAmber
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2150,7 +2270,7 @@ fun WebullMarketTickerStrip(
     ) {
         for ((sym, name) in benchmarks) {
             val q = quotesMap[sym]
-            val price = q?.priceUsd ?: MarketCatalog.getBaselinePrice(sym)
+            val hasLive = SyncDiagnostics.isProviderQuote(q)
             val chg = q?.change24hPct ?: 0.0
             val isPos = chg >= 0.0
             Surface(
@@ -2182,21 +2302,27 @@ fun WebullMarketTickerStrip(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = FormatUtils.formatPriceUsd(price),
+                            text = if (hasLive) FormatUtils.formatPriceUsd(q!!.priceUsd) else "NO LIVE",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = SnowTextPrimary
+                            color = if (hasLive) SnowTextPrimary else HoneyAmber
                         )
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (isPos) EmeraldGreen else CoralRed)
+                                .background(
+                                    when {
+                                        !hasLive -> HoneyAmber.copy(alpha = 0.28f)
+                                        isPos -> EmeraldGreen
+                                        else -> CoralRed
+                                    }
+                                )
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                text = "${if (isPos) "+" else ""}${"%.2f".format(chg)}%",
+                                text = if (hasLive) "${if (isPos) "+" else ""}${"%.2f".format(chg)}%" else "SIM/UNPRICED",
                                 fontSize = 9.sp,
-                                color = Color.White,
+                                color = if (hasLive) Color.White else HoneyAmber,
                                 fontWeight = FontWeight.Bold
                             )
                         }

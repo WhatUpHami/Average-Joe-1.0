@@ -629,7 +629,9 @@ object DividendCalculatorEngine {
                 dayLowUsd = safePrice,
                 recentCandles = emptyList(),
                 minuteSeries = emptyList(),
-                fiveMinBars = emptyList()
+                fiveMinBars = emptyList(),
+                provenanceStatus = QuoteProvenanceStatus.SIMULATED,
+                isSimulated = true
             )
         )
         val overrides = if (customYieldPct != null) mapOf(cleanSym to customYieldPct) else emptyMap()
@@ -1055,7 +1057,9 @@ object DividendCalculatorEngine {
                     dayLowUsd = alloc.estimatedPriceUsd,
                     recentCandles = emptyList(),
                     minuteSeries = emptyList(),
-                    fiveMinBars = emptyList()
+                    fiveMinBars = emptyList(),
+                    provenanceStatus = QuoteProvenanceStatus.SIMULATED,
+                    isSimulated = true
                 )
             }
         }

@@ -195,8 +195,8 @@ fun SystemAndWalletScreen(
     var slippageLimitFallback by remember(account.slippageLimitFallbackEnabled) {
         mutableStateOf(account.slippageLimitFallbackEnabled)
     }
-    var customPinInput by remember {
-        mutableStateOf(BiometricSecurityHelper.getSavedPin(context))
+    var customPinInput by remember(account.userId) {
+        mutableStateOf(BiometricSecurityHelper.getSavedPin(context, account.userId))
     }
     var pinFeedback by remember { mutableStateOf<String?>(null) }
     var selectedSubTab by remember { mutableStateOf(WalletSubTab.ACCOUNTS_FX) }
@@ -947,8 +947,8 @@ fun SystemAndWalletScreen(
                                     label = "UPDATE PIN",
                                     bgColor = IndigoPrimary,
                                     onClick = {
-                                        BiometricSecurityHelper.savePin(context, customPinInput)
-                                        pinFeedback = "PIN updated to ${BiometricSecurityHelper.getSavedPin(context)}."
+                                        BiometricSecurityHelper.savePin(context, customPinInput, account.userId)
+                                        pinFeedback = "Trading Desk PIN updated for this account."
                                     },
                                     modifier = Modifier.width(110.dp)
                                 )

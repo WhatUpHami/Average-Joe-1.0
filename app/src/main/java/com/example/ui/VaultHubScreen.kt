@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +43,7 @@ fun VaultHubScreen(
     onSetVaultReservePct: (Double) -> Unit,
     onNavigateBack: () -> Unit
 ) {
+    BackHandler { onNavigateBack() }
     var transferAmtUsdInput by remember(account.lockedGainsVaultUsd) {
         mutableStateOf(if (account.lockedGainsVaultUsd >= 1.0) "%.2f".format(account.lockedGainsVaultUsd * 0.5) else "0.00")
     }

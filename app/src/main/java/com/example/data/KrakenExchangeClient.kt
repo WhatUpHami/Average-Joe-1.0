@@ -93,7 +93,7 @@ class KrakenApiException(
  *   `wss://ws-auth.kraken.com/v2` private live `balances` + serialized WS order/cancel routing)
  *   with automatic reconnect and seamless REST fallback.
  */
-class KrakenExchangeClient(
+open class KrakenExchangeClient(
     private val httpClient: OkHttpClient = HttpClients.shared
 ) {
     companion object {
@@ -465,7 +465,7 @@ class KrakenExchangeClient(
      * Starts or updates the Kraken public WebSocket v2 (`wss://ws.kraken.com/v2`) ticker feed
      * for live bid/ask/volume/spread telemetry, with automatic reconnection and isolated sends.
      */
-    fun ensurePublicTickerStream(symbols: List<String>, scope: CoroutineScope) {
+    open fun ensurePublicTickerStream(symbols: List<String>, scope: CoroutineScope) {
         val cleanSymbols = symbols.map { MarketCatalog.cleanSymbol(it) }.distinct().take(25)
         if (cleanSymbols.isEmpty()) return
         val symbolsChanged = subscribedPublicSymbols != cleanSymbols
@@ -618,7 +618,7 @@ class KrakenExchangeClient(
      * token from `/0/private/GetWebSocketsToken` and subscribes to live `balances` updates so
      * every Wallet screen stays synchronized in real time.
      */
-    fun ensurePrivateWalletStream(scope: CoroutineScope) {
+    open fun ensurePrivateWalletStream(scope: CoroutineScope) {
         if (!isCredentialsConfigured()) return
         if (privateWsJob?.isActive == true) return
 
@@ -965,7 +965,7 @@ class KrakenExchangeClient(
         }
     }
 
-    suspend fun getOrFetchPairSpec(symbol: String): KrakenPairSpec = withContext(Dispatchers.IO) {
+    open suspend fun getOrFetchPairSpec(symbol: String): KrakenPairSpec = withContext(Dispatchers.IO) {
         val cleanSym = MarketCatalog.cleanSymbol(symbol)
         pairSpecCache[cleanSym]?.let { return@withContext it }
 
@@ -1012,7 +1012,7 @@ class KrakenExchangeClient(
         }
     }
 
-    suspend fun fetchLiveBalances(): KrakenBalanceSnapshot = withContext(Dispatchers.IO) {
+    open suspend fun fetchLiveBalances(): KrakenBalanceSnapshot = withContext(Dispatchers.IO) {
         val respJson = executePrivatePost(
             uriPath = "/0/private/Balance",
             params = emptyMap(),

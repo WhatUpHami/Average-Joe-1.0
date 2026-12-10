@@ -1029,6 +1029,34 @@ class ExampleUnitTest {
         assertEquals(1, summary.failedCount)
         assertEquals(1, summary.skippedCount)
     }
+
+    @Test
+    fun rsiCalculator_resamples1mTo5mOhlcvAndComputesRsi() {
+        val baseTs = 1_700_000_100L // aligned to 300s boundary (1700000100 % 300 == 0)
+        val candles1m = List(15) { i ->
+            val px = 100.0 + i.toDouble()
+            OhlcvCandle(
+                timestampSec = baseTs + i * 60L,
+                open = px,
+                high = px + 1.5,
+                low = px - 0.5,
+                close = px + 0.5,
+                volume = 10.0
+            )
+        }
+        val bars5m = com.example.ui.RsiTechnicalCalculator.resampleCandles(candles1m, intervalMinutes = 5)
+        assertEquals(3, bars5m.size)
+        // First 5m bar spans i=0..4 -> open=100.0, high=105.5, low=99.5, close=104.5, volume=50.0
+        assertEquals(100.0, bars5m[0].open, 0.001)
+        assertEquals(105.5, bars5m[0].high, 0.001)
+        assertEquals(99.5, bars5m[0].low, 0.001)
+        assertEquals(104.5, bars5m[0].close, 0.001)
+        assertEquals(50.0, bars5m[0].volume, 0.001)
+
+        val rsi5m = com.example.ui.RsiTechnicalCalculator.computeRsiSeries(bars5m.map { it.close }, period = 14)
+        assertEquals(3, rsi5m.size)
+        assertTrue("Steadily rising 5m closes must yield bullish RSI > 70", rsi5m.last() >= 70.0)
+    }
 }
 
 

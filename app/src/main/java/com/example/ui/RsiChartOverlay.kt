@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.OhlcvCandle
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -100,6 +101,47 @@ object RsiTechnicalCalculator {
         rsiValue <= 30.0 -> RsiSignalZone.OVERSOLD
         else -> RsiSignalZone.NEUTRAL
     }
+
+    /**
+     * Aggregates 1-minute OHLCV candles into [intervalMinutes] (e.g. 5m) bars cleanly.
+     * Falls back to fixed chunk grouping if timestamps are synthetic/missing so charts always render >= 2 bars.
+     */
+    fun resampleCandles(candles1m: List<OhlcvCandle>, intervalMinutes: Int): List<OhlcvCandle> {
+        if (intervalMinutes <= 1 || candles1m.size < 2) return candles1m
+        val bucketSec = intervalMinutes * 60L
+        val hasValidTimestamps = candles1m.all { it.timestampSec > 0L }
+        val grouped: List<List<OhlcvCandle>> = if (hasValidTimestamps) {
+            val map = LinkedHashMap<Long, MutableList<OhlcvCandle>>()
+            for (c in candles1m) {
+                val key = (c.timestampSec / bucketSec) * bucketSec
+                map.getOrPut(key) { mutableListOf() }.add(c)
+            }
+            map.values.toList()
+        } else {
+            candles1m.chunked(intervalMinutes)
+        }
+        val merged = grouped.mapNotNull { bucket ->
+            if (bucket.isEmpty()) null
+            else OhlcvCandle(
+                timestampSec = bucket.first().timestampSec,
+                open = bucket.first().open,
+                high = bucket.maxOf { it.high },
+                low = bucket.minOf { it.low },
+                close = bucket.last().close,
+                volume = bucket.sumOf { it.volume }
+            )
+        }
+        return if (merged.size >= 2) merged else candles1m.chunked(2).map { chunk ->
+            OhlcvCandle(
+                timestampSec = chunk.first().timestampSec,
+                open = chunk.first().open,
+                high = chunk.maxOf { it.high },
+                low = chunk.minOf { it.low },
+                close = chunk.last().close,
+                volume = chunk.sumOf { it.volume }
+            )
+        }
+    }
 }
 
 /**
@@ -168,6 +210,7 @@ fun RsiOscillatorSubPanel(
     rsiSeries: List<Double>,
     scrubIndex: Int?,
     useCandleCenters: Boolean = true,
+    intervalLabel: String = "1M",
     modifier: Modifier = Modifier
 ) {
     if (rsiSeries.isEmpty()) return
@@ -199,7 +242,7 @@ fun RsiOscillatorSubPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "RSI (14)",
+                    text = "RSI (14) • $intervalLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFFB388FF),
                     fontWeight = FontWeight.ExtraBold

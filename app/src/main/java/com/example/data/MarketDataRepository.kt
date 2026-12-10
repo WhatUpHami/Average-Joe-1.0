@@ -223,11 +223,11 @@ object TechnicalIndicators {
     }
 }
 
-class MarketDataRepository(
+open class MarketDataRepository(
     private val httpClient: OkHttpClient = HttpClients.shared,
     private val krakenClient: KrakenExchangeClient = KrakenExchangeClient(httpClient)
 ) {
-    suspend fun fetchQuoteAndCharts(symbol: String): MarketQuoteSummary = withContext(Dispatchers.IO) {
+    open suspend fun fetchQuoteAndCharts(symbol: String): MarketQuoteSummary = withContext(Dispatchers.IO) {
         val cleanSym = MarketCatalog.cleanSymbol(symbol)
         val assetMeta = MarketCatalog.findAsset(cleanSym)
         val isCrypto = MarketCatalog.isCryptoSymbol(cleanSym)
@@ -261,8 +261,8 @@ class MarketDataRepository(
             return@withContext buildSynthesizedMarketSummary(
                 symbol = cleanSym,
                 asset = assetMeta,
-                sourceName = "Kraken 1m",
-                marketOpen = true
+                sourceName = SyncDiagnostics.SIMULATED_SOURCE_LABEL,
+                marketOpen = false
             )
         }
 
@@ -323,8 +323,8 @@ class MarketDataRepository(
         buildSynthesizedMarketSummary(
             symbol = cleanSym,
             asset = assetMeta,
-            sourceName = "Yahoo 1m",
-            marketOpen = TechnicalIndicators.isUsMarketOpenNow()
+            sourceName = SyncDiagnostics.SIMULATED_SOURCE_LABEL,
+            marketOpen = false
         )
     }
 
@@ -445,7 +445,9 @@ class MarketDataRepository(
         bidOverride: Double? = null,
         askOverride: Double? = null,
         spreadPctOverride: Double? = null,
-        vwap24hOverride: Double? = null
+        vwap24hOverride: Double? = null,
+        provenanceStatus: QuoteProvenanceStatus = QuoteProvenanceStatus.LIVE_PROVIDER,
+        isSimulated: Boolean = false
     ): MarketQuoteSummary {
         val currentPrice = candles.last().close
         val firstOpen = prevCloseOverride?.takeIf { it > 0.0 }
@@ -529,15 +531,17 @@ class MarketDataRepository(
             bidPriceUsd = effBid,
             askPriceUsd = effAsk,
             spreadPct = effSpreadPct,
-            vwap24hUsd = effVwap
+            vwap24hUsd = effVwap,
+            provenanceStatus = provenanceStatus,
+            isSimulated = isSimulated
         )
     }
 
     private fun buildSynthesizedMarketSummary(
         symbol: String,
         asset: CatalogAsset,
-        sourceName: String,
-        marketOpen: Boolean
+        sourceName: String = SyncDiagnostics.SIMULATED_SOURCE_LABEL,
+        marketOpen: Boolean = false
     ): MarketQuoteSummary {
         val basePrice = MarketCatalog.getBaselinePrice(symbol)
         val nowSec = System.currentTimeMillis() / 1000L
@@ -572,12 +576,14 @@ class MarketDataRepository(
             name = asset.name,
             category = asset.category,
             candles = candles1m,
-            sourceName = sourceName,
-            marketOpen = marketOpen
-        )
+            sourceName = SyncDiagnostics.SIMULATED_SOURCE_LABEL,
+            marketOpen = marketOpen,
+            provenanceStatus = QuoteProvenanceStatus.SIMULATED,
+            isSimulated = true
+        ).copy(extendedSessionLabel = SyncDiagnostics.SIMULATED_SOURCE_LABEL)
     }
 
-    suspend fun fetchFxRates(): Map<String, Double> = withContext(Dispatchers.IO) {
+    open suspend fun fetchFxRates(): Map<String, Double> = withContext(Dispatchers.IO) {
         val defaults = SupportedCurrency.entries.associate { it.code to it.defaultRatePerUsd }.toMutableMap()
         try {
             val req = Request.Builder()
@@ -641,7 +647,7 @@ class MarketDataRepository(
      * global dominance, macro volatility, and news sentiment across 20 external intelligence resources
      * and updates PrometheusTradingAgent's multi-resource snapshot for higher prediction accuracy.
      */
-    suspend fun refreshPrometheusMultiResourceIntelligence(
+    open suspend fun refreshPrometheusMultiResourceIntelligence(
         quotesMap: Map<String, MarketQuoteSummary>,
         newsFeed: List<MarketNewsItem>
     ): PrometheusExternalResourceSnapshot = withContext(Dispatchers.IO) {
@@ -807,7 +813,7 @@ class MarketDataRepository(
         snapshot
     }
 
-    suspend fun fetchMarketNews(symbols: List<String>): List<MarketNewsItem> = withContext(Dispatchers.IO) {
+    open suspend fun fetchMarketNews(symbols: List<String>): List<MarketNewsItem> = withContext(Dispatchers.IO) {
         val querySymbols = (symbols.map { it.uppercase() } + listOf("BTC", "NVDA", "SPY", "ETH", "SOL", "QQQ"))
             .distinct()
             .take(5)

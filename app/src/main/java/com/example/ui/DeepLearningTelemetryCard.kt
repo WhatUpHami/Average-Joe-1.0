@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +30,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,11 +43,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DeepLearningAnalyticsExportManager
 import com.example.data.DeepLearningTelemetry
 import com.example.data.DeepLearningTradingAgent
+import com.example.data.DlAnalyticsSnapshotMeta
 import com.example.data.EquityPoint
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
+import com.example.data.SyncDiagnostics
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
+import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
 import com.example.ui.theme.IndigoPrimary
@@ -58,8 +61,48 @@ import com.example.ui.theme.OceanBorderSubtle
 import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+@Composable
+private fun TelemetryCountdownChip(meta: DlAnalyticsSnapshotMeta) {
+    var nowMs by remember(meta.autoEvery24hEnabled, meta.lastSnapshotEpochMs) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(meta.autoEvery24hEnabled, meta.lastSnapshotEpochMs) {
+        if (!meta.autoEvery24hEnabled) return@LaunchedEffect
+        while (true) {
+            delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val secLeft = DeepLearningAnalyticsExportManager.secondsUntilNextSnapshot(meta, nowMs)
+    val hrs = secLeft / 3600
+    val mins = (secLeft % 3600) / 60
+    val secs = secLeft % 60
+    val countdownLabel = if (meta.autoEvery24hEnabled) {
+        "%02dh %02dm %02ds".format(hrs, mins, secs)
+    } else {
+        "PAUSED"
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(IndigoPrimary.copy(alpha = 0.25f))
+            .border(1.dp, SeafoamCyan, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("dl_24h_countdown_chip")
+    ) {
+        Text(
+            text = "NEXT 24H: $countdownLabel",
+            style = MaterialTheme.typography.labelSmall,
+            color = SeafoamCyan,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
 
 @Composable
 fun DeepLearningTelemetryCard(
@@ -74,63 +117,58 @@ fun DeepLearningTelemetryCard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var meta by remember { mutableStateOf(DeepLearningAnalyticsExportManager.loadMeta(context)) }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var isGenerating by remember { mutableStateOf(false) }
-    var isAutoTuning by remember { mutableStateOf(false) }
-    var statusFeedback by remember { mutableStateOf<String?>(null) }
-    var webhookInput by remember(meta.webhookUrl) { mutableStateOf(meta.webhookUrl) }
+    val ownerUid = account.userId.takeIf { it.isNotBlank() }
 
-    LaunchedEffect(Unit) {
-        if (meta.latestAiPastePayload.isBlank() || DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context)) {
-            isGenerating = true
-            try {
-                meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
-                    context = context,
-                    account = account,
-                    positions = positions,
-                    quotesMap = quotesMap,
-                    trades = trades,
-                    equityHistory = equityHistory,
-                    dlTelemetryMap = dlTelemetryMap,
-                    triggerSource = "AUTO_24H"
-                )
-            } catch (_: Exception) {
-            }
-            isGenerating = false
-        }
+    var meta by remember(ownerUid) {
+        mutableStateOf(DeepLearningAnalyticsExportManager.loadMeta(context, ownerUid))
+    }
+    var isGenerating by remember(ownerUid) { mutableStateOf(false) }
+    var isAutoTuning by remember(ownerUid) { mutableStateOf(false) }
+    var statusFeedback by remember(ownerUid) { mutableStateOf<String?>(null) }
+    var statusError by remember(ownerUid) { mutableStateOf(false) }
+    var webhookInput by remember(ownerUid, meta.webhookUrl) { mutableStateOf(meta.webhookUrl) }
+
+    val latestAccount by rememberUpdatedState(account)
+    val latestPositions by rememberUpdatedState(positions)
+    val latestQuotes by rememberUpdatedState(quotesMap)
+    val latestTrades by rememberUpdatedState(trades)
+    val latestEquity by rememberUpdatedState(equityHistory)
+    val latestDlMap by rememberUpdatedState(dlTelemetryMap)
+    val latestApplyUpdates by rememberUpdatedState(onApplyAccountUpdates)
+
+    val hasLiveQuotes = SyncDiagnostics.hasAnyProviderQuote(quotesMap)
+
+    LaunchedEffect(ownerUid, hasLiveQuotes) {
+        if (ownerUid == null || !hasLiveQuotes) return@LaunchedEffect
         while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-            if (DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context, nowMs) && !isGenerating) {
+            val isDue = DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(context, uid = ownerUid)
+            if ((meta.latestAiPastePayload.isBlank() || isDue) && !isGenerating && SyncDiagnostics.hasAnyProviderQuote(latestQuotes)) {
                 isGenerating = true
                 try {
                     meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
                         context = context,
-                        account = account,
-                        positions = positions,
-                        quotesMap = quotesMap,
-                        trades = trades,
-                        equityHistory = equityHistory,
-                        dlTelemetryMap = dlTelemetryMap,
-                        triggerSource = "AUTO_24H"
+                        account = latestAccount,
+                        positions = latestPositions,
+                        quotesMap = latestQuotes,
+                        trades = latestTrades,
+                        equityHistory = latestEquity,
+                        dlTelemetryMap = latestDlMap,
+                        triggerSource = "AUTO_24H",
+                        explicitUid = ownerUid
                     )
+                    statusError = false
                     statusFeedback = "Auto 24-Hour DL Snapshot & Neural Tuning Completed (${meta.lastSavedFileName})."
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    statusError = true
+                    statusFeedback = e.message ?: "Auto 24H telemetry export deferred."
+                } finally {
+                    isGenerating = false
                 }
-                isGenerating = false
             }
+            delay(30_000L)
         }
-    }
-
-    val secLeft = DeepLearningAnalyticsExportManager.secondsUntilNextSnapshot(meta, nowMs)
-    val hrs = secLeft / 3600
-    val mins = (secLeft % 3600) / 60
-    val secs = secLeft % 60
-    val countdownLabel = if (meta.autoEvery24hEnabled) {
-        "%02dh %02dm %02ds".format(hrs, mins, secs)
-    } else {
-        "PAUSED"
     }
 
     val activeTuning = DeepLearningTradingAgent.activeAutoTuningFeedback
@@ -168,7 +206,7 @@ fun DeepLearningTelemetryCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Auto-downloads 24h neural telemetry and automatically tunes deep learning bots",
+                            text = "Saves private 24h neural telemetry per account & auto-tunes bots when live quotes are active",
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateTextSecondary
                         )
@@ -177,9 +215,10 @@ fun DeepLearningTelemetryCard(
                 Switch(
                     checked = meta.autoEvery24hEnabled,
                     onCheckedChange = { enabled ->
-                        meta = DeepLearningAnalyticsExportManager.setAuto24hEnabled(context, enabled)
+                        meta = DeepLearningAnalyticsExportManager.setAuto24hEnabled(context, enabled, ownerUid)
+                        statusError = false
                         statusFeedback = if (enabled) {
-                            "24-Hour automatic DL telemetry downloads & auto-tuning enabled."
+                            "24-Hour automatic DL telemetry & auto-tuning enabled."
                         } else {
                             "24-Hour automatic DL telemetry paused."
                         }
@@ -190,7 +229,6 @@ fun DeepLearningTelemetryCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Snapshot status row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -210,29 +248,21 @@ fun DeepLearningTelemetryCard(
                     )
                     if (meta.lastSavedFileName.isNotBlank()) {
                         Text(
-                            text = "Auto-saved to Downloads/${meta.lastSavedFileName}",
+                            text = "Latest snapshot: ${meta.lastSavedFileName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldGreen
                         )
+                    } else if (!hasLiveQuotes) {
+                        Text(
+                            text = "Waiting for verified live provider quotes before exporting.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = HoneyAmber
+                        )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(IndigoPrimary.copy(alpha = 0.25f))
-                        .border(1.dp, SeafoamCyan, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "NEXT 24H: $countdownLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SeafoamCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                TelemetryCountdownChip(meta = meta)
             }
 
-            // Real-time Neural Auto-Tuning Status Box
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -270,7 +300,6 @@ fun DeepLearningTelemetryCard(
                 }
             }
 
-            // Prometheus Widened Human Behavioral Parameters & 20-Resource Intelligence Matrix
             val behavioralReport = remember(trades, positions, quotesMap) {
                 DeepLearningTradingAgent.analyzeHumanTradingBehavior(
                     trades = trades,
@@ -380,7 +409,6 @@ fun DeepLearningTelemetryCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Action Buttons: Copy 24H Packet, Auto-Tune Now, Download Now
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -389,27 +417,38 @@ fun DeepLearningTelemetryCard(
                     label = if (isAutoTuning) "TUNING..." else "AUTO-TUNE BOTS NOW",
                     bgColor = EmeraldGreen,
                     onClick = {
+                        if (isAutoTuning) return@DeskActionButton
                         scope.launch {
                             isAutoTuning = true
-                            if (meta.latestAiPastePayload.isBlank()) {
-                                meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
-                                    context = context,
-                                    account = account,
-                                    positions = positions,
-                                    quotesMap = quotesMap,
-                                    trades = trades,
-                                    equityHistory = equityHistory,
-                                    dlTelemetryMap = dlTelemetryMap,
-                                    triggerSource = "MANUAL_AUTOTUNE"
+                            try {
+                                if (meta.latestAiPastePayload.isBlank()) {
+                                    meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
+                                        context = context,
+                                        account = latestAccount,
+                                        positions = latestPositions,
+                                        quotesMap = latestQuotes,
+                                        trades = latestTrades,
+                                        equityHistory = latestEquity,
+                                        dlTelemetryMap = latestDlMap,
+                                        triggerSource = "MANUAL_AUTOTUNE",
+                                        explicitUid = ownerUid
+                                    )
+                                }
+                                val (feedback, updates) = DeepLearningTradingAgent.ingestAndAutoTuneFromTelemetry(
+                                    meta.latestAiPastePayload,
+                                    latestAccount
                                 )
+                                latestApplyUpdates?.invoke(updates)
+                                statusError = false
+                                statusFeedback = "Neural Bots Successfully Auto-Tuned! (${feedback.statusSummary})"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusError = true
+                                statusFeedback = e.message ?: "Auto-tune blocked: live provider quotes required."
+                            } finally {
+                                isAutoTuning = false
                             }
-                            val (feedback, updates) = DeepLearningTradingAgent.ingestAndAutoTuneFromTelemetry(
-                                meta.latestAiPastePayload,
-                                account
-                            )
-                            onApplyAccountUpdates?.invoke(updates)
-                            statusFeedback = "Neural Bots Successfully Auto-Tuned! (${feedback.statusSummary})"
-                            isAutoTuning = false
                         }
                     },
                     modifier = Modifier
@@ -422,26 +461,35 @@ fun DeepLearningTelemetryCard(
                     bgColor = IndigoPrimary,
                     onClick = {
                         scope.launch {
-                            if (meta.latestAiPastePayload.isBlank()) {
-                                meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
-                                    context = context,
-                                    account = account,
-                                    positions = positions,
-                                    quotesMap = quotesMap,
-                                    trades = trades,
-                                    equityHistory = equityHistory,
-                                    dlTelemetryMap = dlTelemetryMap,
-                                    triggerSource = "MANUAL_COPY"
+                            try {
+                                if (meta.latestAiPastePayload.isBlank()) {
+                                    meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
+                                        context = context,
+                                        account = latestAccount,
+                                        positions = latestPositions,
+                                        quotesMap = latestQuotes,
+                                        trades = latestTrades,
+                                        equityHistory = latestEquity,
+                                        dlTelemetryMap = latestDlMap,
+                                        triggerSource = "MANUAL_COPY",
+                                        explicitUid = ownerUid
+                                    )
+                                }
+                                val ok = DeepLearningAnalyticsExportManager.copyLatestPayloadToClipboard(
+                                    context,
+                                    meta.latestAiPastePayload
                                 )
-                            }
-                            val ok = DeepLearningAnalyticsExportManager.copyLatestPayloadToClipboard(
-                                context,
-                                meta.latestAiPastePayload
-                            )
-                            statusFeedback = if (ok) {
-                                "Copied 24H Deep Learning packet to clipboard!"
-                            } else {
-                                "Clipboard copy unavailable; file saved to Downloads/${meta.lastSavedFileName}."
+                                statusError = false
+                                statusFeedback = if (ok) {
+                                    "Copied 24H Deep Learning packet to clipboard!"
+                                } else {
+                                    "Clipboard copy unavailable; private snapshot saved (${meta.lastSavedFileName})."
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusError = true
+                                statusFeedback = e.message ?: "Cannot generate packet without live provider quotes."
                             }
                         }
                     },
@@ -458,23 +506,33 @@ fun DeepLearningTelemetryCard(
                         if (isGenerating) return@DeskActionButton
                         scope.launch {
                             isGenerating = true
-                            meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
-                                context = context,
-                                account = account,
-                                positions = positions,
-                                quotesMap = quotesMap,
-                                trades = trades,
-                                equityHistory = equityHistory,
-                                dlTelemetryMap = dlTelemetryMap,
-                                triggerSource = "MANUAL_DOWNLOAD"
-                            )
-                            DeepLearningAnalyticsExportManager.copyLatestPayloadToClipboard(
-                                context,
-                                meta.latestAiPastePayload
-                            )
-                            statusFeedback =
-                                "Saved Downloads/${meta.lastSavedFileName} & auto-tuned deep learning bots!"
-                            isGenerating = false
+                            try {
+                                meta = DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
+                                    context = context,
+                                    account = latestAccount,
+                                    positions = latestPositions,
+                                    quotesMap = latestQuotes,
+                                    trades = latestTrades,
+                                    equityHistory = latestEquity,
+                                    dlTelemetryMap = latestDlMap,
+                                    triggerSource = "MANUAL_DOWNLOAD",
+                                    explicitUid = ownerUid
+                                )
+                                DeepLearningAnalyticsExportManager.copyLatestPayloadToClipboard(
+                                    context,
+                                    meta.latestAiPastePayload
+                                )
+                                statusError = false
+                                statusFeedback =
+                                    "Saved Downloads/${meta.lastSavedFileName} & auto-tuned deep learning bots!"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statusError = true
+                                statusFeedback = e.message ?: "Download blocked: live provider quotes required."
+                            } finally {
+                                isGenerating = false
+                            }
                         }
                     },
                     modifier = Modifier
@@ -493,7 +551,7 @@ fun DeepLearningTelemetryCard(
                 CompactDeskInput(
                     value = webhookInput,
                     onValueChange = { webhookInput = it },
-                    label = "Optional Auto-Push Webhook URL (POSTs JSON every 24h)",
+                    label = "Optional Auto-Push HTTPS Webhook URL",
                     isNumber = false,
                     modifier = Modifier.weight(1f)
                 )
@@ -501,11 +559,18 @@ fun DeepLearningTelemetryCard(
                     label = "SAVE URL",
                     bgColor = IndigoPrimary,
                     onClick = {
-                        meta = DeepLearningAnalyticsExportManager.setWebhookUrl(context, webhookInput)
-                        statusFeedback = if (webhookInput.isBlank()) {
-                            "Webhook URL cleared (local Downloads auto-save remains active every 24h)."
+                        val trimmed = webhookInput.trim()
+                        if (!DeepLearningAnalyticsExportManager.isValidWebhookUrl(trimmed)) {
+                            statusError = true
+                            statusFeedback = "Invalid webhook URL. Must be a public https:// endpoint."
                         } else {
-                            "Webhook saved! Will auto-POST JSON every 24h to ${webhookInput.take(32)}..."
+                            meta = DeepLearningAnalyticsExportManager.setWebhookUrl(context, trimmed, ownerUid)
+                            statusError = false
+                            statusFeedback = if (trimmed.isBlank()) {
+                                "Webhook URL cleared (private UID-scoped exports remain active)."
+                            } else {
+                                "HTTPS Webhook saved! Will auto-POST JSON every 24h."
+                            }
                         }
                     },
                     modifier = Modifier.width(92.dp)
@@ -514,11 +579,16 @@ fun DeepLearningTelemetryCard(
                     label = "SHARE",
                     bgColor = IndigoPrimary,
                     onClick = {
-                        DeepLearningAnalyticsExportManager.shareLatestPayload(
-                            context = context,
-                            payload = meta.latestAiPastePayload,
-                            fileName = meta.lastSavedFileName.ifBlank { "DL_24H_Latest.txt" }
-                        )
+                        if (meta.latestAiPastePayload.isBlank()) {
+                            statusError = true
+                            statusFeedback = "Generate a verified live telemetry snapshot before sharing."
+                        } else {
+                            DeepLearningAnalyticsExportManager.shareLatestPayload(
+                                context = context,
+                                payload = meta.latestAiPastePayload,
+                                fileName = meta.lastSavedFileName.ifBlank { "DL_24H_Latest.txt" }
+                            )
+                        }
                     },
                     modifier = Modifier.width(78.dp)
                 )
@@ -529,7 +599,7 @@ fun DeepLearningTelemetryCard(
                 Text(
                     text = statusFeedback ?: "",
                     style = MaterialTheme.typography.labelSmall,
-                    color = EmeraldGreen,
+                    color = if (statusError) CoralRed else EmeraldGreen,
                     fontWeight = FontWeight.Bold
                 )
             }

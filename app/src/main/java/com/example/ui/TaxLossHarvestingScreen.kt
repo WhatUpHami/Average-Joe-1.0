@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,7 @@ import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
+import com.example.data.SyncDiagnostics
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
 import com.example.ui.theme.*
@@ -39,13 +41,16 @@ fun TaxLossHarvestingScreen(
     trades: List<TradeRecord> = emptyList(),
     onCaptureDailySnapshot: () -> Unit = {}
 ) {
+    BackHandler { onNavigateBack() }
     val coroutineScope = rememberCoroutineScope()
     var isHarvesting by remember { mutableStateOf(false) }
     var harvestSuccessMsg by remember { mutableStateOf<String?>(null) }
 
     val losingPositions = remember(positions, quotesMap) {
         positions.filter { pos ->
-            val curPx = quotesMap[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
+            val quote = quotesMap[pos.symbol]
+            if (!SyncDiagnostics.isProviderQuote(quote)) return@filter false
+            val curPx = quote!!.priceUsd
             val pnl = (curPx - pos.entryPriceUsd) * pos.quantity
             pnl < 0.0
         }
@@ -64,6 +69,7 @@ fun TaxLossHarvestingScreen(
     }
 
     Scaffold(
+        modifier = Modifier.testTag("tax_loss_harvesting_screen"),
         containerColor = OceanBgApp,
         topBar = {
             Surface(

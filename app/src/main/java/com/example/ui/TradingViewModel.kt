@@ -78,6 +78,12 @@ import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
 import com.example.data.SystemNoticePopup
 import com.example.data.TradeRecord
+import com.example.data.CloudAvailability
+import com.example.data.CloudCollectionState
+import com.example.data.CloudSnapshot
+import com.example.data.SessionMismatchException
+import com.example.data.SyncDiagnostics
+import com.example.data.TradingCloudRepository
 import com.example.data.UserAccount
 import com.example.service.AutoTradeCoordinator
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -92,12 +98,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -114,11 +123,17 @@ enum class PortfolioSortMode(val label: String) {
 
 class TradingViewModel(
     private val appContext: Context,
-    private val firestoreRepo: FirestoreRepository,
+    private val firestoreRepo: TradingCloudRepository,
     private val marketRepo: MarketDataRepository = MarketDataRepository(),
     private val aiRepo: AiTradingRepository = AiTradingRepository(),
     private val krakenClient: KrakenExchangeClient = KrakenExchangeClient()
 ) : ViewModel() {
+
+    val boundUid: String?
+        get() = firestoreRepo.boundUid
+
+    val sessionGenerationId: Long
+        get() = firestoreRepo.sessionGenerationId
 
     @Volatile
     private var latestAccountSnapshot: UserAccount? = null
@@ -129,6 +144,19 @@ class TradingViewModel(
     @Volatile
     private var lastSilentKrakenSyncMs: Long = 0L
     private val latestPositionsSnapshot = java.util.concurrent.ConcurrentHashMap<String, PortfolioPosition>()
+
+    private val isRefreshingMarketAtomic = AtomicBoolean(false)
+    private val refreshGenerationCounter = AtomicLong(0L)
+    private var krakenErrorHandler: ((String, String, String) -> Unit)? = null
+
+    private val _accountAvailability = MutableStateFlow(CloudAvailability.LOADING)
+    val accountAvailability: StateFlow<CloudAvailability> = _accountAvailability.asStateFlow()
+
+    private val _positionsAvailability = MutableStateFlow(CloudAvailability.LOADING)
+    val positionsAvailability: StateFlow<CloudAvailability> = _positionsAvailability.asStateFlow()
+
+    private val _marketRefreshIncomplete = MutableStateFlow(false)
+    val marketRefreshIncomplete: StateFlow<Boolean> = _marketRefreshIncomplete.asStateFlow()
 
     private val _localAccountOverride = MutableStateFlow<UserAccount?>(null)
     private val _localPositionsOverride = MutableStateFlow<List<PortfolioPosition>?>(null)
@@ -241,25 +269,46 @@ class TradingViewModel(
     val accountState: StateFlow<UserAccount> = combine(
         firestoreRepo.observeAccount()
             .catch { error ->
+                if (error is CancellationException) throw error
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.e(TAG, "Error observing account", firestoreError ?: error)
-                emit(latestAccountSnapshot ?: UserAccount())
+                Log.e(TAG, "Account stream unavailable", firestoreError ?: error)
+                _accountAvailability.value = CloudAvailability.ERROR
+                emit(
+                    CloudSnapshot(
+                        value = latestAccountSnapshot,
+                        fromCache = latestAccountSnapshot != null,
+                        hasPendingWrites = false,
+                        sessionGenerationId = firestoreRepo.sessionGenerationId,
+                        ownerUid = firestoreRepo.boundUid.orEmpty()
+                    )
+                )
             }
             .let { flow ->
                 kotlinx.coroutines.flow.flow {
-                    flow.collect { acc ->
+                    flow.collect { snap ->
+                        if (!firestoreRepo.isSessionCurrent() ||
+                            (snap.ownerUid.isNotBlank() && snap.ownerUid != firestoreRepo.boundUid)
+                        ) {
+                            _accountAvailability.value = CloudAvailability.ERROR
+                            throw SessionMismatchException("Account snapshot belongs to another session.")
+                        }
+                        _accountAvailability.value = snap.availability
+                        val acc = snap.value
                         if (acc != null) {
-                            hasLoadedCloudAccount = true
+                            if (snap.isServerConfirmed) {
+                                hasLoadedCloudAccount = true
+                            }
                             val now = System.currentTimeMillis()
                             if (latestAccountSnapshot == null || now - lastLocalMutationEpochMs > 2_000L) {
                                 latestAccountSnapshot = acc
+                            } else if (acc.biometricLockEnabled && latestAccountSnapshot?.biometricLockEnabled == false) {
+                                latestAccountSnapshot = latestAccountSnapshot?.copy(biometricLockEnabled = true)
                             }
                             emit(latestAccountSnapshot ?: acc)
                         } else {
-                            emit(latestAccountSnapshot ?: UserAccount())
+                            emit(latestAccountSnapshot ?: UserAccount(userId = firestoreRepo.boundUid.orEmpty()))
                         }
                     }
                 }
@@ -271,22 +320,39 @@ class TradingViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = UserAccount()
+        initialValue = UserAccount(userId = firestoreRepo.boundUid.orEmpty())
     )
 
     val positionsState: StateFlow<List<PortfolioPosition>> = combine(
         firestoreRepo.observePositions()
             .catch { error ->
+                if (error is CancellationException) throw error
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.e(TAG, "Error observing positions", firestoreError ?: error)
-                emit(emptyList())
+                Log.e(TAG, "Positions stream unavailable", firestoreError ?: error)
+                _positionsAvailability.value = CloudAvailability.ERROR
+                emit(
+                    CloudSnapshot(
+                        value = latestPositionsSnapshot.values.toList(),
+                        fromCache = latestPositionsSnapshot.isNotEmpty(),
+                        hasPendingWrites = false,
+                        sessionGenerationId = firestoreRepo.sessionGenerationId,
+                        ownerUid = firestoreRepo.boundUid.orEmpty()
+                    )
+                )
             }
             .let { flow ->
                 kotlinx.coroutines.flow.flow {
-                    flow.collect { list ->
+                    flow.collect { snap ->
+                        if (!firestoreRepo.isSessionCurrent() ||
+                            (snap.ownerUid.isNotBlank() && snap.ownerUid != firestoreRepo.boundUid)
+                        ) {
+                            _positionsAvailability.value = CloudAvailability.ERROR
+                            throw SessionMismatchException("Positions snapshot belongs to another session.")
+                        }
+                        _positionsAvailability.value = snap.availability
+                        val list = snap.value
                         val now = System.currentTimeMillis()
                         if (latestPositionsSnapshot.isEmpty() || now - lastLocalMutationEpochMs > 2_000L) {
                             latestPositionsSnapshot.clear()
@@ -313,75 +379,100 @@ class TradingViewModel(
         initialValue = emptyList()
     )
 
-    val tradesState: StateFlow<List<TradeRecord>> = firestoreRepo.observeTrades()
+    val tradesCloudState: StateFlow<CloudCollectionState<TradeRecord>> = firestoreRepo.observeTradesState()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing trades", firestoreError ?: error)
-            emit(emptyList())
+            if (error is CancellationException) throw error
+            val (cat, _) = SyncDiagnostics.classifyException(error)
+            emit(CloudCollectionState.Error(cat, error.javaClass.simpleName))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = CloudCollectionState.Loading
+        )
+
+    val tradesState: StateFlow<List<TradeRecord>> = tradesCloudState
+        .map { it.itemsOrEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
-    val alertsState: StateFlow<List<PriceAlert>> = firestoreRepo.observeAlerts()
+    val alertsCloudState: StateFlow<CloudCollectionState<PriceAlert>> = firestoreRepo.observeAlertsState()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing alerts", firestoreError ?: error)
-            emit(emptyList())
+            if (error is CancellationException) throw error
+            val (cat, _) = SyncDiagnostics.classifyException(error)
+            emit(CloudCollectionState.Error(cat, error.javaClass.simpleName))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = CloudCollectionState.Loading
+        )
+
+    val alertsState: StateFlow<List<PriceAlert>> = alertsCloudState
+        .map { it.itemsOrEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
-    val equityHistoryState: StateFlow<List<EquityPoint>> = firestoreRepo.observeEquityHistory()
+    val equityCloudState: StateFlow<CloudCollectionState<EquityPoint>> = firestoreRepo.observeEquityHistoryState()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing equity history", firestoreError ?: error)
-            emit(emptyList())
+            if (error is CancellationException) throw error
+            val (cat, _) = SyncDiagnostics.classifyException(error)
+            emit(CloudCollectionState.Error(cat, error.javaClass.simpleName))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = CloudCollectionState.Loading
+        )
+
+    val equityHistoryState: StateFlow<List<EquityPoint>> = equityCloudState
+        .map { it.itemsOrEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
-    val limitOrdersState: StateFlow<List<LimitOrder>> = firestoreRepo.observeLimitOrders()
+    val limitOrdersCloudState: StateFlow<CloudCollectionState<LimitOrder>> = firestoreRepo.observeLimitOrdersState()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing limit orders", firestoreError ?: error)
-            emit(emptyList())
+            if (error is CancellationException) throw error
+            val (cat, _) = SyncDiagnostics.classifyException(error)
+            emit(CloudCollectionState.Error(cat, error.javaClass.simpleName))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = CloudCollectionState.Loading
+        )
+
+    val limitOrdersState: StateFlow<List<LimitOrder>> = limitOrdersCloudState
+        .map { it.itemsOrEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
 
-    val auditLogsState: StateFlow<List<AuditLogEntry>> = firestoreRepo.observeAuditLogs()
+    val auditLogsCloudState: StateFlow<CloudCollectionState<AuditLogEntry>> = firestoreRepo.observeAuditLogsState()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing audit logs", firestoreError ?: error)
-            emit(emptyList())
+            if (error is CancellationException) throw error
+            val (cat, _) = SyncDiagnostics.classifyException(error)
+            emit(CloudCollectionState.Error(cat, error.javaClass.simpleName))
         }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = CloudCollectionState.Loading
+        )
+
+    val auditLogsState: StateFlow<List<AuditLogEntry>> = auditLogsCloudState
+        .map { it.itemsOrEmpty() }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
@@ -454,7 +545,7 @@ class TradingViewModel(
     private val _next1mRefreshSec = MutableStateFlow(30)
     val next1mRefreshSec: StateFlow<Int> = _next1mRefreshSec.asStateFlow()
 
-    private val _last1mSyncLabel = MutableStateFlow("Live")
+    private val _last1mSyncLabel = MutableStateFlow("Checking feed...")
     val last1mSyncLabel: StateFlow<String> = _last1mSyncLabel.asStateFlow()
 
     private val _detailWindowSymbol = MutableStateFlow<String?>(null)
@@ -614,7 +705,7 @@ class TradingViewModel(
         report: AiPreAssessmentReport,
         executeTrades: Boolean = true
     ): List<String> {
-        if (!hasLoadedCloudAccount) return emptyList()
+        if (!hasLoadedCloudAccount || !firestoreRepo.isSessionCurrent()) return emptyList()
         val actionsTaken = mutableListOf<String>()
         val targetSymbols = (
             report.readyToHarvestSymbols +
@@ -624,8 +715,6 @@ class TradingViewModel(
             ).distinct()
 
         for (sym in targetSymbols) {
-            val asset = MarketCatalog.findAsset(sym)
-            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
             val quote = _quotesMap.value[sym] ?: try {
                 marketRepo.fetchQuoteAndCharts(sym).also {
                     _quotesMap.value = _quotesMap.value + (sym to it)
@@ -633,6 +722,10 @@ class TradingViewModel(
             } catch (_: Exception) {
                 null
             } ?: continue
+            if (!SyncDiagnostics.isProviderQuote(quote)) continue
+
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
 
             val latestAcc = currentAccount()
             val latestPositions = currentPositionsList()
@@ -1322,11 +1415,12 @@ class TradingViewModel(
                 _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk before submitting buy orders."
                 return@launch
             }
-            val asset = MarketCatalog.findAsset(sym)
-            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
             val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
                 _quotesMap.value = _quotesMap.value + (sym to it)
             }
+            if (!isProviderQuoteOrBanner(sym, quote, "Buy Order")) return@launch
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
             val ok = executeBuyOrderInternal(
                 symbol = sym,
                 priceUsd = quote.priceUsd,
@@ -1365,7 +1459,7 @@ class TradingViewModel(
 
     init {
         KrakenExchangeClient.syncFromPreferences(appContext)
-        KrakenExchangeClient.onKrakenApiError = { title, detail, endpoint ->
+        val errHandler: (String, String, String) -> Unit = { title, detail, endpoint ->
             reportCriticalApiError(
                 provider = "KRAKEN EXCHANGE API",
                 title = title,
@@ -1373,31 +1467,50 @@ class TradingViewModel(
                 endpointOrSymbol = endpoint
             )
         }
+        krakenErrorHandler = errHandler
+        KrakenExchangeClient.onKrakenApiError = errHandler
         NotificationPreferencesStore.init(appContext)
         AutoTradeCoordinator.initFromContext(appContext)
         AutoTradeCoordinator.lastForegroundHeartbeatMs = System.currentTimeMillis()
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val today = TimeFmt.date()
-            firestoreRepo.ensureDefaultAccountAndPositions(today)
-            if (!AutoTradeCoordinator.hasMigratedDefaultBots(appContext)) {
-                val existingAcc = firestoreRepo.fetchAccountOnce()
-                if (existingAcc != null && !existingAcc.killSwitchActive && !existingAcc.autoTradeEnabled) {
-                    firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to true))
-                }
-                ProfitFirstBotPreferences.setBotEnabled(appContext, true)
-                _profitBotEnabled.value = true
-                AutoTradeCoordinator.markDefaultBotsMigrated(appContext)
+            val seedRes = firestoreRepo.ensureDefaultAccountAndPositions(today)
+            if (seedRes.isFailure) {
+                _accountAvailability.value = CloudAvailability.ERROR
+                _statusBanner.value = "Cloud account sync unavailable. Retrying securely..."
+                return@launch
             }
+
+            val strictAccRes = firestoreRepo.fetchAccountOnceStrict()
+            val strictAcc = strictAccRes.getOrNull()
+            if (strictAccRes.isSuccess && strictAcc != null) {
+                latestAccountSnapshot = strictAcc
+                hasLoadedCloudAccount = true
+                _accountAvailability.value = CloudAvailability.READY
+                if (!AutoTradeCoordinator.hasMigratedDefaultBots(appContext)) {
+                    if (!strictAcc.killSwitchActive && !strictAcc.autoTradeEnabled) {
+                        firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to true))
+                    }
+                    ProfitFirstBotPreferences.setBotEnabled(appContext, true)
+                    _profitBotEnabled.value = true
+                    AutoTradeCoordinator.markDefaultBotsMigrated(appContext)
+                }
+            } else if (strictAccRes.isFailure) {
+                _accountAvailability.value = CloudAvailability.ERROR
+                _statusBanner.value = "Strict cloud account check failed; bots holding safely."
+            }
+
             // Ensure BTC and ETH are present for existing users upgrading to Kraken integration
             firestoreRepo.upsertPositionIfAbsent("BTC", "Bitcoin", "LAYER 1")
             firestoreRepo.upsertPositionIfAbsent("ETH", "Ethereum", "LAYER 1")
-            // Explicitly prime authoritative cloud account & position snapshots BEFORE running any bot cycle
-            firestoreRepo.fetchAccountOnce()?.let { cloudAcc ->
-                latestAccountSnapshot = cloudAcc
-                hasLoadedCloudAccount = true
-            }
-            firestoreRepo.fetchPositionsOnce().forEach { cloudPos ->
-                latestPositionsSnapshot[cloudPos.symbol] = cloudPos
+
+            val strictPositionsRes = firestoreRepo.fetchPositionsOnceStrict()
+            strictPositionsRes.getOrNull()?.let { cloudPositions ->
+                _positionsAvailability.value = CloudAvailability.READY
+                cloudPositions.forEach { cloudPos ->
+                    latestPositionsSnapshot[cloudPos.symbol] = cloudPos
+                }
             }
             AutoTradeCoordinator.lastForegroundHeartbeatMs = System.currentTimeMillis()
             AutoTradeCoordinator.startIfEnabled(appContext)
@@ -1412,7 +1525,7 @@ class TradingViewModel(
 
             refreshFxAndNews()
             refreshAllMarketQuotes(logEquity = true)
-            if (hasLoadedCloudAccount && (_cryptoBotConfig.value.enabled || _fullAiControlEnabled.value)) {
+            if (hasLoadedCloudAccount && firestoreRepo.isSessionCurrent() && (_cryptoBotConfig.value.enabled || _fullAiControlEnabled.value)) {
                 runCryptoFastBotCycle(fromTimer = true)
             }
         }
@@ -1420,7 +1533,7 @@ class TradingViewModel(
         // Reactive Kraken WS v2 private balance stream: syncs all wallet UIs instantaneously when balances arrive
         viewModelScope.launch {
             KrakenExchangeClient.wsLiveBalanceFlow.collect { snapshot ->
-                if (snapshot != null && _krakenLiveMode.value) {
+                if (snapshot != null && _krakenLiveMode.value && firestoreRepo.isSessionCurrent()) {
                     applyKrakenSnapshotToWalletState(snapshot, persistToFirestore = true)
                 }
             }
@@ -1429,12 +1542,13 @@ class TradingViewModel(
         // Background 1-second countdown triggering automatic 1-minute live chart updates
         viewModelScope.launch {
             var wsMergeCounter = 0
-            while (isActive) {
+            while (isActive && firestoreRepo.isSessionCurrent()) {
                 delay(1_000L)
+                if (!firestoreRepo.isSessionCurrent()) break
                 wsMergeCounter += 1
                 AutoTradeCoordinator.lastForegroundHeartbeatMs = System.currentTimeMillis()
 
-                // Merge ultra-fresh Kraken WS v2 bid/ask/spread/24hVol snapshots every 2 seconds
+                // Merge ultra-fresh Kraken WS v2 bid/ask/spread/24hVol snapshots every 2 seconds (only into live provider quotes)
                 if (wsMergeCounter % 2 == 0) {
                     val wsTickers = KrakenExchangeClient.wsTickerSnapshotsFlow.value
                     if (wsTickers.isNotEmpty()) {
@@ -1443,6 +1557,7 @@ class TradingViewModel(
                         val nextMap = currentMap.toMutableMap()
                         for ((sym, ticker) in wsTickers) {
                             val existing = currentMap[sym] ?: continue
+                            if (!SyncDiagnostics.isProviderQuote(existing)) continue
                             if (ticker.lastPriceUsd > 0.0 && ticker.timestampMs > 0L) {
                                 val nextSpread = ticker.spreadPct.takeIf { it > 0.0 } ?: existing.spreadPct
                                 val nextVol24 = ticker.volume24h.takeIf { it > 0.0 } ?: existing.volume24h
@@ -1493,11 +1608,31 @@ class TradingViewModel(
         viewModelScope.launch {
             alertsState.collect { alerts ->
                 val quotes = _quotesMap.value
-                if (alerts.any { it.active } && quotes.isNotEmpty()) {
+                if (alerts.any { it.active } && quotes.isNotEmpty() && firestoreRepo.isSessionCurrent()) {
                     evaluatePriceAndRsiAlerts(quotes)
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        if (KrakenExchangeClient.onKrakenApiError === krakenErrorHandler) {
+            KrakenExchangeClient.onKrakenApiError = null
+        }
+        krakenErrorHandler = null
+        latestAccountSnapshot = null
+        hasLoadedCloudAccount = false
+        latestPositionsSnapshot.clear()
+        _localAccountOverride.value = null
+        _localPositionsOverride.value = null
+        _activeNoticePopup.value = null
+        _actionToast.value = null
+        _activeBuyOrderTicket.value = null
+        _criticalApiErrorPopup.value = null
+        _dlTelemetryMap.value = emptyMap()
+        _profitBotReport.value = null
+        isRefreshingMarketAtomic.set(false)
+        super.onCleared()
     }
 
     fun saveKrakenApiCredentials(apiKey: String, apiSecret: String): Boolean {
@@ -1986,10 +2121,28 @@ class TradingViewModel(
         }
     }
 
+    private fun isProviderQuoteOrBanner(
+        symbol: String,
+        quote: MarketQuoteSummary?,
+        actionLabel: String
+    ): Boolean {
+        if (!firestoreRepo.isSessionCurrent()) {
+            _statusBanner.value = "Session changed or signed out. $actionLabel blocked."
+            return false
+        }
+        if (!SyncDiagnostics.isProviderQuote(quote)) {
+            _statusBanner.value = "NO LIVE PROVIDER QUOTE for $symbol (${SyncDiagnostics.displaySourceLabel(quote)}). $actionLabel blocked."
+            return false
+        }
+        return true
+    }
+
     fun refreshAllMarketQuotes(logEquity: Boolean = false) {
-        if (_isRefreshingMarket.value) return
+        if (!firestoreRepo.isSessionCurrent()) return
+        if (!isRefreshingMarketAtomic.compareAndSet(false, true)) return
+        val myGeneration = refreshGenerationCounter.incrementAndGet()
+        _isRefreshingMarket.value = true
         viewModelScope.launch {
-            _isRefreshingMarket.value = true
             try {
                 val trackedSymbols = positionsState.value.map { it.symbol }
                 val limitOrderSymbols = limitOrdersState.value
@@ -2011,10 +2164,21 @@ class TradingViewModel(
 
                 val updatedMap = _quotesMap.value.toMutableMap()
                 val wsSnapMap = KrakenExchangeClient.wsTickerSnapshotsFlow.value
+                var failedSymbols = 0
                 for (sym in allSymbols) {
-                    val summary = marketRepo.fetchQuoteAndCharts(sym)
+                    val summary = try {
+                        marketRepo.fetchQuoteAndCharts(sym)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failedSymbols += 1
+                        null
+                    } ?: continue
+
                     val wsSnap = wsSnapMap[sym]
-                    updatedMap[sym] = if (wsSnap != null && wsSnap.lastPriceUsd > 0.0 && wsSnap.volume24h > 0.0) {
+                    updatedMap[sym] = if (SyncDiagnostics.isProviderQuote(summary) &&
+                        wsSnap != null && wsSnap.lastPriceUsd > 0.0 && wsSnap.volume24h > 0.0
+                    ) {
                         summary.copy(
                             bidPriceUsd = wsSnap.bidPriceUsd.takeIf { it > 0.0 } ?: summary.bidPriceUsd,
                             askPriceUsd = wsSnap.askPriceUsd.takeIf { it > 0.0 } ?: summary.askPriceUsd,
@@ -2026,9 +2190,19 @@ class TradingViewModel(
                         summary
                     }
                 }
+                if (!firestoreRepo.isSessionCurrent() || refreshGenerationCounter.get() != myGeneration) {
+                    return@launch
+                }
+
+                val incomplete = failedSymbols > 0 || allSymbols.any { sym -> !SyncDiagnostics.isProviderQuote(updatedMap[sym]) }
+                _marketRefreshIncomplete.value = incomplete
                 _quotesMap.value = updatedMap
                 _last5mSyncEpochSec.value = System.currentTimeMillis() / 1000L
-                _last1mSyncLabel.value = TimeFmt.time()
+                _last1mSyncLabel.value = if (incomplete) {
+                    "Partial / Simulated (${TimeFmt.time()})"
+                } else {
+                    TimeFmt.time()
+                }
                 _next1mRefreshSec.value = 30
 
                 // Periodic silent Kraken live wallet sync when Live Mode is active
@@ -2059,6 +2233,7 @@ class TradingViewModel(
                 // Run on-device Deep Learning MLP online training & inference across active quotes
                 val updatedDlMap = _dlTelemetryMap.value.toMutableMap()
                 for ((sym, quote) in updatedMap) {
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val pos = positionsState.value.firstOrNull { it.symbol == sym }
                     updatedDlMap[sym] = DeepLearningTradingAgent.runOnlineTrainingAndInference(
                         quote = quote,
@@ -2102,7 +2277,7 @@ class TradingViewModel(
 
                 checkDailyBaselineAndLossGuardrail(account, equityUsd)
 
-                if (logEquity && positionsState.value.isNotEmpty()) {
+                if (logEquity && positionsState.value.isNotEmpty() && SyncDiagnostics.hasAnyProviderQuote(updatedMap)) {
                     val stamp = TimeFmt.time()
                     firestoreRepo.logEquityPoint(
                         equityUsd = equityUsd,
@@ -2111,7 +2286,7 @@ class TradingViewModel(
                         timeLabel = stamp
                     )
                 }
-                if (account.lastDailySnapshotDate != TimeFmt.date() && positionsState.value.isNotEmpty()) {
+                if (account.lastDailySnapshotDate != TimeFmt.date() && positionsState.value.isNotEmpty() && SyncDiagnostics.hasAnyProviderQuote(updatedMap)) {
                     captureDailyEquityAndTaxSnapshotInternal(
                         account = account,
                         cashUsd = cashUsd,
@@ -2121,10 +2296,15 @@ class TradingViewModel(
                     )
                 }
 
-                // Automatic 6-Hour Deep Learning Telemetry Snapshot & Download
-                if (DeepLearningAnalyticsExportManager.isSixHourSnapshotDue(appContext)) {
+                // Automatic 24-Hour Deep Learning Telemetry Snapshot & Internal Export (only with real provider quotes)
+                if (SyncDiagnostics.hasAnyProviderQuote(updatedMap) &&
+                    DeepLearningAnalyticsExportManager.isTwentyFourHourSnapshotDue(
+                        context = appContext,
+                        uid = firestoreRepo.boundUid
+                    )
+                ) {
                     try {
-                        DeepLearningAnalyticsExportManager.generateAndSaveSixHourSnapshot(
+                        DeepLearningAnalyticsExportManager.generateAndSaveTwentyFourHourSnapshot(
                             context = appContext,
                             account = account,
                             positions = positionsState.value,
@@ -2133,8 +2313,11 @@ class TradingViewModel(
                             equityHistory = equityHistoryState.value,
                             dlTelemetryMap = _dlTelemetryMap.value,
                             growthHorizon = _deskGrowthHorizon.value,
-                            triggerSource = "AUTO_6H_TIMER"
+                            triggerSource = "AUTO_24H",
+                            explicitUid = firestoreRepo.boundUid
                         )
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                     }
                 }
@@ -2143,11 +2326,12 @@ class TradingViewModel(
                     val activeTrails = positionsState.value.count { it.trailingArmed && it.quantity > 0.0 }
                     val modeTag = if (_krakenLiveMode.value) "KRAKEN LIVE" else "KRAKEN + EQUITY PAPER"
                     val botTag = if (_profitBotEnabled.value) " • PROFIT BOT ON" else ""
+                    val feedWarn = if (incomplete) " • FEED PARTIAL/SIMULATED" else ""
                     _statusBanner.value =
-                        "$modeTag$botTag • ${positionsState.value.size} tracked • $activeTrails trailing stops armed"
+                        "$modeTag$botTag • ${positionsState.value.size} tracked • $activeTrails trailing stops armed$feedWarn"
                 }
 
-                if (!account.killSwitchActive && !_isAiBusy.value && !AutoTradeCoordinator.tradeMutex.isLocked) {
+                if (!account.killSwitchActive && !_isAiBusy.value && !AutoTradeCoordinator.tradeMutex.isLocked && hasLoadedCloudAccount) {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs - AutoTradeCoordinator.lastAutoCycleEpochMs >= 30_000L) {
                         AutoTradeCoordinator.lastAutoCycleEpochMs = nowMs
@@ -2162,8 +2346,10 @@ class TradingViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Market refresh error", e)
+                _marketRefreshIncomplete.value = true
                 _statusBanner.value = "Market sync note: ${e.localizedMessage ?: "Retry shortly"}"
             } finally {
+                isRefreshingMarketAtomic.set(false)
                 _isRefreshingMarket.value = false
             }
         }
@@ -2198,14 +2384,15 @@ class TradingViewModel(
     }
 
     private suspend fun evaluateTrailingStopsAndExits(quotes: Map<String, MarketQuoteSummary>) {
+        if (!firestoreRepo.isSessionCurrent()) return
         val account = accountState.value
         if (account.killSwitchActive) return
 
         for (pos in positionsState.value) {
             if (pos.quantity <= 0.0) continue
             val quote = quotes[pos.symbol] ?: continue
+            if (!SyncDiagnostics.isProviderQuote(quote)) continue
             val curPrice = quote.priceUsd
-            if (curPrice <= 0.0) continue
 
             // 1. High-water-mark Trailing Stop ratchet & trigger
             if (pos.trailingArmed && pos.trailingPct > 0.0) {
@@ -2276,10 +2463,12 @@ class TradingViewModel(
     }
 
     private suspend fun evaluatePriceAndRsiAlerts(quotes: Map<String, MarketQuoteSummary>) {
+        if (!firestoreRepo.isSessionCurrent()) return
         val account = accountState.value
         for (alert in alertsState.value) {
             if (!alert.active) continue
             val quote = quotes[alert.symbol] ?: continue
+            if (!SyncDiagnostics.isProviderQuote(quote)) continue
             val price = quote.priceUsd
             val rsi = quote.rsi14 ?: 50.0
 
@@ -2337,16 +2526,17 @@ class TradingViewModel(
         viewModelScope.launch {
             val pos = positionsState.value.firstOrNull { it.symbol == sym }
             if (pos != null && pos.quantity > 0.0) {
-                val px = _quotesMap.value[sym]?.priceUsd ?: pos.entryPriceUsd.takeIf { it > 0.0 }
-                    ?: MarketCatalog.getBaselinePrice(sym)
-                executeSellOrderInternal(
+                val quote = _quotesMap.value[sym]
+                if (!isProviderQuoteOrBanner(sym, quote, "Liquidation on Remove")) return@launch
+                val ok = executeSellOrderInternal(
                     symbol = sym,
-                    priceUsd = px,
+                    priceUsd = quote!!.priceUsd,
                     sellAll = true,
                     orderType = "MARKET",
                     confidence = 0.0,
                     reason = "Liquidated position on symbol removal"
                 )
+                if (!ok) return@launch
             }
             firestoreRepo.deletePosition(sym)
             _statusBanner.value = "Removed $sym from portfolio."
@@ -2372,21 +2562,17 @@ class TradingViewModel(
                 return@launch
             }
 
-            val asset = MarketCatalog.findAsset(sym)
-            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
-
             val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
                 _quotesMap.value = _quotesMap.value + (sym to it)
             }
-            val price = quote.priceUsd
-            if (price <= 0.0) {
-                _statusBanner.value = "Unable to resolve live quote for $sym."
-                return@launch
-            }
+            if (!isProviderQuoteOrBanner(sym, quote, "Buy Order")) return@launch
+
+            val asset = MarketCatalog.findAsset(sym)
+            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
 
             executeBuyOrderInternal(
                 symbol = sym,
-                priceUsd = price,
+                priceUsd = quote.priceUsd,
                 customUsdAmount = customUsdAmount,
                 customUnits = customUnits,
                 trailingStopPctOverride = trailingStopPctOverride,
@@ -2408,6 +2594,12 @@ class TradingViewModel(
         fundingSource: BotFundingSource = BotAccountLedger.resolveSourceBot(reason),
         stockGainPotentialPct: Double? = null
     ): Boolean = AutoTradeCoordinator.tradeMutex.withLock {
+        if (!firestoreRepo.isSessionCurrent()) return@withLock false
+        val cachedQuote = _quotesMap.value[symbol]
+        if (cachedQuote != null && !SyncDiagnostics.isProviderQuote(cachedQuote)) {
+            _statusBanner.value = "NO LIVE PROVIDER QUOTE for $symbol. Buy order blocked."
+            return@withLock false
+        }
         val account = currentAccount()
         if (account.killSwitchActive) {
             val msg = "KILL SWITCH ACTIVE: Order blocked."
@@ -2758,16 +2950,17 @@ class TradingViewModel(
             return
         }
         viewModelScope.launch {
-            val quote = _quotesMap.value[sym]
-            val pos = positionsState.value.firstOrNull { it.symbol == sym }
-            val price = quote?.priceUsd ?: pos?.entryPriceUsd ?: 0.0
-            if (price <= 0.0) {
-                _statusBanner.value = "Waiting for live price on $sym..."
-                return@launch
+            val quote = _quotesMap.value[sym] ?: try {
+                marketRepo.fetchQuoteAndCharts(sym).also {
+                    _quotesMap.value = _quotesMap.value + (sym to it)
+                }
+            } catch (_: Exception) {
+                null
             }
+            if (!isProviderQuoteOrBanner(sym, quote, "Sell Order")) return@launch
             executeSellOrderInternal(
                 symbol = sym,
-                priceUsd = price,
+                priceUsd = quote!!.priceUsd,
                 customUsdAmount = customUsdAmount,
                 customUnits = customUnits,
                 sellAll = sellAll,
@@ -2843,6 +3036,12 @@ class TradingViewModel(
         confidence: Double = 0.0,
         reason: String = "Market sell"
     ): Boolean = AutoTradeCoordinator.tradeMutex.withLock {
+        if (!firestoreRepo.isSessionCurrent()) return@withLock false
+        val cachedQuote = _quotesMap.value[symbol]
+        if (cachedQuote != null && !SyncDiagnostics.isProviderQuote(cachedQuote)) {
+            _statusBanner.value = "NO LIVE PROVIDER QUOTE for $symbol. Sell order blocked."
+            return@withLock false
+        }
         val account = currentAccount()
         if (account.killSwitchActive) {
             val msg = "KILL SWITCH ACTIVE: Sell blocked."
@@ -3955,28 +4154,34 @@ class TradingViewModel(
             return
         }
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             firestoreRepo.addPriceAlert(sym, conditionType, threshold, note)
             _statusBanner.value = "Alert armed: $sym ${conditionType.replace('_', ' ')} $threshold."
             val quotes = _quotesMap.value
-            if (quotes.containsKey(sym)) {
+            val existing = quotes[sym]
+            if (SyncDiagnostics.isProviderQuote(existing)) {
                 evaluatePriceAndRsiAlerts(quotes)
             } else {
                 val quote = marketRepo.fetchQuoteAndCharts(sym)
                 val updated = quotes + (sym to quote)
                 _quotesMap.value = updated
-                evaluatePriceAndRsiAlerts(updated)
+                if (SyncDiagnostics.isProviderQuote(quote)) {
+                    evaluatePriceAndRsiAlerts(updated)
+                }
             }
         }
     }
 
     fun toggleAlertActive(alert: PriceAlert) {
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             firestoreRepo.updatePriceAlert(alert.id, mapOf("active" to !alert.active))
         }
     }
 
     fun deleteAlert(alertId: String) {
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             firestoreRepo.deletePriceAlert(alertId)
             _statusBanner.value = "Alert removed."
         }
@@ -4013,13 +4218,16 @@ class TradingViewModel(
         }
 
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val asset = MarketCatalog.findAsset(sym)
             firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
 
-            val quote = _quotesMap.value[sym] ?: try {
+            val quote = _quotesMap.value[sym]?.takeIf { SyncDiagnostics.isProviderQuote(it) } ?: try {
                 marketRepo.fetchQuoteAndCharts(sym).also {
                     _quotesMap.value = _quotesMap.value + (sym to it)
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (_: Exception) {
                 null
             }
@@ -4055,7 +4263,8 @@ class TradingViewModel(
                         return@launch
                     }
                 }
-                val refPrice = targetPriceUsd.coerceAtLeast(quote?.priceUsd ?: 1.0)
+                val liveQuotePrice = quote?.takeIf { SyncDiagnostics.isProviderQuote(it) }?.priceUsd ?: 0.0
+                val refPrice = targetPriceUsd.coerceAtLeast(if (liveQuotePrice > 0.0) liveQuotePrice else 1.0)
                 val reqNotional = if (cleanUnits > 0.0) cleanUnits * refPrice else cleanUsd
                 val verification = PreTradeFundsGuard.verifyAndSizeBuyOrder(
                     symbol = sym,
@@ -4082,6 +4291,7 @@ class TradingViewModel(
                 guardNote = verification.trimNote
             }
 
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val cleanNote = note.ifBlank {
                 val condLabel = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
                 val sizeDesc = when {
@@ -4108,19 +4318,22 @@ class TradingViewModel(
                 val condSymbol = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
                 val msg = "TARGET $cleanSide ARMED: $sym when price $condSymbol ${FormatUtils.formatPriceUsd(targetPriceUsd)}."
                 _statusBanner.value = guardNote?.let { "$it • $msg" } ?: msg
-                val liveNow = quote?.priceUsd ?: 0.0
-                val liveHint = if (liveNow > 0.0) "\nCurrent Live Price: ${FormatUtils.formatPriceUsd(liveNow)}" else ""
+                val liveNow = quote?.takeIf { SyncDiagnostics.isProviderQuote(it) }?.priceUsd ?: 0.0
+                val liveHint = if (liveNow > 0.0) {
+                    "\nCurrent Live Price: ${FormatUtils.formatPriceUsd(liveNow)}"
+                } else {
+                    "\nLive provider quote pending — order will only trigger once verified provider data arrives."
+                }
                 val extraGuard = guardNote?.let { "\n$it" } ?: ""
                 showNoticePopup(
                     title = "Target-Price $cleanSide Armed ($sym)",
                     categoryTag = "TARGET ORDER",
-                    body = "$msg$liveHint$extraGuard\nDetails: $cleanNote\n\nMonitored automatically on every 1-minute tick & in the 24/7 background engine.",
+                    body = "$msg$liveHint$extraGuard\nDetails: $cleanNote\n\nMonitored automatically on every verified 1-minute tick & in the 24/7 background engine.",
                     accentType = "SUCCESS",
                     symbol = sym
                 )
-                // Re-fetch active orders once and check if live price already satisfies trigger
-                if (quote != null && quote.priceUsd > 0.0) {
-                    val freshOrders = firestoreRepo.fetchActiveLimitOrdersOnce()
+                if (SyncDiagnostics.isProviderQuote(quote)) {
+                    val freshOrders = firestoreRepo.fetchActiveLimitOrdersOnceStrict().getOrElse { emptyList() }
                     evaluateSpecificLimitOrders(freshOrders, _quotesMap.value)
                 }
             }.onFailure { err ->
@@ -4135,6 +4348,7 @@ class TradingViewModel(
         if (order.status == "FILLED") return
         val nextStatus = if (order.status == "ACTIVE") "CANCELLED" else "ACTIVE"
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             firestoreRepo.updateLimitOrder(order.id, mapOf("status" to nextStatus))
             _statusBanner.value = "${order.symbol} target ${order.side} order set to $nextStatus."
         }
@@ -4142,14 +4356,18 @@ class TradingViewModel(
 
     fun deleteLimitOrder(orderId: String) {
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             firestoreRepo.deleteLimitOrder(orderId)
             _statusBanner.value = "Target-price order deleted."
         }
     }
 
     private suspend fun evaluateLimitOrders(quotes: Map<String, MarketQuoteSummary>) {
-        val activeOrders = limitOrdersState.value.filter { it.status == "ACTIVE" }
-            .ifEmpty { firestoreRepo.fetchActiveLimitOrdersOnce() }
+        if (!firestoreRepo.isSessionCurrent()) return
+        val activeOrders = firestoreRepo.fetchActiveLimitOrdersOnceStrict().getOrElse { err ->
+            Log.w("TradingViewModel", "Skipping limit evaluation due to strict cloud fetch error", err)
+            return
+        }
         evaluateSpecificLimitOrders(activeOrders, quotes)
     }
 
@@ -4157,15 +4375,18 @@ class TradingViewModel(
         orders: List<LimitOrder>,
         quotes: Map<String, MarketQuoteSummary>
     ) {
+        if (!firestoreRepo.isSessionCurrent()) return
         val account = accountState.value
         if (account.killSwitchActive || orders.isEmpty()) return
 
         limitOrderMutex.withLock {
             for (order in orders) {
+                if (!firestoreRepo.isSessionCurrent()) break
                 if (order.status != "ACTIVE" || order.id.isBlank()) continue
                 if (order.id in inFlightLimitOrderIds) continue
-                val price = quotes[order.symbol]?.priceUsd ?: continue
-                if (price <= 0.0) continue
+                val quote = quotes[order.symbol] ?: continue
+                if (!SyncDiagnostics.isProviderQuote(quote)) continue
+                val price = quote.priceUsd
 
                 val triggered = when (order.triggerCondition) {
                     "AT_OR_ABOVE" -> price >= order.targetPriceUsd
@@ -4529,6 +4750,7 @@ class TradingViewModel(
         _selectedDlSymbol.value = sym
 
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val account = accountState.value
             if (account.killSwitchActive) {
                 _statusBanner.value = "KILL SWITCH ACTIVE: Unlock trading desk before executing DL signal."
@@ -4537,6 +4759,7 @@ class TradingViewModel(
             val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
                 _quotesMap.value = _quotesMap.value + (sym to it)
             }
+            if (!isProviderQuoteOrBanner(sym, quote, "DL Signal Execution")) return@launch
             val pos = positionsState.value.firstOrNull { it.symbol == sym }
             val equityUsd = totalEquityInUsd(account, positionsState.value, _quotesMap.value)
 
@@ -4766,13 +4989,14 @@ class TradingViewModel(
 
             var buysFilled = 0
             for (h in profile.holdings) {
-                val asset = MarketCatalog.findAsset(h.symbol)
-                firestoreRepo.upsertPositionIfAbsent(h.symbol, asset.name, asset.category)
                 val quote = _quotesMap.value[h.symbol] ?: marketRepo.fetchQuoteAndCharts(h.symbol).also {
                     _quotesMap.value = _quotesMap.value + (h.symbol to it)
                 }
+                if (!SyncDiagnostics.isProviderQuote(quote)) continue
+                val asset = MarketCatalog.findAsset(h.symbol)
+                firestoreRepo.upsertPositionIfAbsent(h.symbol, asset.name, asset.category)
                 val legUsd = ((deployBudget * (h.weightPct / 100.0)) * 100.0).roundToInt() / 100.0
-                if (legUsd >= 2.0 && quote.priceUsd > 0.0) {
+                if (legUsd >= 2.0) {
                     val dlLeg = DeepLearningTradingAgent.runOnlineTrainingAndInference(
                         quote = quote,
                         position = positionsState.value.firstOrNull { it.symbol == h.symbol },
@@ -4899,12 +5123,13 @@ class TradingViewModel(
                 }
 
                 val executedNotes = mutableListOf<String>()
-                // 1. Execute profit rotations (SELLs) first to free capital
+                // 1. Execute profit rotations (SELLs) first to free capital (only against live provider quotes)
                 for (plan in report.plans.filter { it.action == "SELL" }) {
-                    val px = updatedMap[plan.symbol]?.priceUsd ?: continue
+                    val quote = updatedMap[plan.symbol]
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val ok = executeSellOrderInternal(
                         symbol = plan.symbol,
-                        priceUsd = px,
+                        priceUsd = quote!!.priceUsd,
                         customUsdAmount = plan.usdAmount,
                         orderType = "MARKET",
                         confidence = plan.confidence,
@@ -4915,14 +5140,15 @@ class TradingViewModel(
                     }
                 }
 
-                // 2. Deploy into peak Profit-Alpha leaders (BUYs + Trailing Stops)
+                // 2. Deploy into peak Profit-Alpha leaders (BUYs + Trailing Stops, only against live provider quotes)
                 for (plan in report.plans.filter { it.action == "BUY" }) {
+                    val quote = updatedMap[plan.symbol]
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val asset = MarketCatalog.findAsset(plan.symbol)
                     firestoreRepo.upsertPositionIfAbsent(plan.symbol, asset.name, asset.category)
-                    val px = updatedMap[plan.symbol]?.priceUsd ?: continue
                     val ok = executeBuyOrderInternal(
                         symbol = plan.symbol,
-                        priceUsd = px,
+                        priceUsd = quote!!.priceUsd,
                         customUsdAmount = plan.usdAmount,
                         trailingStopPctOverride = plan.trailStopPct,
                         confidence = plan.confidence,
@@ -5025,6 +5251,7 @@ class TradingViewModel(
         val cryptoOutside = listOf("SOL", "ADA", "DOT", "AVAX", "NEAR", "AAVE", "ARB", "LINK", "DOGE")
         for (sym in cryptoOutside) {
             val q = quotes[sym] ?: continue
+            if (!SyncDiagnostics.isProviderQuote(q)) continue
             val dl = _dlTelemetryMap.value[sym] ?: PrometheusTradingAgent.runOnlineTrainingAndInference(
                 quote = q,
                 position = null,
@@ -5036,7 +5263,7 @@ class TradingViewModel(
                 items.add(
                     AiBotWatchlistItem(
                         symbol = sym,
-                        name = q.sourceName,
+                        name = MarketCatalog.findAsset(sym).name,
                         category = "CRYPTO",
                         priceUsd = q.priceUsd,
                         change24hPct = q.change24hPct,
@@ -5056,6 +5283,7 @@ class TradingViewModel(
         val stockOutside = listOf("NVDA", "PLTR", "TSLA", "AAPL", "MSFT", "AMD", "AMZN", "GOOGL", "META", "COST")
         for (sym in stockOutside) {
             val q = quotes[sym] ?: continue
+            if (!SyncDiagnostics.isProviderQuote(q)) continue
             val dl = _dlTelemetryMap.value[sym] ?: PrometheusTradingAgent.runOnlineTrainingAndInference(
                 quote = q,
                 position = null,
@@ -5067,7 +5295,7 @@ class TradingViewModel(
                 items.add(
                     AiBotWatchlistItem(
                         symbol = sym,
-                        name = q.sourceName,
+                        name = MarketCatalog.findAsset(sym).name,
                         category = "STOCK",
                         priceUsd = q.priceUsd,
                         change24hPct = q.change24hPct,
@@ -5510,6 +5738,7 @@ class TradingViewModel(
         }
         val cfg = _cryptoBotConfig.value
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val account = currentAccount()
             if (fromTimer && account.executionMode.equals("CLOUD", ignoreCase = true)) {
                 return@launch
@@ -5543,10 +5772,12 @@ class TradingViewModel(
             _cryptoSignals.value = signals
 
             val events = mutableListOf<String>()
-            // 1. Check exits first (Long Target Sells, Quick Profit Sells, Take-Profit, and Stop-Loss)
+            // 1. Check exits first (only against verified live provider quotes)
             for (sig in signals.filter {
                 it.action in listOf("TAKE_PROFIT", "STOP_LOSS", "LONG_TARGET_SELL", "QUICK_PROFIT_SELL")
             }.take(2)) {
+                val q = updatedMap[sig.symbol]
+                if (!SyncDiagnostics.isProviderQuote(q)) continue
                 val pos = currentPosition(sig.symbol)?.takeIf { it.quantity > 0.0 } ?: continue
                 if (pos.isUserManualOnly) continue
                 val holdTag = if (sig.isLongHold) "LONG-HOLD" else "QUICK-SELL"
@@ -5561,12 +5792,14 @@ class TradingViewModel(
                 if (ok) events.add("SELL ${sig.symbol} ($holdTag)")
             }
 
-            // 2. Fire highest-scored Long Hold or Quick Sell entries up to aggression sweep limit from unified account cash
+            // 2. Fire highest-scored Long Hold or Quick Sell entries up to aggression sweep limit (live provider quotes only)
             if (cfg.enabled || !fromTimer) {
                 val maxBuys = cfg.aggression.maxTradesPerSweep.coerceIn(1, 3)
                 for (sig in signals.filter {
                     it.action in listOf("LONG_HOLD_BUY", "QUICK_SELL_BUY", "SCALP_BUY", "SWING_BUY", "LONG_BUY")
                 }.take(maxBuys)) {
+                    val q = updatedMap[sig.symbol]
+                    if (!SyncDiagnostics.isProviderQuote(q)) continue
                     val existingPos = currentPosition(sig.symbol)
                     if (existingPos?.isUserManualOnly == true) continue
                     val botCashLeft = BotAccountLedger.totalTradableUsdIncludingBots(currentAccount())
@@ -5646,6 +5879,7 @@ class TradingViewModel(
 
     fun flattenAllCrypto() {
         viewModelScope.launch {
+            if (!firestoreRepo.isSessionCurrent()) return@launch
             val cryptoHeld = positionsState.value.filter { MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 }
             if (cryptoHeld.isEmpty()) {
                 _statusBanner.value = "No open crypto positions to flatten."
@@ -5653,18 +5887,17 @@ class TradingViewModel(
             }
             var closedCount = 0
             for (pos in cryptoHeld) {
-                val px = _quotesMap.value[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
-                if (px > 0.0) {
-                    val ok = executeSellOrderInternal(
-                        symbol = pos.symbol,
-                        priceUsd = px,
-                        sellAll = true,
-                        orderType = "MARKET",
-                        confidence = 0.0,
-                        reason = "[CRYPTO-BOT] Flatten all crypto holdings"
-                    )
-                    if (ok) closedCount++
-                }
+                val q = _quotesMap.value[pos.symbol]
+                if (!SyncDiagnostics.isProviderQuote(q)) continue
+                val ok = executeSellOrderInternal(
+                    symbol = pos.symbol,
+                    priceUsd = q!!.priceUsd,
+                    sellAll = true,
+                    orderType = "MARKET",
+                    confidence = 0.0,
+                    reason = "[CRYPTO-BOT] Flatten all crypto holdings"
+                )
+                if (ok) closedCount++
             }
             val msg = "Flattened $closedCount crypto position(s)."
             _statusBanner.value = msg
@@ -5955,7 +6188,7 @@ class TradingViewModel(
                             "• ${pos.symbol}: ${decision.action} (${(decision.confidence * 100).roundToInt()}% conf, R:R ${"%.2f".format(decision.rewardToRisk)}x) — ${decision.plan}"
                         )
 
-                        if (executeTrades && latestAcc.autoTradeEnabled && !latestAcc.killSwitchActive) {
+                        if (executeTrades && latestAcc.autoTradeEnabled && !latestAcc.killSwitchActive && SyncDiagnostics.isProviderQuote(quote)) {
                             if (decision.confidence >= latestAcc.minConfidence &&
                                 decision.rewardToRisk >= latestAcc.minRrRatio &&
                                 decision.suggestedUsd >= 1.0
@@ -6158,8 +6391,6 @@ class TradingViewModel(
             val executedLabels = mutableListOf<String>()
             for (leg in activeLegs) {
                 val sym = MarketCatalog.cleanSymbol(leg.symbol)
-                val asset = MarketCatalog.findAsset(sym)
-                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
                 val quote = _quotesMap.value[sym] ?: try {
                     marketRepo.fetchQuoteAndCharts(sym).also {
                         _quotesMap.value = _quotesMap.value + (sym to it)
@@ -6167,8 +6398,10 @@ class TradingViewModel(
                 } catch (_: Exception) {
                     null
                 }
-                val price = quote?.priceUsd?.takeIf { it > 0.0 } ?: leg.estimatedPriceUsd
-                if (price <= 0.0) continue
+                if (!SyncDiagnostics.isProviderQuote(quote)) continue
+                val asset = MarketCatalog.findAsset(sym)
+                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                val price = quote!!.priceUsd
                 val ok = executeBuyOrderInternal(
                     symbol = sym,
                     priceUsd = price,
@@ -6274,6 +6507,7 @@ class TradingViewModel(
                     if (existingPos?.isUserManualOnly == true) continue
                     val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym)
                     _quotesMap.value = _quotesMap.value + (sym to quote)
+                    if (!SyncDiagnostics.isProviderQuote(quote)) continue
                     val latestAcc = accountState.value
                     val equityUsd = totalEquityInUsd(latestAcc, positionsState.value, _quotesMap.value)
                     val dl = PrometheusTradingAgent.runOnlineTrainingAndInference(

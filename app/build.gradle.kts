@@ -15,8 +15,8 @@ android {
     applicationId = "com.aistudio.alphanode.qxkvtr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 34
-    versionName = "34.0"
+    versionCode = 43
+    versionName = "43.0"
 
     ndk {
       abiFilters.addAll(listOf("arm64-v8a", "x86_64", "armeabi-v7a"))
@@ -136,7 +136,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   implementation(libs.okhttp)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

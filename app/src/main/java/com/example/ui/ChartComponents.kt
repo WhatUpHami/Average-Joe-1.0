@@ -400,6 +400,8 @@ fun MinuteSparklineChart(
     compactMode: Boolean = false
 ) {
     var showCandles by remember(symbol) { mutableStateOf(false) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     val textMeasurer = rememberTextMeasurer()
 
     val ptsList = remember(minuteSeries, currentPriceUsd) {
@@ -536,6 +538,48 @@ fun MinuteSparklineChart(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
+                    .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                    .border(
+                        1.dp,
+                        if (showVolumePanel) SeafoamCyan else OceanBorderSubtle,
+                        RoundedCornerShape(5.dp)
+                    )
+                    .clickable { showVolumePanel = !showVolumePanel }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("spark_vol_toggle_$symbol")
+            ) {
+                Text(
+                    text = "VOL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (showVolumePanel) SeafoamCyan else SlateTextSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.padding(horizontal = 2.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
+                    .border(
+                        1.dp,
+                        if (showRsiOverlay) Color(0xFFB388FF) else OceanBorderSubtle,
+                        RoundedCornerShape(5.dp)
+                    )
+                    .clickable { showRsiOverlay = !showRsiOverlay }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("spark_rsi_toggle_$symbol")
+            ) {
+                Text(
+                    text = "RSI",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (showRsiOverlay) Color(0xFFE1C4FF) else SlateTextSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.padding(horizontal = 2.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
                     .background(if (showCandles) IndigoPrimary else OceanBgCardAlt)
                     .border(1.dp, if (showCandles) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(5.dp))
                     .clickable { showCandles = !showCandles }
@@ -548,6 +592,14 @@ fun MinuteSparklineChart(
                     color = SnowTextPrimary,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+
+        val sparkRsiSeries = remember(ptsList, candleSlice, showCandles, showRsiOverlay) {
+            if (!showRsiOverlay) emptyList()
+            else {
+                val closes = if (showCandles) candleSlice.map { it.close } else ptsList
+                RsiTechnicalCalculator.computeRsiSeries(closes, period = 14)
             }
         }
 
@@ -645,6 +697,17 @@ fun MinuteSparklineChart(
                 }
             }
 
+            if (showRsiOverlay && sparkRsiSeries.size >= 2) {
+                drawRsiPriceCanvasOverlay(
+                    rsiValues = sparkRsiSeries,
+                    padX = padX,
+                    padY = padY,
+                    plotW = plotW,
+                    plotH = plotH,
+                    useCandleCenters = showCandles
+                )
+            }
+
             // Primary Average Buy Entry Line drawn ON TOP so it is crystal clear
             if (entryPriceUsd > 0.0) {
                 drawHorizontalPriceBadgeLine(
@@ -660,6 +723,24 @@ fun MinuteSparklineChart(
                     textMeasurer = textMeasurer
                 )
             }
+        }
+
+        if (showRsiOverlay && sparkRsiSeries.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(5.dp))
+            RsiOscillatorSubPanel(
+                symbol = symbol,
+                rsiSeries = sparkRsiSeries,
+                scrubIndex = null,
+                useCandleCenters = showCandles
+            )
+        }
+        if (showVolumePanel && candleSlice.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(5.dp))
+            VolumeHistogramSubPanel(
+                symbol = symbol,
+                candles = candleSlice,
+                scrubIndex = null
+            )
         }
     }
 }
@@ -678,6 +759,8 @@ fun InteractiveOneMinChart(
 ) {
     var windowBarsCount by remember { mutableIntStateOf(60) } // 60=1H, 180=3H, 360=6H, 0=ALL (1m candles)
     var useCandles by remember(symbol) { mutableStateOf(true) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     var scrubIndex by remember { mutableStateOf<Int?>(null) }
     val textMeasurer = rememberTextMeasurer()
 
@@ -695,6 +778,10 @@ fun InteractiveOneMinChart(
         } else {
             fullCandles
         }
+    }
+    val activeRsiSeries = remember(activeCandles, showRsiOverlay) {
+        if (!showRsiOverlay) emptyList()
+        else RsiTechnicalCalculator.computeRsiSeries(activeCandles.map { it.close }, period = 14)
     }
 
     val safeScrubIdx = scrubIndex?.coerceIn(0, max(0, activeCandles.size - 1))
@@ -780,6 +867,40 @@ fun InteractiveOneMinChart(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                        .border(1.dp, if (showVolumePanel) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(6.dp))
+                        .clickable { showVolumePanel = !showVolumePanel }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("chart_vol_toggle_$symbol")
+                ) {
+                    Text(
+                        text = "VOL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (showVolumePanel) SeafoamCyan else SlateTextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
+                        .border(1.dp, if (showRsiOverlay) Color(0xFFB388FF) else OceanBorderSubtle, RoundedCornerShape(6.dp))
+                        .clickable { showRsiOverlay = !showRsiOverlay }
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                        .testTag("chart_rsi_toggle_$symbol")
+                ) {
+                    Text(
+                        text = "RSI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (showRsiOverlay) Color(0xFFE1C4FF) else SlateTextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1011,6 +1132,17 @@ fun InteractiveOneMinChart(
                 }
             }
 
+            if (showRsiOverlay && activeRsiSeries.size >= 2) {
+                drawRsiPriceCanvasOverlay(
+                    rsiValues = activeRsiSeries,
+                    padX = padX,
+                    padY = padY,
+                    plotW = plotW,
+                    plotH = plotH,
+                    useCandleCenters = useCandles
+                )
+            }
+
             // Primary Buy Entry Average Line drawn last so label pill sits cleanly over candles/line
             if (entryPriceUsd > 0.0) {
                 drawHorizontalPriceBadgeLine(
@@ -1026,6 +1158,25 @@ fun InteractiveOneMinChart(
                     textMeasurer = textMeasurer
                 )
             }
+        }
+
+        if (showRsiOverlay && activeRsiSeries.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            RsiOscillatorSubPanel(
+                symbol = symbol,
+                rsiSeries = activeRsiSeries,
+                scrubIndex = safeScrubIdx,
+                useCandleCenters = useCandles
+            )
+        }
+
+        if (showVolumePanel && activeCandles.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            VolumeHistogramSubPanel(
+                symbol = symbol,
+                candles = activeCandles,
+                scrubIndex = safeScrubIdx
+            )
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -1047,6 +1198,139 @@ fun InteractiveOneMinChart(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+    }
+}
+
+/**
+ * Synchronized Market Volume histogram sub-panel with 20-bar average reference line,
+ * spike multiplier badge, and dollar turnover readout for scrubbed or latest bar.
+ */
+@Composable
+fun VolumeHistogramSubPanel(
+    symbol: String,
+    candles: List<OhlcvCandle>,
+    scrubIndex: Int?,
+    modifier: Modifier = Modifier
+) {
+    if (candles.isEmpty()) return
+    val safeIdx = scrubIndex?.coerceIn(0, candles.lastIndex) ?: candles.lastIndex
+    val activeBar = candles[safeIdx]
+    val volValues = remember(candles) { candles.map { max(0.0, it.volume) } }
+    val maxVol = remember(volValues) { volValues.maxOrNull()?.takeIf { it > 0.0 } ?: 1.0 }
+    val avg20Vol = remember(volValues) {
+        val nonZero = volValues.takeLast(20).filter { it > 0.0 }
+        if (nonZero.isNotEmpty()) nonZero.average() else 1.0
+    }
+    val spikeRatio = if (avg20Vol > 0.0) activeBar.volume / avg20Vol else 1.0
+    val barTurnoverUsd = activeBar.volume * activeBar.close
+    val isUpBar = activeBar.close >= activeBar.open
+    val accentColor = if (isUpBar) EmeraldGreen else CoralRed
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(OceanBgCardAlt)
+            .border(1.dp, SeafoamCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("volume_histogram_panel_$symbol")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "VOL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "${FormatUtils.formatCompactVolume(activeBar.volume)} (\$${FormatUtils.formatCompactVolume(barTurnoverUsd)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accentColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (spikeRatio >= 1.5) HoneyAmber.copy(alpha = 0.2f)
+                            else accentColor.copy(alpha = 0.16f)
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "${"%.2fx".format(Locale.US, spikeRatio)} AVG",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (spikeRatio >= 1.5) HoneyAmber else accentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Text(
+                text = "20-bar avg ${FormatUtils.formatCompactVolume(avg20Vol)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = SlateTextSecondary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .testTag("volume_histogram_canvas_$symbol")
+        ) {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f || candles.isEmpty()) return@Canvas
+
+            val padX = 4.dp.toPx()
+            val padY = 4.dp.toPx()
+            val plotW = max(1f, w - padX * 2f)
+            val plotH = max(1f, h - padY * 2f)
+
+            val stepX = plotW / max(1, candles.size).toFloat()
+            val barW = (stepX * 0.64f).coerceIn(2.dp.toPx(), 10.dp.toPx())
+
+            for (i in candles.indices) {
+                val c = candles[i]
+                val cx = padX + (i + 0.5f) * stepX
+                val ratio = (max(0.0, c.volume) / maxVol).toFloat().coerceIn(0.04f, 1f)
+                val barH = ratio * plotH
+                val topY = padY + plotH - barH
+                val isSelected = scrubIndex != null && i == safeIdx
+                val barColor = when {
+                    isSelected -> SeafoamCyan
+                    c.close >= c.open -> EmeraldGreen.copy(alpha = 0.78f)
+                    else -> CoralRed.copy(alpha = 0.78f)
+                }
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(cx - barW / 2f, topY),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                )
+            }
+
+            // 20-bar average volume horizontal dashed guide
+            val avgNorm = (avg20Vol / maxVol).toFloat().coerceIn(0f, 1f)
+            val avgY = padY + (1f - avgNorm) * plotH
+            drawLine(
+                color = HoneyAmber.copy(alpha = 0.75f),
+                start = Offset(padX, avgY),
+                end = Offset(padX + plotW, avgY),
+                strokeWidth = 1.1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+            )
         }
     }
 }

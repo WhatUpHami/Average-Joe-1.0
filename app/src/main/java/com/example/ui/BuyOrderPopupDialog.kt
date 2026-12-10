@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BotFundingSource
 import com.example.data.FormatUtils
+import com.example.data.KrakenPairSpec
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
 import com.example.data.SupportedCurrency
@@ -98,7 +99,9 @@ fun BuyOrderPopupDialog(
         limitPriceUsd: Double,
         usdAmount: Double,
         unitsAmount: Double
-    ) -> Unit
+    ) -> Unit,
+    krakenLiveMode: Boolean = false,
+    krakenPairSpec: KrakenPairSpec? = null
 ) {
     val cleanSym = MarketCatalog.cleanSymbol(ticket.symbol)
     val isCrypto = MarketCatalog.isCryptoSymbol(cleanSym)
@@ -195,37 +198,55 @@ fun BuyOrderPopupDialog(
                         .fillMaxWidth()
                         .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Available Wallet Cash",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary
-                            )
-                            Text(
-                                text = FormatUtils.formatCurrency(availableCashUsd, displayCurrency, fxRates),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = EmeraldGreen,
-                                fontWeight = FontWeight.Bold
-                            )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = if (isCrypto && krakenLiveMode) "Kraken Live Spot Cash" else "Available Wallet Cash",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                Text(
+                                    text = FormatUtils.formatCurrency(availableCashUsd, displayCurrency, fxRates),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = EmeraldGreen,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = if (isCrypto) "Kraken Crypto Pair" else "Stock / ETF Asset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                Text(
+                                    text = "Max Trade Cap: $${"%.0f".format(Locale.US, maxBuyLimitUsd)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HoneyAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        Column(horizontalAlignment = Alignment.End) {
+                        if (isCrypto && krakenLiveMode) {
+                            val minUsd = maxOf(1.0, krakenPairSpec?.costMin ?: 0.0, (krakenPairSpec?.orderMin ?: 0.0) * livePrice)
+                            val minUnitText = if ((krakenPairSpec?.orderMin ?: 0.0) > 0.0) {
+                                " • ${FormatUtils.formatUnits(krakenPairSpec!!.orderMin)} $cleanSym"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = if (isCrypto) "Kraken Crypto Pair" else "Stock / ETF Asset",
+                                text = "Kraken Min: ~$${"%.2f".format(Locale.US, minUsd)}$minUnitText • Auto-bumps if cash allows, else blocks",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary
-                            )
-                            Text(
-                                text = "Max Trade Cap: $${"%.0f".format(Locale.US, maxBuyLimitUsd)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = HoneyAmber,
-                                fontWeight = FontWeight.Bold
+                                color = SeafoamCyan,
+                                modifier = Modifier
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                                    .testTag("buy_popup_kraken_min_info")
                             )
                         }
                     }

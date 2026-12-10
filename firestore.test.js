@@ -373,3 +373,105 @@ test("LimitOrder: create, fill update, terminal FILLED lock, and cross-user isol
   await assertSucceeds(orderRef.delete());
 });
 
+test("UserAccount Cloud Mode & AuditLogEntry: immutable hash-chained logs, slippage telemetry, and cross-user denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(buildAccountPayload(ALICE_UID, created))
+  );
+
+  // Switch execution mode to CLOUD and update heartbeat
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      executionMode: "CLOUD",
+      serverWorkerId: "cloud-runner-1",
+      serverWorkerStatus: "ONLINE • Monitoring Kraken WS/REST",
+      serverHeartbeatEpochMs: Date.now(),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid executionMode enum
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      executionMode: "INVALID_MODE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Create valid AuditLogEntry with slippage telemetry and SHA-256 hash chain
+  const auditRef = aliceDb.collection("users").doc(ALICE_UID).collection("auditLogs").doc("audit_1");
+  await assertSucceeds(
+    auditRef.set({
+      userId: ALICE_UID,
+      eventType: "ORDER_FILLED",
+      actor: "CLOUD_SERVER",
+      symbol: "BTC",
+      summary: "Filled 0.001 BTC buy @ $95,040",
+      detail: "Expected $95,000 -> Executed $95,040 (+0.042% slip)",
+      expectedPriceUsd: 95000.0,
+      executedPriceUsd: 95040.0,
+      slippagePct: 0.042,
+      exchangeTxId: "OABC-1234-XYZ",
+      entryHash: "a1b2c3d4e5f60708",
+      prevHash: "GENESIS",
+      timeLabel: "09:15:00",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Audit entries are strictly immutable (update must fail)
+  await assertFails(
+    auditRef.update({
+      summary: "Tampered summary",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cross-user read & create on auditLogs denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("auditLogs").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("auditLogs").doc("audit_2").set({
+      userId: ALICE_UID,
+      eventType: "MODE_SWITCH",
+      actor: "CLOUD_SERVER",
+      symbol: "SYSTEM",
+      summary: "Unauthorized",
+      detail: "",
+      expectedPriceUsd: 0.0,
+      executedPriceUsd: 0.0,
+      slippagePct: 0.0,
+      exchangeTxId: "",
+      entryHash: "1122334455667788",
+      prevHash: "GENESIS",
+      timeLabel: "09:16:00",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Slippage circuit breaker and daily EOD tax snapshot fields validate properly
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      maxSlippageBps: 45.0,
+      slippageLimitFallbackEnabled: true,
+      lastDailySnapshotDate: "2026-12-10",
+      lastDailySnapshotEpochMs: Date.now(),
+      lastDailySnapshotSource: "CLOUD_WORKER",
+      lastRealizedGainsYtdUsd: 420.5,
+      lastUnrealizedLossesUsd: -85.25,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      maxSlippageBps: 999.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+

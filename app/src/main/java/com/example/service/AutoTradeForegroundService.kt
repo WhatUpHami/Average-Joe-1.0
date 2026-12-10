@@ -31,13 +31,16 @@ import com.example.data.FormatUtils
 import com.example.data.GrowthHorizonPreferences
 import com.example.data.InvestorPortfoliosCatalog
 import com.example.data.KrakenExchangeClient
+import com.example.data.KrakenPairSpec
 import com.example.data.MarketCatalog
 import com.example.data.MarketDataRepository
 import com.example.data.MarketQuoteSummary
 import com.example.data.NotificationPreferencesStore
 import com.example.data.PortfolioPosition
+import com.example.data.PreTradeFundsGuard
 import com.example.data.ProfitFirstBotPreferences
 import com.example.data.ProfitFirstDlBotEngine
+import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
 import com.example.data.UserAccount
 import com.google.firebase.Firebase
@@ -167,6 +170,8 @@ class AutoTradeForegroundService : Service() {
     private val marketRepo = MarketDataRepository()
     private val aiRepo = AiTradingRepository()
     private val krakenClient = KrakenExchangeClient()
+    @Volatile
+    private var latestBgQuotesMap: Map<String, MarketQuoteSummary> = emptyMap()
 
     override fun onCreate() {
         super.onCreate()
@@ -205,6 +210,13 @@ class AutoTradeForegroundService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(SERVICE_TAG, "Foreground dataSync time quota reached (fgsType=$fgsType); stopping gracefully.")
+        AutoTradeCoordinator.markServiceRunning(false, "24/7 BG paused (OS dataSync quota) • resumes on open")
+        loopJob?.cancel()
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -268,6 +280,12 @@ class AutoTradeForegroundService : Service() {
                 updateOngoingNotification("AverageJoeTrading • Paused", pausedText)
                 return@withLock
             }
+            if (account.executionMode.equals("CLOUD", ignoreCase = true)) {
+                val cloudText = "Cloud Server Mode Active • Phone 24/7 standing by"
+                AutoTradeCoordinator.updateStatus(cloudText)
+                updateOngoingNotification("AverageJoeTrading • Cloud Mode", cloudText)
+                return@withLock
+            }
 
             val notifPrefs = NotificationPreferencesStore.load(applicationContext)
             val profitBotOn = ProfitFirstBotPreferences.isBotEnabled(applicationContext)
@@ -292,6 +310,7 @@ class AutoTradeForegroundService : Service() {
                 }
             }
             if (quotesMap.isEmpty()) return@withLock
+            latestBgQuotesMap = quotesMap
             if (System.currentTimeMillis() - AutoTradeCoordinator.lastForegroundHeartbeatMs < 15_000L) {
                 return@withLock
             }
@@ -798,6 +817,37 @@ class AutoTradeForegroundService : Service() {
                     timeLabel = "BG $timeStamp"
                 )
             }
+            if (finalAccount.lastDailySnapshotDate != today && finalPositions.isNotEmpty()) {
+                val lossPool = finalPositions.filter { it.quantity > 0.0 && it.entryPriceUsd > 0.0 }
+                    .sumOf { p ->
+                        val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
+                        val pnl = (px - p.entryPriceUsd) * p.quantity
+                        if (pnl < 0.0) pnl else 0.0
+                    }
+                firestoreRepo.logEquityPoint(
+                    equityUsd = finalEquity,
+                    cashUsd = finalCash,
+                    holdingsUsd = finalHoldings,
+                    timeLabel = "EOD $today (BG)"
+                )
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "lastDailySnapshotDate" to today,
+                        "lastDailySnapshotEpochMs" to System.currentTimeMillis(),
+                        "lastDailySnapshotSource" to "PHONE_BG_SERVICE",
+                        "lastUnrealizedLossesUsd" to lossPool
+                    )
+                )
+                firestoreRepo.logAuditEvent(
+                    eventType = "DAILY_SNAPSHOT",
+                    actor = "PHONE_BG_SERVICE",
+                    symbol = "EOD",
+                    summary = "24/7 BG EOD Equity $${"%.2f".format(finalEquity)} • Tax Loss Pool ${FormatUtils.formatSignedCurrency(lossPool, SupportedCurrency.USD, emptyMap())}",
+                    detail = "Scheduled background EOD snapshot for $today",
+                    timeLabel = TimeFmt.dateTime()
+                )
+                executedEvents.add("EOD Tax Snapshot ($today)")
+            }
 
             // Automatic 6-Hour Deep Learning Telemetry Snapshot & Download
             if (DeepLearningAnalyticsExportManager.isSixHourSnapshotDue(applicationContext)) {
@@ -865,31 +915,118 @@ class AutoTradeForegroundService : Service() {
         if (liveAccount.killSwitchActive) return null
         val livePos = firestoreRepo.fetchPositionsOnce().firstOrNull { it.symbol == symbol } ?: existingPos
         val isStock = !MarketCatalog.isCryptoSymbol(symbol)
+        val isLiveKraken = KrakenExchangeClient.isLiveModeEnabled(applicationContext) && !isStock
+
+        var effectiveAccount = liveAccount
+        var krakenPairSpec: KrakenPairSpec? = null
+        var liveUsdFree: Double? = null
+        if (isLiveKraken) {
+            try {
+                val snap = krakenClient.fetchLiveBalances()
+                krakenPairSpec = krakenClient.getOrFetchPairSpec(symbol)
+                liveUsdFree = snap.usdFree
+                effectiveAccount = liveAccount.copy(
+                    cashUsd = snap.usdFree,
+                    cashEur = snap.eurFree,
+                    cashGbp = snap.gbpFree,
+                    cashJpy = snap.jpyFree,
+                    cashCad = snap.cadFree
+                )
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to snap.usdFree,
+                        "cashEur" to snap.eurFree,
+                        "cashGbp" to snap.gbpFree,
+                        "cashJpy" to snap.jpyFree,
+                        "cashCad" to snap.cadFree
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+        }
+
         val effPotential = stockGainPotentialPct ?: (confidence * 100.0)
         val (allowedUsd, _) = BotAccountLedger.allowedUsdForBuy(
-            account = liveAccount,
+            account = effectiveAccount,
             source = fundingSource,
             isStockPurchase = isStock,
             stockGainPotentialPct = effPotential
         )
-        val feeRate = liveAccount.feePercent / 100.0
-        val maxAffordable = max(0.0, allowedUsd / (1.0 + feeRate))
-        val allocationUsd = min(usdAmount, min(liveAccount.maxBuyTrade, maxAffordable))
-        if (allocationUsd < 1.0) return null
+        val availCashForTrade = liveUsdFree ?: allowedUsd
+        val buyGuard = PreTradeFundsGuard.verifyAndSizeBuyOrder(
+            symbol = symbol,
+            priceUsd = priceUsd,
+            requestedNotionalUsd = usdAmount,
+            availableCashUsd = availCashForTrade,
+            feePercent = effectiveAccount.feePercent,
+            maxBuyTradeLimit = effectiveAccount.maxBuyTrade,
+            killSwitchActive = effectiveAccount.killSwitchActive,
+            isLiveExchangeOrder = isLiveKraken,
+            lockedVaultUsd = effectiveAccount.lockedGainsVaultUsd,
+            krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
+            krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+            lotDecimals = krakenPairSpec?.lotDecimals ?: 6
+        )
+        if (!buyGuard.approved) return null
 
-        val feeUsd = allocationUsd * feeRate
-        val totalDebitUsd = allocationUsd + feeUsd
+        val spreadQuote = latestBgQuotesMap[symbol]
+        if (orderTypeOverride != "LIMIT_BUY" && spreadQuote != null) {
+            val breaker = SlippageAndAuditTracker.evaluateSpreadCircuitBreaker(
+                symbol = symbol,
+                side = "BUY",
+                bidPriceUsd = spreadQuote.bidPriceUsd,
+                askPriceUsd = spreadQuote.askPriceUsd,
+                spreadPct = spreadQuote.spreadPct,
+                referencePriceUsd = priceUsd,
+                maxSlippageBps = effectiveAccount.maxSlippageBps,
+                limitFallbackEnabled = effectiveAccount.slippageLimitFallbackEnabled
+            )
+            if (breaker.tripped) {
+                if (breaker.fallbackAction == "LIMIT_FALLBACK" && breaker.recommendedLimitPriceUsd > 0.0) {
+                    firestoreRepo.addLimitOrder(
+                        symbol = symbol,
+                        side = "BUY",
+                        triggerCondition = "AT_OR_BELOW",
+                        targetPriceUsd = breaker.recommendedLimitPriceUsd,
+                        orderUsdAmount = buyGuard.approvedNotionalUsd,
+                        orderUnits = 0.0,
+                        sellAll = false,
+                        trailingStopPct = if (trailPctOverride > 0.0) trailPctOverride else effectiveAccount.trailingStopPct,
+                        note = "24/7 BG Circuit Breaker fallback (${"%.1f".format(breaker.spreadBps)} bps)"
+                    )
+                }
+                firestoreRepo.logAuditEvent(
+                    eventType = "ORDER_BLOCKED",
+                    actor = "PHONE_BG_SERVICE",
+                    symbol = symbol,
+                    summary = "BG Circuit Breaker: $symbol BUY (${breaker.fallbackAction})",
+                    detail = breaker.reason,
+                    timeLabel = TimeFmt.dateTime(),
+                    expectedPriceUsd = priceUsd
+                )
+                return null
+            }
+        }
+
+        val allocationUsd = buyGuard.approvedNotionalUsd
+        val feeUsd = buyGuard.estimatedFeeUsd
+        val totalDebitUsd = buyGuard.totalDebitUsd
         var filledUnits = allocationUsd / priceUsd
         var execPrice = priceUsd
         var tradeMode = "PAPER"
+        var krakenTxId = ""
         var krakenTag = ""
 
-        if (KrakenExchangeClient.isLiveModeEnabled(applicationContext) && MarketCatalog.isCryptoSymbol(symbol)) {
+        if (isLiveKraken) {
             try {
                 val res = krakenClient.submitMarketOrder(symbol, "buy", filledUnits, priceUsd)
                 filledUnits = res.filledUnits
                 execPrice = res.executionPriceUsd
                 tradeMode = "KRAKEN_LIVE"
+                krakenTxId = res.txid
                 krakenTag = " [Kraken:${res.txid}]"
             } catch (e: CancellationException) {
                 throw e
@@ -902,12 +1039,12 @@ class AutoTradeForegroundService : Service() {
         val prevEntry = livePos?.entryPriceUsd?.takeIf { it > 0.0 } ?: execPrice
         val newTotalQty = prevQty + filledUnits
         val newAvgEntry = ((prevQty * prevEntry) + (filledUnits * execPrice)) / newTotalQty
-        val effTrail = if (trailPctOverride > 0.0) trailPctOverride else if (liveAccount.trailingStopEnabled) liveAccount.trailingStopPct else 0.0
+        val effTrail = if (trailPctOverride > 0.0) trailPctOverride else if (effectiveAccount.trailingStopEnabled) effectiveAccount.trailingStopPct else 0.0
         val trailArmed = effTrail > 0.0
         val newHwm = if (trailArmed) max(livePos?.trailingHwmUsd ?: 0.0, execPrice) else 0.0
         val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrail / 100.0)) else 0.0
         val (updatedAccount, accountUpdates) = BotAccountLedger.applyBuyDebit(
-            account = liveAccount,
+            account = effectiveAccount,
             source = fundingSource,
             totalDebitUsd = totalDebitUsd,
             isStockPurchase = isStock
@@ -926,6 +1063,12 @@ class AutoTradeForegroundService : Service() {
             )
         )
         val stamp = TimeFmt.dateTime()
+        val guardTag = when {
+            buyGuard.wasAutoBumpedToMin -> " [Auto-Bumped to Min]"
+            buyGuard.wasAutoTrimmed -> " [Auto-Trimmed]"
+            else -> ""
+        }
+        val slippage = SlippageAndAuditTracker.computeSlippage("BUY", priceUsd, execPrice, filledUnits)
         firestoreRepo.recordTrade(
             symbol = symbol,
             action = "BUY",
@@ -937,11 +1080,28 @@ class AutoTradeForegroundService : Service() {
             realizedPnlUsd = 0.0,
             trailPct = effTrail,
             confidence = confidence,
-            reason = (reason + krakenTag).trim(),
+            reason = (reason + guardTag + krakenTag).trim(),
             timeLabel = stamp,
-            mode = tradeMode
+            mode = tradeMode,
+            expectedPriceUsd = slippage.expectedPriceUsd,
+            slippageUsd = slippage.slippageUsd,
+            slippagePct = slippage.slippagePct,
+            executionVenue = "PHONE",
+            exchangeTxId = krakenTxId
         )
-        if (liveAccount.pushAlertsEnabled && NotificationPreferencesStore.load(applicationContext).androidPushTradeFills) {
+        firestoreRepo.logAuditEvent(
+            eventType = "ORDER_FILLED",
+            actor = "PHONE_BG_SERVICE",
+            symbol = symbol,
+            summary = "24/7 Bot $tradeMode BUY ${FormatUtils.formatUnits(filledUnits)} $symbol @ ${FormatUtils.formatPriceUsd(execPrice)}",
+            detail = "Exp ${FormatUtils.formatPriceUsd(priceUsd)} -> Fill ${FormatUtils.formatPriceUsd(execPrice)} (${SlippageAndAuditTracker.formatSlippageLabel(slippage.slippagePct)})$guardTag",
+            timeLabel = stamp,
+            expectedPriceUsd = slippage.expectedPriceUsd,
+            executedPriceUsd = execPrice,
+            slippagePct = slippage.slippagePct,
+            exchangeTxId = krakenTxId
+        )
+        if (effectiveAccount.pushAlertsEnabled && NotificationPreferencesStore.load(applicationContext).androidPushTradeFills) {
             AlertNotificationHelper.sendNotification(
                 applicationContext,
                 "24/7 Bot Buy ($symbol)",
@@ -963,27 +1123,75 @@ class AutoTradeForegroundService : Service() {
     ): Pair<UserAccount, PortfolioPosition>? {
         val liveAccount = firestoreRepo.fetchAccountOnce() ?: return null
         if (liveAccount.killSwitchActive) return null
-        val livePos = firestoreRepo.fetchPositionsOnce().firstOrNull { it.symbol == position.symbol } ?: return null
-        val heldQty = livePos.quantity
-        if (heldQty <= 0.0 || priceUsd <= 0.0) return null
-        val requestedQty = when {
-            sellAll -> heldQty
-            customUsd != null && customUsd > 0.0 -> min(heldQty, customUsd / priceUsd)
-            else -> min(heldQty, min(heldQty * priceUsd, liveAccount.maxSellTrade) / priceUsd)
-        }
-        val shouldEnforceCap = !sellAll && orderType == "MARKET" && liveAccount.maxSellTrade > 0.0
-        val maxSellQty = if (shouldEnforceCap) liveAccount.maxSellTrade / priceUsd else Double.MAX_VALUE
-        var qtyToSell = min(requestedQty, maxSellQty)
-        val grossUsd = qtyToSell * priceUsd
-        if (qtyToSell <= 0.0 || grossUsd < 0.01) return null
+        var livePos = firestoreRepo.fetchPositionsOnce().firstOrNull { it.symbol == position.symbol } ?: return null
+        if (priceUsd <= 0.0) return null
 
+        val isLiveKraken = KrakenExchangeClient.isLiveModeEnabled(applicationContext) &&
+            MarketCatalog.isCryptoSymbol(livePos.symbol)
+        var effectiveAccount = liveAccount
+        var availableUnits = livePos.quantity
+        var krakenPairSpec: KrakenPairSpec? = null
+
+        if (isLiveKraken) {
+            try {
+                val snap = krakenClient.fetchLiveBalances()
+                krakenPairSpec = krakenClient.getOrFetchPairSpec(livePos.symbol)
+                val freeUnits = snap.assetBalances[livePos.symbol] ?: 0.0
+                availableUnits = freeUnits
+                effectiveAccount = liveAccount.copy(
+                    cashUsd = snap.usdFree,
+                    cashEur = snap.eurFree,
+                    cashGbp = snap.gbpFree,
+                    cashJpy = snap.jpyFree,
+                    cashCad = snap.cadFree
+                )
+                livePos = livePos.copy(quantity = freeUnits)
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to snap.usdFree,
+                        "cashEur" to snap.eurFree,
+                        "cashGbp" to snap.gbpFree,
+                        "cashJpy" to snap.jpyFree,
+                        "cashCad" to snap.cadFree
+                    )
+                )
+                firestoreRepo.updatePositionFields(livePos.symbol, mapOf("quantity" to freeUnits))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+        }
+
+        val shouldEnforceCap = !sellAll && orderType == "MARKET" && effectiveAccount.maxSellTrade > 0.0
+        val sellGuard = PreTradeFundsGuard.verifyAndSizeSellOrder(
+            symbol = livePos.symbol,
+            priceUsd = priceUsd,
+            availableUnits = availableUnits,
+            customUsdAmount = customUsd,
+            sellAll = sellAll,
+            maxSellTradeLimit = effectiveAccount.maxSellTrade,
+            enforceMaxSellCap = shouldEnforceCap,
+            killSwitchActive = effectiveAccount.killSwitchActive,
+            isLiveExchangeOrder = isLiveKraken,
+            krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
+            krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+            lotDecimals = krakenPairSpec?.lotDecimals ?: 6
+        )
+        if (!sellGuard.approved) return null
+
+        var qtyToSell = sellGuard.approvedUnits
+        var execPrice = priceUsd
         var tradeMode = "PAPER"
+        var krakenTxId = ""
         var krakenTag = ""
-        if (KrakenExchangeClient.isLiveModeEnabled(applicationContext) && MarketCatalog.isCryptoSymbol(livePos.symbol)) {
+        if (isLiveKraken) {
             try {
                 val res = krakenClient.submitMarketOrder(livePos.symbol, "sell", qtyToSell, priceUsd)
                 qtyToSell = res.filledUnits
+                if (res.executionPriceUsd > 0.0) execPrice = res.executionPriceUsd
                 tradeMode = "KRAKEN_LIVE"
+                krakenTxId = res.txid
                 krakenTag = " [Kraken:${res.txid}]"
             } catch (e: CancellationException) {
                 throw e
@@ -992,19 +1200,20 @@ class AutoTradeForegroundService : Service() {
             }
         }
 
-        val feeRate = liveAccount.feePercent / 100.0
+        val grossUsd = qtyToSell * execPrice
+        val feeRate = effectiveAccount.feePercent / 100.0
         val feeUsd = grossUsd * feeRate
         val netProceedsUsd = max(0.0, grossUsd - feeUsd)
-        val entryBasis = livePos.entryPriceUsd.takeIf { it > 0.0 } ?: priceUsd
-        val realizedPnlUsd = (priceUsd - entryBasis) * qtyToSell - feeUsd
+        val entryBasis = livePos.entryPriceUsd.takeIf { it > 0.0 } ?: execPrice
+        val realizedPnlUsd = (execPrice - entryBasis) * qtyToSell - feeUsd
         val vaultDivertUsd = 0.0
         val tradableProceedsUsd = netProceedsUsd
-        val remainingQty = max(0.0, heldQty - qtyToSell)
-        val cleanedQty = if (remainingQty * priceUsd < 0.01) 0.0 else remainingQty
+        val remainingQty = max(0.0, availableUnits - qtyToSell)
+        val cleanedQty = if (remainingQty * execPrice < 0.01) 0.0 else remainingQty
 
         val sourceBot = BotAccountLedger.resolveSourceBot(reason)
         val (updatedAccount, accountUpdates) = BotAccountLedger.applySellCredit(
-            account = liveAccount,
+            account = effectiveAccount,
             source = sourceBot,
             symbol = livePos.symbol,
             tradableProceedsUsd = tradableProceedsUsd,
@@ -1037,11 +1246,12 @@ class AutoTradeForegroundService : Service() {
             ""
         }
         val stamp = TimeFmt.dateTime()
+        val sellSlippage = SlippageAndAuditTracker.computeSlippage("SELL", priceUsd, execPrice, qtyToSell)
         firestoreRepo.recordTrade(
             symbol = livePos.symbol,
             action = "SELL",
             orderType = orderType,
-            priceUsd = priceUsd,
+            priceUsd = execPrice,
             quantity = qtyToSell,
             valueUsd = grossUsd,
             feeUsd = feeUsd,
@@ -1050,7 +1260,24 @@ class AutoTradeForegroundService : Service() {
             confidence = confidence,
             reason = (reason + vaultReasonTag + krakenTag).trim(),
             timeLabel = stamp,
-            mode = tradeMode
+            mode = tradeMode,
+            expectedPriceUsd = sellSlippage.expectedPriceUsd,
+            slippageUsd = sellSlippage.slippageUsd,
+            slippagePct = sellSlippage.slippagePct,
+            executionVenue = "PHONE",
+            exchangeTxId = krakenTxId
+        )
+        firestoreRepo.logAuditEvent(
+            eventType = "ORDER_FILLED",
+            actor = "PHONE_BG_SERVICE",
+            symbol = livePos.symbol,
+            summary = "24/7 Bot $tradeMode SELL ${FormatUtils.formatUnits(qtyToSell)} ${livePos.symbol} @ ${FormatUtils.formatPriceUsd(execPrice)}",
+            detail = "Exp ${FormatUtils.formatPriceUsd(priceUsd)} -> Fill ${FormatUtils.formatPriceUsd(execPrice)} (${SlippageAndAuditTracker.formatSlippageLabel(sellSlippage.slippagePct)}) | P/L ${"%+.2f".format(realizedPnlUsd)}",
+            timeLabel = stamp,
+            expectedPriceUsd = sellSlippage.expectedPriceUsd,
+            executedPriceUsd = execPrice,
+            slippagePct = sellSlippage.slippagePct,
+            exchangeTxId = krakenTxId
         )
         if (liveAccount.pushAlertsEnabled && NotificationPreferencesStore.load(applicationContext).androidPushTradeFills) {
             AlertNotificationHelper.sendNotification(

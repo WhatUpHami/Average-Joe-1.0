@@ -234,6 +234,11 @@ class MarketDataRepository(
 
         if (isCrypto) {
             try {
+                val krakenTicker = try {
+                    krakenClient.fetchPublicTicker(cleanSym)
+                } catch (_: Exception) {
+                    null
+                }
                 val kraken1m = krakenClient.fetchPublicOhlc(cleanSym, intervalMinutes = 1)
                 if (kraken1m.size >= 5) {
                     return@withContext buildSummaryFromCandles(
@@ -241,8 +246,13 @@ class MarketDataRepository(
                         name = assetMeta.name,
                         category = assetMeta.category,
                         candles = kraken1m,
-                        sourceName = "Kraken 1m",
-                        marketOpen = true
+                        sourceName = if (krakenTicker != null) "Kraken 1m + WS/Ticker" else "Kraken 1m",
+                        marketOpen = true,
+                        volume24hOverride = krakenTicker?.volume24h,
+                        bidOverride = krakenTicker?.bidPriceUsd,
+                        askOverride = krakenTicker?.askPriceUsd,
+                        spreadPctOverride = krakenTicker?.spreadPct,
+                        vwap24hOverride = krakenTicker?.vwap24hUsd
                     )
                 }
             } catch (_: Exception) {
@@ -275,12 +285,20 @@ class MarketDataRepository(
                     prevCloseOverride = yahoo1m.prevCloseUsd,
                     postMarketPrice = yahoo1m.postMarketPriceUsd,
                     postMarketChangePct = yahoo1m.postMarketChangePct,
-                    extendedSessionLabel = yahoo1m.extendedSessionLabel
+                    extendedSessionLabel = yahoo1m.extendedSessionLabel,
+                    volume24hOverride = yahoo1m.volume24h,
+                    bidOverride = yahoo1m.bidPriceUsd,
+                    askOverride = yahoo1m.askPriceUsd
                 )
             }
         } catch (_: Exception) {
             // Try Kraken public 1m OHLC in case the user typed an unlisted Kraken crypto ticker
             try {
+                val krakenTicker = try {
+                    krakenClient.fetchPublicTicker(cleanSym)
+                } catch (_: Exception) {
+                    null
+                }
                 val kraken1m = krakenClient.fetchPublicOhlc(cleanSym, intervalMinutes = 1)
                 if (kraken1m.size >= 5) {
                     return@withContext buildSummaryFromCandles(
@@ -288,8 +306,13 @@ class MarketDataRepository(
                         name = assetMeta.name,
                         category = "LAYER 1",
                         candles = kraken1m,
-                        sourceName = "Kraken 1m",
-                        marketOpen = true
+                        sourceName = if (krakenTicker != null) "Kraken 1m + WS/Ticker" else "Kraken 1m",
+                        marketOpen = true,
+                        volume24hOverride = krakenTicker?.volume24h,
+                        bidOverride = krakenTicker?.bidPriceUsd,
+                        askOverride = krakenTicker?.askPriceUsd,
+                        spreadPctOverride = krakenTicker?.spreadPct,
+                        vwap24hOverride = krakenTicker?.vwap24hUsd
                     )
                 }
             } catch (_: Exception) {
@@ -310,7 +333,10 @@ class MarketDataRepository(
         val prevCloseUsd: Double?,
         val postMarketPriceUsd: Double?,
         val postMarketChangePct: Double?,
-        val extendedSessionLabel: String
+        val extendedSessionLabel: String,
+        val volume24h: Double? = null,
+        val bidPriceUsd: Double? = null,
+        val askPriceUsd: Double? = null
     )
 
     private fun fetchYahooChartData(symbol: String, interval: String, range: String): YahooChartPayload {
@@ -363,6 +389,10 @@ class MarketDataRepository(
             val spot = meta?.optDouble("regularMarketPrice")?.takeIf { !it.isNaN() && it > 0.0 }
             val prevClose = meta?.optDouble("chartPreviousClose")?.takeIf { !it.isNaN() && it > 0.0 }
                 ?: meta?.optDouble("previousClose")?.takeIf { !it.isNaN() && it > 0.0 }
+            val regVolume = meta?.optDouble("regularMarketVolume")?.takeIf { !it.isNaN() && it > 0.0 }
+                ?: candles.sumOf { it.volume }.takeIf { it > 0.0 }
+            val bidPx = meta?.optDouble("bid")?.takeIf { !it.isNaN() && it > 0.0 }
+            val askPx = meta?.optDouble("ask")?.takeIf { !it.isNaN() && it > 0.0 }
 
             val postPx = meta?.optDouble("postMarketPrice")?.takeIf { !it.isNaN() && it > 0.0 }
                 ?: meta?.optDouble("preMarketPrice")?.takeIf { !it.isNaN() && it > 0.0 }
@@ -392,7 +422,10 @@ class MarketDataRepository(
                 prevCloseUsd = prevClose,
                 postMarketPriceUsd = postPx,
                 postMarketChangePct = postChg,
-                extendedSessionLabel = sessionLabel
+                extendedSessionLabel = sessionLabel,
+                volume24h = regVolume,
+                bidPriceUsd = bidPx,
+                askPriceUsd = askPx
             )
         }
     }
@@ -407,7 +440,12 @@ class MarketDataRepository(
         prevCloseOverride: Double? = null,
         postMarketPrice: Double? = null,
         postMarketChangePct: Double? = null,
-        extendedSessionLabel: String = "Post-Market"
+        extendedSessionLabel: String = "Post-Market",
+        volume24hOverride: Double? = null,
+        bidOverride: Double? = null,
+        askOverride: Double? = null,
+        spreadPctOverride: Double? = null,
+        vwap24hOverride: Double? = null
     ): MarketQuoteSummary {
         val currentPrice = candles.last().close
         val firstOpen = prevCloseOverride?.takeIf { it > 0.0 }
@@ -423,9 +461,24 @@ class MarketDataRepository(
         val (macd, macdSignal, macdHist) = TechnicalIndicators.calculateMacd(closes)
 
         val volWindow = candles.dropLast(1).takeLast(20).map { it.volume }.filter { it > 0.0 }
-        val avgVol = if (volWindow.isNotEmpty()) volWindow.average() else 1.0
-        val lastClosedVol = candles.dropLast(1).lastOrNull()?.volume ?: avgVol
-        val volRatio = if (avgVol > 0.0) (lastClosedVol / avgVol).coerceIn(0.2, 6.0) else 1.0
+        val avgVol20 = if (volWindow.isNotEmpty()) volWindow.average() else 0.0
+        val lastClosedVol = candles.dropLast(1).lastOrNull()?.volume ?: avgVol20
+        val volRatio = if (avgVol20 > 0.0) (lastClosedVol / avgVol20).coerceIn(0.2, 6.0) else 1.0
+
+        val dayVolSum = candles.sumOf { it.volume }
+        val effVol24h = volume24hOverride?.takeIf { it > 0.0 } ?: dayVolSum
+
+        // Volume-weighted average price across candles when ticker VWAP is absent
+        val effVwap = vwap24hOverride?.takeIf { it > 0.0 } ?: run {
+            val tv = candles.sumOf { ((it.high + it.low + it.close) / 3.0) * it.volume }
+            if (dayVolSum > 0.0 && tv > 0.0) tv / dayVolSum else currentPrice
+        }
+        val effTurnover24h = effVol24h * effVwap
+
+        val effBid = bidOverride?.takeIf { it > 0.0 } ?: currentPrice
+        val effAsk = askOverride?.takeIf { it > 0.0 } ?: currentPrice
+        val effSpreadPct = spreadPctOverride?.takeIf { it > 0.0 }
+            ?: KrakenExchangeClient.computeSpreadPct(effBid, effAsk)
 
         val dayHigh = candles.maxOfOrNull { it.high } ?: currentPrice
         val dayLow = candles.minOfOrNull { it.low } ?: currentPrice
@@ -469,7 +522,14 @@ class MarketDataRepository(
             candles1m = candles.takeLast(180),
             minuteSeries = closes.takeLast(90),
             oneMinBars = oneMinPairs,
-            fiveMinBars = oneMinPairs
+            fiveMinBars = oneMinPairs,
+            volume24h = effVol24h,
+            avgVolume20 = avgVol20,
+            turnover24hUsd = effTurnover24h,
+            bidPriceUsd = effBid,
+            askPriceUsd = effAsk,
+            spreadPct = effSpreadPct,
+            vwap24hUsd = effVwap
         )
     }
 

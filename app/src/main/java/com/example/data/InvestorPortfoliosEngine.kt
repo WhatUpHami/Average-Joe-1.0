@@ -469,11 +469,11 @@ object ProfitFirstDlBotEngine {
         val stamp = TimeFmt.time()
 
         val summary = if (plans.isEmpty()) {
-            "[${aggression.label} • ${growthHorizon.shortBadge}] Positions optimal for ${profile.investorName} (${botMode.label})."
+            "[PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: ${aggression.label} (${growthHorizon.shortBadge}) neural posture is optimal under ${profile.investorName} (${botMode.label}). Holding disciplined poise."
         } else {
             val buysCount = plans.count { it.action == "BUY" }
             val sellsCount = plans.count { it.action == "SELL" }
-            "[${aggression.label} • ${growthHorizon.shortBadge}] Targeting $topSym (${botMode.label}): $buysCount buys, $sellsCount rotations."
+            "[PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: Targeting $topSym (${botMode.label}) — $buysCount high-conviction entries, $sellsCount disciplined rotations."
         }
 
         return ProfitBotReport(

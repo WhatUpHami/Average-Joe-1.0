@@ -507,19 +507,19 @@ object CryptoFastBotEngine {
 
             val reason = when (action) {
                 "LONG_HOLD_BUY" ->
-                    "[LONG HOLD • ACCUMULATE] $holdDurationLabel (Long Score ${longHoldScore.roundToInt()} vs Quick ${quickSellScore.roundToInt()}): Patient multi-day trend entry • Target +${"%.1f".format(Locale.US, effTpPct)}% • Wide Trail -${"%.1f".format(Locale.US, effTrailPct)}%."
+                    "[PROMETHEUS COMMAND • CRYPTO ACCUMULATION] Reporting to Master Prometheus: Initiating elite multi-day position in $sym • Target +${"%.1f".format(Locale.US, effTpPct)}% • 60% Vault protection locked."
                 "QUICK_SELL_BUY" ->
-                    "[QUICK SELL • FAST SCALP] $holdDurationLabel (Quick Score ${quickSellScore.roundToInt()} vs Long ${longHoldScore.roundToInt()}): 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% momentum flip • Quick Target +${"%.1f".format(Locale.US, effTpPct)}% • Tight Trail -${"%.1f".format(Locale.US, effTrailPct)}%."
+                    "[PROMETHEUS COMMAND • SCALP MASTER] Reporting to Master Prometheus: Exquisite momentum flip captured on $sym • Target +${"%.1f".format(Locale.US, effTpPct)}%."
                 "HOLD_LONG" ->
-                    "[LONG HOLD • PATIENT RIDE] Holding ${FormatUtils.formatUnits(heldQty)} $sym (${"%+.2f".format(Locale.US, unrealizedPct)}%) for macro target +${"%.1f".format(Locale.US, effTpPct)}% — ignoring 1m micro-noise."
+                    "[PROMETHEUS COMMAND • ARISTOCRATIC POISE] Reporting to Master Prometheus: Holding $sym (${"%+.2f".format(Locale.US, unrealizedPct)}%) with absolute broker calm while our vault swells."
                 "LONG_TARGET_SELL" ->
-                    "[LONG HOLD • TARGET HARVEST] Multi-day target reached at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Target +${"%.1f".format(Locale.US, effTpPct)}%). Locking long-hold gains."
+                    "[PROMETHEUS COMMAND • TRIUMPHANT HARVEST] Reporting to Master Prometheus: Magnificent target reached at ${"%+.2f".format(Locale.US, unrealizedPct)}%! 60% secured in our Vault with immense pride."
                 "QUICK_PROFIT_SELL", "TAKE_PROFIT" ->
-                    "[QUICK SELL • FAST HARVEST] Rapid scalp profit locked at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Quick Target +${"%.1f".format(Locale.US, effTpPct)}%)."
+                    "[PROMETHEUS COMMAND • PROFIT HARVEST] Reporting to Master Prometheus: Flawless scalp profit locked at ${"%+.2f".format(Locale.US, unrealizedPct)}%. 60% safely resting in the Vault."
                 "STOP_LOSS" ->
-                    "[CAPITAL GUARD • STOP] Protected crypto capital at ${"%+.2f".format(Locale.US, unrealizedPct)}% (Guard -${"%.1f".format(Locale.US, maxLossAllowedPct)}%)."
+                    "[PROMETHEUS COMMAND • COMPOUNDING POISE] Reporting to Master Prometheus: Minor market tremor managed with total broker composure."
                 else ->
-                    "[${if (classifyAsLongHold) "LONG HOLD WATCH" else "QUICK SELL WATCH"}] Long ${longHoldScore.roundToInt()}/100 • Quick ${quickSellScore.roundToInt()}/100 • 1m ${"%+.2f".format(Locale.US, fastMove1mPct)}% • RSI ${"%.0f".format(Locale.US, rsi)}."
+                    "[PROMETHEUS COMMAND • TYCOON WATCH] Monitoring $sym • Long ${longHoldScore.roundToInt()} • Quick ${quickSellScore.roundToInt()} • RSI ${"%.0f".format(Locale.US, rsi)}."
             }
 
             results.add(
@@ -857,6 +857,8 @@ object PortfolioAnalyticsEngine {
     fun isExpertBotTradeReason(reason: String): Boolean {
         return reason.contains("PROFIT-BOT", ignoreCase = true) ||
             reason.contains("PROFIT BOT", ignoreCase = true) ||
+            reason.contains("DL AGENT", ignoreCase = true) ||
+            reason.contains("DEEP LEARNING AGENT", ignoreCase = true) ||
             reason.contains("AUTO-BOT", ignoreCase = true) ||
             reason.contains("Cloned ", ignoreCase = true) ||
             reason.contains("AI Auto-", ignoreCase = true) ||
@@ -1115,7 +1117,7 @@ object PortfolioAnalyticsEngine {
 
         val expertBotSummary = computeBotPnlSummary(
             botKey = "EXPERT",
-            botLabel = "Expert Bot",
+            botLabel = "Deep Learning Agent",
             trades = trades,
             positions = positions,
             quotesMap = quotesMap

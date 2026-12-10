@@ -233,6 +233,38 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    @Volatile
+    private var latestAuditHash: String = "GENESIS"
+
+    fun observeAuditLogs(): Flow<List<AuditLogEntry>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/auditLogs"
+        emitAll(
+            db.collection("users").document(uid).collection("auditLogs")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(120)
+                .snapshots()
+                .map { snapshot ->
+                    val list = snapshot.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    list.firstOrNull()?.entryHash?.takeIf { it.isNotBlank() }?.let {
+                        latestAuditHash = it
+                    }
+                    list
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
     suspend fun ensureDefaultAccountAndPositions(todayDate: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
@@ -284,6 +316,20 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                     "outsideSavingsTransferMethod" to "Bank / Venmo",
                     "aiAssessmentEnabled" to true,
                     "aiFullControlEnabled" to false,
+                    "cryptoBotLiveRealMoney" to false,
+                    "expertBotLiveRealMoney" to false,
+                    "masterLiveRealMoney" to false,
+                    "executionMode" to "PHONE",
+                    "serverWorkerId" to "",
+                    "serverWorkerStatus" to "STANDBY",
+                    "serverHeartbeatEpochMs" to 0L,
+                    "maxSlippageBps" to 35.0,
+                    "slippageLimitFallbackEnabled" to true,
+                    "lastDailySnapshotDate" to "",
+                    "lastDailySnapshotEpochMs" to 0L,
+                    "lastDailySnapshotSource" to "",
+                    "lastRealizedGainsYtdUsd" to 0.0,
+                    "lastUnrealizedLossesUsd" to 0.0,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -351,27 +397,29 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
 
     suspend fun clearAllPositions(): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        var docPath = "users/$uid/positions"
+        val collPath = "users/$uid/positions"
         return try {
             val posSnap = db.collection("users").document(uid).collection("positions").get().await()
-            for (doc in posSnap.documents) {
-                docPath = doc.reference.path
-                doc.reference.update(
-                    mapOf(
-                        "quantity" to 0.0,
-                        "entryPriceUsd" to 0.0,
-                        "trailingArmed" to false,
-                        "trailingHwmUsd" to 0.0,
-                        "trailingTriggerUsd" to 0.0,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            val resetPayload = mapOf(
+                "quantity" to 0.0,
+                "entryPriceUsd" to 0.0,
+                "trailingArmed" to false,
+                "trailingHwmUsd" to 0.0,
+                "trailingTriggerUsd" to 0.0,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            for (chunk in posSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.update(doc.reference, resetPayload)
+                }
+                batch.commit().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            handleFirestoreError(e, OperationType.UPDATE, collPath)
             Result.failure(e)
         }
     }
@@ -389,10 +437,13 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                     "cashGbp" to 0.0,
                     "cashJpy" to 0.0,
                     "cashCad" to 0.0,
+                    "lockedGainsVaultUsd" to 0.0,
                     "cryptoBotCashUsd" to 0.0,
                     "expertBotCashUsd" to 0.0,
                     "expertCryptoBotCashUsd" to 0.0,
                     "jointBotCashUsd" to 0.0,
+                    "cryptoBotIncomeUsd" to 0.0,
+                    "expertBotIncomeUsd" to 0.0,
                     "cryptoProceedsPoolUsd" to 0.0,
                     "startingBalanceUsd" to 0.0,
                     "dailyStartEquityUsd" to 0.0,
@@ -401,22 +452,29 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             ).await()
 
             val posSnap = userRef.collection("positions").get().await()
-            for (doc in posSnap.documents) {
-                doc.reference.update(
-                    mapOf(
-                        "quantity" to 0.0,
-                        "entryPriceUsd" to 0.0,
-                        "trailingArmed" to false,
-                        "trailingHwmUsd" to 0.0,
-                        "trailingTriggerUsd" to 0.0,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            val posResetPayload = mapOf(
+                "quantity" to 0.0,
+                "entryPriceUsd" to 0.0,
+                "trailingArmed" to false,
+                "trailingHwmUsd" to 0.0,
+                "trailingTriggerUsd" to 0.0,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            for (chunk in posSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.update(doc.reference, posResetPayload)
+                }
+                batch.commit().await()
             }
 
             val tradesSnap = userRef.collection("trades").whereEqualTo("mode", "PAPER").get().await()
-            for (doc in tradesSnap.documents) {
-                doc.reference.delete().await()
+            for (chunk in tradesSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
             }
 
             clearEquityHistory()
@@ -546,7 +604,12 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         confidence: Double,
         reason: String,
         timeLabel: String,
-        mode: String = "PAPER"
+        mode: String = "PAPER",
+        expectedPriceUsd: Double = 0.0,
+        slippageUsd: Double = 0.0,
+        slippagePct: Double = 0.0,
+        executionVenue: String = "PHONE",
+        exchangeTxId: String = ""
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trades"
         return try {
@@ -554,6 +617,7 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             val tradeRef = db.collection("users").document(uid).collection("trades").document()
             docPath = tradeRef.path
             val validMode = if (mode in listOf("PAPER", "KRAKEN_LIVE")) mode else "PAPER"
+            val validVenue = if (executionVenue in listOf("PHONE", "CLOUD")) executionVenue else "PHONE"
             val payload = mapOf(
                 "userId" to uid,
                 "symbol" to symbol.uppercase().take(14),
@@ -569,10 +633,83 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 "confidence" to confidence.coerceIn(0.0, 1.0),
                 "reason" to reason.take(500),
                 "timeLabel" to timeLabel.ifBlank { "Now" }.take(40),
+                "expectedPriceUsd" to expectedPriceUsd.coerceIn(0.0, 100000000.0),
+                "slippageUsd" to slippageUsd.coerceIn(-10000000.0, 10000000.0),
+                "slippagePct" to slippagePct.coerceIn(-100.0, 100.0),
+                "executionVenue" to validVenue,
+                "exchangeTxId" to exchangeTxId.take(80),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             tradeRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logAuditEvent(
+        eventType: String,
+        actor: String,
+        symbol: String,
+        summary: String,
+        detail: String,
+        timeLabel: String,
+        expectedPriceUsd: Double = 0.0,
+        executedPriceUsd: Double = 0.0,
+        slippagePct: Double = 0.0,
+        exchangeTxId: String = ""
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/auditLogs"
+        return try {
+            val uid = requireUserId()
+            val auditRef = db.collection("users").document(uid).collection("auditLogs").document()
+            docPath = auditRef.path
+            val safeEventType = if (eventType in listOf(
+                    "ORDER_FILLED", "ORDER_BLOCKED", "MODE_SWITCH",
+                    "KILL_SWITCH", "BALANCE_SYNC", "DAILY_SNAPSHOT", "SERVER_HEARTBEAT", "SYSTEM_ERROR"
+                )
+            ) eventType else "ORDER_FILLED"
+            val safeActor = if (actor in listOf("PHONE_DESK", "PHONE_BG_SERVICE", "CLOUD_SERVER")) actor else "PHONE_DESK"
+            val safeSymbol = symbol.uppercase().take(14)
+            val safeSummary = summary.ifBlank { safeEventType }.take(300)
+            val safeDetail = detail.take(600)
+            val safeTxId = exchangeTxId.take(80)
+            val safeTime = timeLabel.ifBlank { "Now" }.take(40)
+            val prevHash = latestAuditHash.ifBlank { "GENESIS" }.take(128)
+            val entryHash = SlippageAndAuditTracker.computeAuditEntryHash(
+                prevHash = prevHash,
+                userId = uid,
+                actor = safeActor,
+                eventType = safeEventType,
+                symbol = safeSymbol,
+                summary = safeSummary,
+                exchangeTxId = safeTxId,
+                timeLabel = safeTime
+            )
+            latestAuditHash = entryHash
+
+            val payload = mapOf(
+                "userId" to uid,
+                "eventType" to safeEventType,
+                "actor" to safeActor,
+                "symbol" to safeSymbol,
+                "summary" to safeSummary,
+                "detail" to safeDetail,
+                "expectedPriceUsd" to expectedPriceUsd.coerceIn(0.0, 100000000.0),
+                "executedPriceUsd" to executedPriceUsd.coerceIn(0.0, 100000000.0),
+                "slippagePct" to slippagePct.coerceIn(-100.0, 100.0),
+                "exchangeTxId" to safeTxId,
+                "entryHash" to entryHash,
+                "prevHash" to prevHash,
+                "timeLabel" to safeTime,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            auditRef.set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -691,8 +828,12 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         val collPath = "users/$uid/equity"
         return try {
             val docs = db.collection("users").document(uid).collection("equity").get().await()
-            for (doc in docs) {
-                doc.reference.delete().await()
+            for (chunk in docs.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -708,8 +849,33 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         val collPath = "users/$uid/trades"
         return try {
             val docs = db.collection("users").document(uid).collection("trades").get().await()
-            for (doc in docs) {
-                doc.reference.delete().await()
+            for (chunk in docs.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, collPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllLimitOrders(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val collPath = "users/$uid/limitOrders"
+        return try {
+            val docs = db.collection("users").document(uid).collection("limitOrders").get().await()
+            for (chunk in docs.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

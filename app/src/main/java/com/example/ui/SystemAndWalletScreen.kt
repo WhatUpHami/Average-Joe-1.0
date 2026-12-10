@@ -15,16 +15,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -33,8 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,15 +55,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
 import com.example.data.BiometricSecurityHelper
+import com.example.data.BotAccountLedger
 import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
 import com.example.data.MarketQuoteSummary
 import com.example.data.NotificationPreferences
 import com.example.data.PortfolioPosition
+import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
+import kotlinx.coroutines.delay
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -97,7 +106,9 @@ fun SystemAndWalletScreen(
         maxSellTrade: Double,
         dailyLossLimit: Double,
         pushAlertsEnabled: Boolean,
-        biometricLockEnabled: Boolean
+        biometricLockEnabled: Boolean,
+        maxSlippageBps: Double,
+        slippageLimitFallbackEnabled: Boolean
     ) -> Unit,
     onLockDeskNow: () -> Unit,
     onSignOut: () -> Unit,
@@ -126,7 +137,10 @@ fun SystemAndWalletScreen(
     onSetVaultReservePct: (pct: Double) -> Unit = {},
     onResetCryptoWalletTo50: () -> Unit = {},
     onSetCustomAiBotStartingBalance: (amountUsd: Double) -> Unit = {},
-    onResetPaperAccountToZero: () -> Unit = {}
+    onResetPaperAccountToZero: () -> Unit = {},
+    krakenTransportStatus: String = "REST Ready",
+    lastKrakenSyncLabel: String = "—",
+    onSetExecutionMode: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeCurrency = remember(account.displayCurrency) {
@@ -165,6 +179,12 @@ fun SystemAndWalletScreen(
     }
     var biometricLockEnabled by remember(account.biometricLockEnabled) {
         mutableStateOf(account.biometricLockEnabled)
+    }
+    var maxSlippageBpsText by remember(account.maxSlippageBps) {
+        mutableStateOf("%.0f".format(account.maxSlippageBps))
+    }
+    var slippageLimitFallback by remember(account.slippageLimitFallbackEnabled) {
+        mutableStateOf(account.slippageLimitFallbackEnabled)
     }
     var customPinInput by remember {
         mutableStateOf(BiometricSecurityHelper.getSavedPin(context))
@@ -246,6 +266,12 @@ fun SystemAndWalletScreen(
                     )
                 }
                 item {
+                    CloudExecutionAndHeartbeatCard(
+                        account = account,
+                        onSetExecutionMode = onSetExecutionMode
+                    )
+                }
+                item {
                     CustomApiKeysCard()
                 }
                 // 0A. 24/7 Always-On Auto-Trade Bots Service Card
@@ -324,7 +350,7 @@ fun SystemAndWalletScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "KRAKEN EXCHANGE INTEGRATION (REST + OHLC)",
+                                    text = "KRAKEN EXCHANGE ($krakenTransportStatus)",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SeafoamCyan
                                 )
@@ -515,6 +541,46 @@ fun SystemAndWalletScreen(
                                 )
                             }
 
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactDeskInput(
+                                    value = maxSlippageBpsText,
+                                    onValueChange = { maxSlippageBpsText = it },
+                                    label = "Max Spread (bps)",
+                                    isNumber = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("max_slippage_bps_input")
+                                )
+                                Column(modifier = Modifier.weight(1.6f)) {
+                                    Text(
+                                        text = "Slippage Circuit Breaker",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SnowTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (slippageLimitFallback) {
+                                            "Auto-routes wide spreads to resting LIMIT order"
+                                        } else {
+                                            "Strictly blocks market orders above ceiling"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = slippageLimitFallback,
+                                    onCheckedChange = { slippageLimitFallback = it },
+                                    modifier = Modifier.testTag("slippage_limit_fallback_switch")
+                                )
+                            }
+
                             Spacer(modifier = Modifier.height(10.dp))
 
                             DeskActionButton(
@@ -530,11 +596,14 @@ fun SystemAndWalletScreen(
                                         maxSellText.toDoubleOrNull() ?: account.maxSellTrade,
                                         dailyLossText.toDoubleOrNull() ?: account.dailyLossLimit,
                                         pushAlertsEnabled,
-                                        biometricLockEnabled
+                                        biometricLockEnabled,
+                                        (maxSlippageBpsText.toDoubleOrNull() ?: account.maxSlippageBps).coerceIn(1.0, 500.0),
+                                        slippageLimitFallback
                                     )
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("save_risk_settings_button")
                             )
 
@@ -551,6 +620,66 @@ fun SystemAndWalletScreen(
             }
 
             if (selectedSubTab == WalletSubTab.ACCOUNTS_FX) {
+                // 1. Live Kraken Balance Sync Status Bar
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (krakenLiveMode) EmeraldGreen.copy(alpha = 0.75f) else OceanBorderSubtle,
+                                RoundedCornerShape(14.dp)
+                            )
+                            .testTag("wallet_fx_kraken_live_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (krakenLiveMode) {
+                                        "KRAKEN LIVE WALLET ($krakenTransportStatus)"
+                                    } else {
+                                        "KRAKEN SPOT WALLET SYNC ($krakenTransportStatus)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (krakenLiveMode) EmeraldGreen else SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Last Sync: $lastKrakenSyncLabel • Live Cash: ${FormatUtils.formatCurrency(totalCashUsd, activeCurrency, fxRates)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SeafoamCyan)
+                                    .clickable { onSyncKrakenBalances() }
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("wallet_fx_sync_kraken_btn")
+                            ) {
+                                Text(
+                                    text = "SYNC LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF04141C),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 1A. Unified Account Crypto vs. Stocks Gains & Losses Monitor (read-only here; Wallet Control is strictly in Portfolio)
                 item {
                     BotAccountsLedgerCard(
@@ -578,10 +707,7 @@ fun SystemAndWalletScreen(
                     )
                 }
 
-                // 0. App APK Download Card
-                item {
-                    AppApkDownloadCard()
-                }
+
 
                 // 1. Multi-Currency Account & FX Conversion Desk
                 item {
@@ -607,7 +733,7 @@ fun SystemAndWalletScreen(
                                 color = SnowTextPrimary
                             )
                             Text(
-                                text = "USD Cash Balance: ${FormatUtils.formatCurrency(account.cashUsd + account.cryptoBotCashUsd + account.expertBotCashUsd, activeCurrency, fxRates)}",
+                                text = "Tradable Cash Pool: ${FormatUtils.formatCurrency(BotAccountLedger.totalTradableUsdIncludingBots(account), activeCurrency, fxRates)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
@@ -1392,3 +1518,188 @@ private fun CurrencyBalancePill(
         )
     }
 }
+
+@Composable
+private fun CloudExecutionAndHeartbeatCard(
+    account: UserAccount,
+    onSetExecutionMode: (String) -> Unit
+) {
+    val isCloudMode = account.executionMode.equals("CLOUD", ignoreCase = true)
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5000L)
+            nowEpochMs = System.currentTimeMillis()
+        }
+    }
+
+    val (heartbeatText, isServerHealthy) = remember(account.serverHeartbeatEpochMs, nowEpochMs) {
+        SlippageAndAuditTracker.formatHeartbeatAge(account.serverHeartbeatEpochMs, nowEpochMs)
+    }
+    val statusColor = when {
+        account.serverHeartbeatEpochMs <= 0L -> SlateTextSecondary
+        isServerHealthy -> EmeraldGreen
+        else -> HoneyAmber
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = OceanBgCard,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (isCloudMode) SeafoamCyan.copy(alpha = 0.85f) else OceanBorderSubtle,
+                RoundedCornerShape(16.dp)
+            )
+            .testTag("cloud_execution_heartbeat_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "EXECUTION OWNERSHIP & CLOUD SERVER",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SeafoamCyan
+                    )
+                    Text(
+                        text = if (isCloudMode) {
+                            "Single-Writer Active: Dedicated Cloud Server Worker"
+                        } else {
+                            "Single-Writer Active: On-Device Phone Engine"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusColor.copy(alpha = 0.16f))
+                        .border(1.dp, statusColor, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = account.serverWorkerStatus.ifBlank { "STANDBY" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (!isCloudMode) IndigoPrimary else OceanBgCardAlt)
+                        .border(
+                            1.dp,
+                            if (!isCloudMode) SeafoamCyan else OceanBorderSubtle,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onSetExecutionMode("PHONE") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("exec_mode_phone_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Smartphone,
+                        contentDescription = "Run 24/7 Trading on Phone",
+                        tint = if (!isCloudMode) SeafoamCyan else SlateTextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "PHONE 24/7",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (!isCloudMode) SnowTextPrimary else SlateTextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isCloudMode) EmeraldGreen else OceanBgCardAlt)
+                        .border(
+                            1.dp,
+                            if (isCloudMode) EmeraldGreen else OceanBorderSubtle,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onSetExecutionMode("CLOUD") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("exec_mode_cloud_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Cloud,
+                        contentDescription = "Run 24/7 Trading on Cloud Server",
+                        tint = if (isCloudMode) Color(0xFF04141C) else SlateTextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "CLOUD SERVER",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isCloudMode) Color(0xFF04141C) else SlateTextSecondary,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(OceanBgCardAlt)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Server Heartbeat: $heartbeatText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Worker ID: ${account.serverWorkerId.ifBlank { "Not deployed yet (export /server worker)" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "Safety Rule: Only one writer trades at a time so phone & server never double-buy or collide on Kraken API nonces.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+            }
+        }
+    }
+}
+

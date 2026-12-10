@@ -58,6 +58,18 @@ object FormatUtils {
             "%.6f".format(Locale.US, units).trimEnd('0').trimEnd('.')
         }
     }
+
+    fun formatCompactVolume(volume: Double): String {
+        val v = maxOf(0.0, volume)
+        return when {
+            v >= 1_000_000_000.0 -> "${"%.2f".format(Locale.US, v / 1_000_000_000.0)}B"
+            v >= 1_000_000.0 -> "${"%.2f".format(Locale.US, v / 1_000_000.0)}M"
+            v >= 1_000.0 -> "${"%.1f".format(Locale.US, v / 1_000.0)}K"
+            v >= 1.0 -> "%,.0f".format(Locale.US, v)
+            v > 0.0 -> "%.3f".format(Locale.US, v)
+            else -> "0"
+        }
+    }
 }
 
 object AlertNotificationHelper {

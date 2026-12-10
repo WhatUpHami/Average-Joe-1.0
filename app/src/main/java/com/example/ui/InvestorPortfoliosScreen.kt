@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BotAggressionLevel
+import com.example.data.DividendCalculatorEngine
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
 import com.example.data.EquityPoint
@@ -53,6 +54,7 @@ import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
+import com.example.data.PortfolioPosition
 import com.example.data.ProfitBotReport
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
@@ -69,8 +71,9 @@ import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
 
 private enum class ExpertsSubTab(val label: String) {
-    PNL_SUMMARY("EXPERT P&L"),
-    GURU_BASKETS("GURU BASKETS")
+    DL_AGENT("DL AGENT"),
+    PNL_SUMMARY("AGENT P&L"),
+    GURU_BASKETS("STRATEGIES")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -103,9 +106,10 @@ fun InvestorPortfoliosScreen(
     onSelectProfitMode: (ExpertBotMode) -> Unit = {},
     onApplyExpertPreset: (ExpertBotPreset) -> Unit = {},
     expertGrowthHorizon: GrowthHorizonOption = GrowthHorizonOption.SECULAR_AI_GROWTH,
-    onSelectExpertGrowthHorizon: (GrowthHorizonOption) -> Unit = {}
+    onSelectExpertGrowthHorizon: (GrowthHorizonOption) -> Unit = {},
+    positions: List<PortfolioPosition> = emptyList()
 ) {
-    var activeSubTab by remember { mutableStateOf(ExpertsSubTab.PNL_SUMMARY) }
+    var activeSubTab by remember { mutableStateOf(ExpertsSubTab.DL_AGENT) }
     var cloneBudgetText by remember { mutableStateOf("250") }
     var pnlTradeFilter by remember { mutableStateOf("ALL") }
     var showFullDeskPnl by remember { mutableStateOf(false) }
@@ -158,9 +162,22 @@ fun InvestorPortfoliosScreen(
         }
 
         when (activeSubTab) {
-            ExpertsSubTab.PNL_SUMMARY -> {
-                // Dedicated Experts Profit-First Deep Learning Bot Desk
+            ExpertsSubTab.DL_AGENT -> {
+                // Dedicated Deep Learning Agent Desk Reporting to Master Prometheus
                 item {
+                    val dlPersonalityQuote = remember(activeProfile.id, profitBotAggression, profitBotMode) {
+                        when (profitBotAggression) {
+                            BotAggressionLevel.CONSERVATIVE ->
+                                "Reporting to Master Prometheus: Patience compounds dynasties. Protecting principal first and accumulating institutional quality under ${activeProfile.investorName} discipline."
+                            BotAggressionLevel.BALANCED ->
+                                "Reporting to Master Prometheus: Emotional retail chases noise while our neural layers quietly harvest asymmetric ${profitBotMode.label.lowercase()} alpha."
+                            BotAggressionLevel.AGGRESSIVE ->
+                                "Reporting to Master Prometheus: Institutional order flow is tilting decisively. Concentrating capital into our highest-conviction equity & ETF leaders with tight trailing stops."
+                            BotAggressionLevel.TURBO_MAX ->
+                                "Reporting to Master Prometheus: Maximum conviction engaged. Rotating laggards out ruthlessly and riding peak neural momentum with strict downside guardrails."
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = OceanBgCard,
@@ -185,20 +202,20 @@ fun InvestorPortfoliosScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Bolt,
-                                        contentDescription = "Profit-First Deep Learning Bot",
+                                        contentDescription = "Deep Learning Agent",
                                         tint = if (profitBotEnabled) EmeraldGreen else HoneyAmber,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Column {
                                         Text(
-                                            text = "EXPERTS PROFIT-FIRST DL BOT",
+                                            text = "DEEP LEARNING AGENT",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = if (profitBotEnabled) EmeraldGreen else SeafoamCyan,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "Strategy Basket: ${activeProfile.investorName} • Net Bot P&L ${FormatUtils.formatSignedCurrency(pnlSummary.profitBotNetPnlUsd, displayCurrency, fxRates)}",
+                                            text = "Model Lens: ${activeProfile.investorName} • Net P&L ${FormatUtils.formatSignedCurrency(pnlSummary.profitBotNetPnlUsd, displayCurrency, fxRates)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = SnowTextPrimary
                                         )
@@ -214,16 +231,68 @@ fun InvestorPortfoliosScreen(
 
                             Spacer(modifier = Modifier.height(6.dp))
 
-                            Text(
-                                text = "Dedicated autonomous Deep Learning bot focused strictly on #1 profit: selects the strongest alpha stocks/crypto, rotates laggards, and locks gains with adaptive trailing stops.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SlateTextSecondary
+                            // Prometheus Command Link & Wall Street Personality Dispatch Banner
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(OceanBgInput)
+                                    .border(1.dp, SeafoamCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                                    .testTag("dl_agent_prometheus_dispatch_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "🏛️ REPORTING TO MASTER PROMETHEUS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SeafoamCyan,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (profitBotEnabled) EmeraldGreen.copy(alpha = 0.2f) else HoneyAmber.copy(alpha = 0.2f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (profitBotEnabled) "FLEET LINKED" else "STANDBY",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (profitBotEnabled) EmeraldGreen else HoneyAmber,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "💬 \"$dlPersonalityQuote\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SnowTextPrimary
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Ex-Dividend Cutoff Radar for Deep Learning Agent
+                            val dlExDivAlerts = remember(positions, quotesMap) {
+                                DividendCalculatorEngine.upcomingMarketExDividendAlerts(
+                                    positions = positions,
+                                    quotesMap = quotesMap,
+                                    limit = 6
+                                )
+                            }
+                            DeepLearningAgentExDivStrip(
+                                alerts = dlExDivAlerts,
+                                onOpenStockDetail = onOpenStockDetail
                             )
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            // Expert Bot Ready-Made Presets
-                            Text("EXPERT BOT OPTIONS (1-TAP BOT PROFILES)", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                            // Deep Learning Agent Ready-Made Personality Profiles
+                            Text("DL AGENT PERSONALITY PROFILES (1-TAP PRESETS)", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
                             Spacer(modifier = Modifier.height(4.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -271,9 +340,9 @@ fun InvestorPortfoliosScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            // Expert Bot Aggression Level
+                            // Deep Learning Agent Aggression Level
                             Text(
-                                text = "EXPERT BOT AGGRESSION (${profitBotAggression.label} • ${(profitBotAggression.capitalDeployPct * 100).toInt()}% deploy)",
+                                text = "DL AGENT AGGRESSION (${profitBotAggression.label} • ${(profitBotAggression.capitalDeployPct * 100).toInt()}% deploy)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
@@ -324,8 +393,8 @@ fun InvestorPortfoliosScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            // Expert Bot Strategy Archetype
-                            Text("EXPERT BOT TACTICAL MODE", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                            // Deep Learning Agent Tactical Mode
+                            Text("DL AGENT TACTICAL MODE", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
                             Spacer(modifier = Modifier.height(4.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -578,7 +647,7 @@ fun InvestorPortfoliosScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 DeskActionButton(
-                                    label = "RUN PROFIT BOT NOW",
+                                    label = "RUN DL AGENT NOW",
                                     bgColor = EmeraldGreen,
                                     onClick = { onRunProfitBotNow(activeProfile.id) },
                                     modifier = Modifier
@@ -586,7 +655,7 @@ fun InvestorPortfoliosScreen(
                                         .testTag("run_profit_bot_now_button")
                                 )
                                 DeskActionButton(
-                                    label = if (profitBotEnabled) "BOT AUTO: ON" else "ENABLE AUTO BOT",
+                                    label = if (profitBotEnabled) "AGENT AUTO: ON" else "ENABLE DL AGENT",
                                     bgColor = if (profitBotEnabled) IndigoPrimary else OceanBgCardAlt,
                                     onClick = onToggleProfitBot,
                                     modifier = Modifier
@@ -598,7 +667,7 @@ fun InvestorPortfoliosScreen(
                     }
                 }
 
-                // Decision Log inside Profit Bot Desk
+                // Decision & Prometheus Dispatch Log inside Deep Learning Agent Desk
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -609,7 +678,7 @@ fun InvestorPortfoliosScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "PROFIT-FIRST BOT EXECUTION LOG",
+                                text = "DEEP LEARNING AGENT → PROMETHEUS DISPATCH LOG",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = SeafoamCyan,
                                 fontWeight = FontWeight.Bold
@@ -617,7 +686,7 @@ fun InvestorPortfoliosScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             if (profitBotLogs.isEmpty()) {
                                 Text(
-                                    text = "Bot is scanning ${activeProfile.investorName} + market leaders every 60s. Tap 'RUN PROFIT BOT NOW' for an instant sweep.",
+                                    text = "Deep Learning Agent is scanning ${activeProfile.investorName} + market leaders every 60s and reporting telemetry to Master Prometheus. Tap 'RUN DL AGENT NOW' for an instant sweep.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SlateTextSecondary
                                 )
@@ -643,7 +712,7 @@ fun InvestorPortfoliosScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         DeskActionButton(
-                            label = "EXPERT BOT LIFETIME",
+                            label = "DL AGENT LIFETIME",
                             bgColor = if (!showFullDeskPnl) IndigoPrimary else OceanBgCardAlt,
                             onClick = { showFullDeskPnl = false },
                             modifier = Modifier

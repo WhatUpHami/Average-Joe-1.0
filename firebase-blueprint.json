@@ -50,6 +50,17 @@
         "cryptoBotLiveRealMoney": { "type": "boolean", "description": "Whether Crypto Bot routes orders to live Kraken API." },
         "expertBotLiveRealMoney": { "type": "boolean", "description": "Whether Expert Bot routes orders to live Kraken API." },
         "masterLiveRealMoney": { "type": "boolean", "description": "Whether master live Kraken execution is enabled." },
+        "executionMode": { "type": "string", "enum": ["PHONE", "CLOUD"], "description": "Active autonomous execution owner (PHONE device or CLOUD server)." },
+        "serverWorkerId": { "type": "string", "description": "Identifier of the active cloud worker node." },
+        "serverWorkerStatus": { "type": "string", "description": "Live status string reported by the cloud worker." },
+        "serverHeartbeatEpochMs": { "type": "integer", "description": "Epoch millis of the last cloud worker heartbeat tick." },
+        "maxSlippageBps": { "type": "number", "description": "Maximum allowed bid/ask spread in basis points before triggering slippage circuit breaker." },
+        "slippageLimitFallbackEnabled": { "type": "boolean", "description": "Whether excess spread auto-routes market orders to resting limit orders instead of blocking." },
+        "lastDailySnapshotDate": { "type": "string", "description": "YYYY-MM-DD date of the latest scheduled EOD equity and tax snapshot." },
+        "lastDailySnapshotEpochMs": { "type": "integer", "description": "Epoch millis of the latest scheduled EOD snapshot." },
+        "lastDailySnapshotSource": { "type": "string", "description": "Source component that recorded the latest EOD snapshot." },
+        "lastRealizedGainsYtdUsd": { "type": "number", "description": "Realized trading P/L recorded in the latest EOD tax snapshot." },
+        "lastUnrealizedLossesUsd": { "type": "number", "description": "Unrealized harvestable tax losses recorded in the latest EOD tax snapshot." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -123,6 +134,11 @@
         "confidence": { "type": "number", "description": "AI confidence score if AI-triggered (0 if manual)." },
         "reason": { "type": "string", "description": "Order execution reason or exit trigger note." },
         "timeLabel": { "type": "string", "description": "Formatted timestamp string." },
+        "expectedPriceUsd": { "type": "number", "description": "Pre-trade reference quote price in USD before execution." },
+        "slippageUsd": { "type": "number", "description": "Signed execution slippage cost (+) or improvement (-) in USD." },
+        "slippagePct": { "type": "number", "description": "Signed execution slippage in percent vs. expected price." },
+        "executionVenue": { "type": "string", "enum": ["PHONE", "CLOUD"], "description": "Device or server venue that placed the order." },
+        "exchangeTxId": { "type": "string", "description": "Exchange transaction ID or execution reference." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -196,6 +212,33 @@
         "orderUnits", "sellAll", "trailingStopPct", "status", "note", "executedPriceUsd",
         "executedTimeLabel", "createdAt", "updatedAt"
       ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable, SHA-256 hash-chained audit record of fills, guard blocks, mode switches, and server heartbeats.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "eventType": { "type": "string", "enum": ["ORDER_FILLED", "ORDER_BLOCKED", "MODE_SWITCH", "KILL_SWITCH", "BALANCE_SYNC", "DAILY_SNAPSHOT", "SERVER_HEARTBEAT", "SYSTEM_ERROR"], "description": "Audit event category." },
+        "actor": { "type": "string", "enum": ["PHONE_DESK", "PHONE_BG_SERVICE", "CLOUD_SERVER"], "description": "Component that recorded the audit entry." },
+        "symbol": { "type": "string", "description": "Asset ticker symbol if applicable." },
+        "summary": { "type": "string", "description": "Concise human-readable audit event summary." },
+        "detail": { "type": "string", "description": "Sanitized diagnostic detail with zero secrets." },
+        "expectedPriceUsd": { "type": "number", "description": "Pre-trade benchmark price in USD." },
+        "executedPriceUsd": { "type": "number", "description": "Actual fill price in USD." },
+        "slippagePct": { "type": "number", "description": "Signed execution slippage percentage." },
+        "exchangeTxId": { "type": "string", "description": "Exchange transaction reference." },
+        "entryHash": { "type": "string", "description": "SHA-256 hash of this entry linked to prevHash." },
+        "prevHash": { "type": "string", "description": "SHA-256 hash of the preceding audit entry." },
+        "timeLabel": { "type": "string", "description": "Formatted timestamp string." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "eventType", "actor", "symbol", "summary", "detail",
+        "expectedPriceUsd", "executedPriceUsd", "slippagePct", "exchangeTxId",
+        "entryHash", "prevHash", "timeLabel", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -222,6 +265,10 @@
     "/users/{userId}/limitOrders/{orderId}": {
       "schema": { "$ref": "#/entities/LimitOrder" },
       "description": "User-scoped automated target-price Buy and Sell orders."
+    },
+    "/users/{userId}/auditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "User-scoped append-only hash-chained execution & server audit trail."
     }
   }
 }

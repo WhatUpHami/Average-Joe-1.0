@@ -6,8 +6,8 @@ import kotlin.math.roundToInt
 enum class BotFundingSource(val label: String) {
     DESK("Unified Wallet"),
     CRYPTO_BOT("Crypto Bot"),
-    EXPERT_BOT("Expert Bot"),
-    EXPERT_CRYPTO_BOT("Expert Crypto Bot")
+    EXPERT_BOT("Deep Learning Agent"),
+    EXPERT_CRYPTO_BOT("DL Agent Crypto")
 }
 
 data class BotFundingAvailability(
@@ -31,10 +31,6 @@ object BotAccountLedger {
         }
     }
 
-    /**
-     * Single unified tradable cash pool (`account.cashUsd`).
-     * Segregated phantom bot wallets are never added on top of `cashUsd`.
-     */
     fun totalTradableUsdIncludingBots(account: UserAccount): Double {
         return max(0.0, account.cashUsd)
     }
@@ -63,10 +59,6 @@ object BotAccountLedger {
         return avail.activePoolUsd to false
     }
 
-    /**
-     * Debits buy orders directly from the single unified `account.cashUsd` wallet
-     * and keeps legacy segregated fields zeroed so phantom balances never accumulate.
-     */
     fun applyBuyDebit(
         account: UserAccount,
         source: BotFundingSource,
@@ -93,10 +85,6 @@ object BotAccountLedger {
         return updated to updates
     }
 
-    /**
-     * Credits 100% of net sell proceeds back to the unified `account.cashUsd` wallet
-     * (no safety vault skim or segregated phantom accounts) while tracking bot P/L attribution.
-     */
     fun applySellCredit(
         account: UserAccount,
         source: BotFundingSource,
@@ -105,8 +93,10 @@ object BotAccountLedger {
         realizedPnlUsd: Double,
         vaultDivertUsd: Double = 0.0
     ): Pair<UserAccount, Map<String, Any>> {
-        val proceeds = max(0.0, tradableProceedsUsd + max(0.0, vaultDivertUsd))
-        val newCash = round2(account.cashUsd + proceeds)
+        val safeTradable = max(0.0, tradableProceedsUsd)
+        val safeVaultDivert = max(0.0, vaultDivertUsd)
+        val newCash = round2(account.cashUsd + safeTradable)
+        val newVault = round2(account.lockedGainsVaultUsd + safeVaultDivert)
         var newCryptoIncome = account.cryptoBotIncomeUsd
         var newExpertIncome = account.expertBotIncomeUsd
 
@@ -126,22 +116,14 @@ object BotAccountLedger {
 
         val updates = mutableMapOf<String, Any>(
             "cashUsd" to newCash,
-            "cryptoBotCashUsd" to 0.0,
-            "expertBotCashUsd" to 0.0,
-            "expertCryptoBotCashUsd" to 0.0,
-            "jointBotCashUsd" to 0.0,
-            "lockedGainsVaultUsd" to 0.0,
+            "lockedGainsVaultUsd" to newVault,
             "cryptoBotIncomeUsd" to newCryptoIncome,
             "expertBotIncomeUsd" to newExpertIncome
         )
 
         val updated = account.copy(
             cashUsd = newCash,
-            cryptoBotCashUsd = 0.0,
-            expertBotCashUsd = 0.0,
-            expertCryptoBotCashUsd = 0.0,
-            jointBotCashUsd = 0.0,
-            lockedGainsVaultUsd = 0.0,
+            lockedGainsVaultUsd = newVault,
             cryptoBotIncomeUsd = newCryptoIncome,
             expertBotIncomeUsd = newExpertIncome
         )

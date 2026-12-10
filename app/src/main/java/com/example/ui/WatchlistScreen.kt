@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.AccountAssetTotals
 import com.example.data.FormatUtils
 import com.example.data.MarketCatalog
+import java.util.Locale
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.SupportedCurrency
@@ -667,6 +668,15 @@ private fun WebullWatchlistRow(
                                 text = position.name.ifBlank { MarketCatalog.findAsset(sym).name },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = SlateTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (quote != null && quote.volume24h > 0.0) {
+                            Text(
+                                text = "Vol ${FormatUtils.formatCompactVolume(quote.volume24h)} (${"%.1fx".format(Locale.US, quote.volumeRatio)})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = if (quote.volumeRatio >= 1.4) SeafoamCyan else SlateTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

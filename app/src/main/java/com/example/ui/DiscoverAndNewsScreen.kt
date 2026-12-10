@@ -510,8 +510,10 @@ fun DiscoverAndNewsScreen(
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 ExchangeTagPill(exchange = item.exchange)
                                             }
+                                            val spreadBadge = if (item.spreadPct > 0.0) " • Spd ${"%.2f%%".format(item.spreadPct)}" else ""
+                                            val volBadge = if (item.volume24h > 0.0) " • 24h ${FormatUtils.formatCompactVolume(item.volume24h)}" else ""
                                             Text(
-                                                text = "${FormatUtils.formatPriceUsd(item.priceUsd)} • 24h ${"%+.2f".format(item.change24hPct)}% • RSI ${"%.1f".format(item.rsi14)} • Vol ${"%.2fx".format(item.volumeRatio)} • ${"%.0f".format(item.momentumScore)}/100",
+                                                text = "${FormatUtils.formatPriceUsd(item.priceUsd)} • ${"%+.2f".format(item.change24hPct)}% • RSI ${"%.1f".format(item.rsi14)} • ${"%.1fx".format(item.volumeRatio)}$volBadge$spreadBadge",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (item.change24hPct >= 0.0) EmeraldGreen else CoralRed
                                             )

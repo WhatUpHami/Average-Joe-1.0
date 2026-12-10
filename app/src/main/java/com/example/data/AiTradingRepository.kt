@@ -6,6 +6,7 @@ import com.example.ui.CustomApiPreferences
 import com.example.util.TimeFmt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -183,6 +184,19 @@ class AiTradingRepository {
                     val apiKey = CustomApiPreferences.getCustomAiKey(context).trim()
                     val modelName = CustomApiPreferences.getCustomAiModel(context).trim()
                     if (url.isBlank() || apiKey.isBlank()) return@withContext null
+                    val parsedUrl = url.toHttpUrlOrNull() ?: return@withContext null
+                    val host = parsedUrl.host.lowercase()
+                    val isPrivateOrLocal = host == "localhost" ||
+                        host == "::1" ||
+                        host.startsWith("127.") ||
+                        host.startsWith("10.") ||
+                        host.startsWith("192.168.") ||
+                        host.startsWith("169.254.") ||
+                        Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
+                    if (!parsedUrl.isHttps || isPrivateOrLocal) {
+                        Log.w(TAG, "Blocked non-HTTPS or local custom AI endpoint host.")
+                        return@withContext null
+                    }
                     val jsonBody = JSONObject().apply {
                         put("model", modelName.ifBlank { "gpt-4o" })
                         put(
@@ -195,7 +209,7 @@ class AiTradingRepository {
                         put("temperature", 0.35)
                     }
                     val request = Request.Builder()
-                        .url(url)
+                        .url(parsedUrl)
                         .addHeader("Authorization", "Bearer $apiKey")
                         .post(jsonBody.toString().toRequestBody(mediaType))
                         .build()

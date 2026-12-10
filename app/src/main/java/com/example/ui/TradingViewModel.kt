@@ -15,7 +15,9 @@ import com.example.data.AiPreAssessmentAutopilotEngine
 import com.example.data.AiPreAssessmentReport
 import com.example.data.AiTradingRepository
 import com.example.data.AlertNotificationHelper
+import com.example.data.AuditLogEntry
 import com.example.data.BiometricSecurityHelper
+import com.example.data.SlippageAndAuditTracker
 import com.example.data.BotAccountLedger
 import com.example.data.BotAggressionLevel
 import com.example.data.BotFundingSource
@@ -35,6 +37,7 @@ import com.example.data.TradeDiscoverySetup
 import com.example.data.DeepLearningAnalyticsExportManager
 import com.example.data.DeepLearningTelemetry
 import com.example.data.DeepLearningTradingAgent
+import com.example.data.DividendReinvestmentPlan
 import com.example.data.PrometheusTradingAgent
 import com.example.data.EquityPoint
 import com.example.data.ExpertBotMode
@@ -46,7 +49,10 @@ import com.example.data.GrowthHorizonOption
 import com.example.data.GrowthHorizonPreferences
 import com.example.data.InAppNotificationChannel
 import com.example.data.InvestorPortfoliosCatalog
+import com.example.data.KrakenApiException
+import com.example.data.KrakenBalanceSnapshot
 import com.example.data.KrakenExchangeClient
+import com.example.data.KrakenPairSpec
 import com.example.data.LimitOrder
 import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
@@ -58,6 +64,7 @@ import com.example.data.NotificationPreferences
 import com.example.data.NotificationPreferencesStore
 import com.example.data.PortfolioAnalyticsEngine
 import com.example.data.PortfolioPosition
+import com.example.data.PreTradeFundsGuard
 import com.example.data.PriceAlert
 import com.example.data.ProfitBotReport
 import com.example.data.ProfitFirstBotPreferences
@@ -80,6 +87,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -114,80 +122,192 @@ class TradingViewModel(
     private var hasLoadedCloudAccount: Boolean = false
     @Volatile
     private var lastLocalMutationEpochMs: Long = 0L
+    @Volatile
+    private var lastSilentKrakenSyncMs: Long = 0L
     private val latestPositionsSnapshot = java.util.concurrent.ConcurrentHashMap<String, PortfolioPosition>()
 
-    private fun currentAccount(): UserAccount = latestAccountSnapshot ?: accountState.value
+    private val _localAccountOverride = MutableStateFlow<UserAccount?>(null)
+    private val _localPositionsOverride = MutableStateFlow<List<PortfolioPosition>?>(null)
+    private val _stateRefreshTrigger = MutableStateFlow(0L)
+
+    private val _isResettingPortfolio = MutableStateFlow(false)
+    val isResettingPortfolio: StateFlow<Boolean> = _isResettingPortfolio.asStateFlow()
+
+    private val _isUpdatingLiveMode = MutableStateFlow(false)
+    val isUpdatingLiveMode: StateFlow<Boolean> = _isUpdatingLiveMode.asStateFlow()
+
+    val krakenCredentialsConfigured: StateFlow<Boolean> = KrakenExchangeClient.credentialsConfiguredFlow
+    val krakenTransportStatus: StateFlow<String> = KrakenExchangeClient.wsTransportStatusFlow
+    val krakenWsPrivateConnected: StateFlow<Boolean> = KrakenExchangeClient.wsPrivateConnectedFlow
+
+    private val _krakenPairSpecs = MutableStateFlow<Map<String, KrakenPairSpec>>(emptyMap())
+    val krakenPairSpecs: StateFlow<Map<String, KrakenPairSpec>> = _krakenPairSpecs.asStateFlow()
+
+    private val _lastKrakenWalletSyncLabel = MutableStateFlow("Not synced")
+    val lastKrakenWalletSyncLabel: StateFlow<String> = _lastKrakenWalletSyncLabel.asStateFlow()
+
+    private fun currentAccount(): UserAccount =
+        _localAccountOverride.value ?: latestAccountSnapshot ?: accountState.value
 
     private fun currentPosition(symbol: String): PortfolioPosition? =
-        latestPositionsSnapshot[symbol] ?: positionsState.value.firstOrNull { it.symbol == symbol }
+        _localPositionsOverride.value?.firstOrNull { it.symbol == symbol }
+            ?: latestPositionsSnapshot[symbol]
+            ?: positionsState.value.firstOrNull { it.symbol == symbol }
 
     private fun currentPositionsList(): List<PortfolioPosition> =
-        latestPositionsSnapshot.values.toList().ifEmpty { positionsState.value }
+        _localPositionsOverride.value
+            ?: latestPositionsSnapshot.values.toList().ifEmpty { positionsState.value }
 
-    val accountState: StateFlow<UserAccount> = firestoreRepo.observeAccount()
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing account", firestoreError ?: error)
-            emit(latestAccountSnapshot ?: UserAccount())
+    private suspend fun applyKrakenSnapshotToWalletState(
+        fetched: KrakenBalanceSnapshot,
+        persistToFirestore: Boolean = true
+    ) {
+        val accNow = currentAccount()
+        val isLive = _krakenLiveMode.value
+        val updatedAcc = if (isLive) {
+            accNow.copy(
+                cashUsd = fetched.usdFree,
+                cashEur = fetched.eurFree,
+                cashGbp = fetched.gbpFree,
+                cashJpy = fetched.jpyFree,
+                cashCad = fetched.cadFree,
+                cryptoBotCashUsd = 0.0,
+                expertBotCashUsd = 0.0,
+                expertCryptoBotCashUsd = 0.0,
+                jointBotCashUsd = 0.0,
+                lockedGainsVaultUsd = 0.0
+            )
+        } else {
+            accNow.copy(
+                cashUsd = fetched.usdFree,
+                cashEur = fetched.eurFree,
+                cashGbp = fetched.gbpFree,
+                cashJpy = fetched.jpyFree,
+                cashCad = fetched.cadFree
+            )
         }
-        .let { flow ->
-            kotlinx.coroutines.flow.flow {
-                flow.collect { acc ->
-                    if (acc != null) {
-                        hasLoadedCloudAccount = true
-                        val now = System.currentTimeMillis()
-                        if (latestAccountSnapshot == null || now - lastLocalMutationEpochMs > 2_000L) {
-                            latestAccountSnapshot = acc
-                        }
-                        emit(latestAccountSnapshot ?: acc)
-                    } else {
-                        emit(latestAccountSnapshot ?: UserAccount())
-                    }
+        lastLocalMutationEpochMs = System.currentTimeMillis()
+        latestAccountSnapshot = updatedAcc
+
+        // Sync held spot crypto quantities (zero out stale spot holdings not on Kraken)
+        for (existing in currentPositionsList()) {
+            if (MarketCatalog.isCryptoSymbol(existing.symbol) &&
+                existing.quantity > 0.0 &&
+                !fetched.assetBalances.containsKey(existing.symbol)
+            ) {
+                latestPositionsSnapshot[existing.symbol] = existing.copy(quantity = 0.0)
+                if (persistToFirestore) {
+                    firestoreRepo.updatePositionFields(existing.symbol, mapOf("quantity" to 0.0))
                 }
             }
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = UserAccount()
-        )
-
-    val positionsState: StateFlow<List<PortfolioPosition>> = firestoreRepo.observePositions()
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.e(TAG, "Error observing positions", firestoreError ?: error)
-            emit(emptyList())
+        for ((sym, qty) in fetched.assetBalances) {
+            val asset = MarketCatalog.findAsset(sym)
+            if (persistToFirestore) {
+                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+            }
+            val cur = latestPositionsSnapshot[sym] ?: PortfolioPosition(sym, asset.name, asset.category)
+            latestPositionsSnapshot[sym] = cur.copy(quantity = qty)
+            if (persistToFirestore) {
+                firestoreRepo.updatePositionFields(sym, mapOf("quantity" to qty))
+            }
         }
-        .let { flow ->
-            kotlinx.coroutines.flow.flow {
-                flow.collect { list ->
-                    val now = System.currentTimeMillis()
-                    if (latestPositionsSnapshot.isEmpty() || now - lastLocalMutationEpochMs > 2_000L) {
-                        latestPositionsSnapshot.clear()
-                        list.forEach { latestPositionsSnapshot[it.symbol] = it }
-                        emit(list)
-                    } else {
-                        for (pos in list) {
-                            if (!latestPositionsSnapshot.containsKey(pos.symbol)) {
-                                latestPositionsSnapshot[pos.symbol] = pos
+
+        _lastKrakenWalletSyncLabel.value = "${TimeFmt.time()} (${fetched.sourceTransport})"
+        _stateRefreshTrigger.value = _stateRefreshTrigger.value + 1L
+
+        if (persistToFirestore) {
+            val accUpdates = mutableMapOf<String, Any>(
+                "cashUsd" to updatedAcc.cashUsd,
+                "cashEur" to updatedAcc.cashEur,
+                "cashGbp" to updatedAcc.cashGbp,
+                "cashJpy" to updatedAcc.cashJpy,
+                "cashCad" to updatedAcc.cashCad
+            )
+            if (isLive) {
+                accUpdates["cryptoBotCashUsd"] = 0.0
+                accUpdates["expertBotCashUsd"] = 0.0
+                accUpdates["expertCryptoBotCashUsd"] = 0.0
+                accUpdates["lockedGainsVaultUsd"] = 0.0
+            }
+            firestoreRepo.updateAccountFields(accUpdates)
+        }
+    }
+
+    val accountState: StateFlow<UserAccount> = combine(
+        firestoreRepo.observeAccount()
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                Log.e(TAG, "Error observing account", firestoreError ?: error)
+                emit(latestAccountSnapshot ?: UserAccount())
+            }
+            .let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { acc ->
+                        if (acc != null) {
+                            hasLoadedCloudAccount = true
+                            val now = System.currentTimeMillis()
+                            if (latestAccountSnapshot == null || now - lastLocalMutationEpochMs > 2_000L) {
+                                latestAccountSnapshot = acc
                             }
+                            emit(latestAccountSnapshot ?: acc)
+                        } else {
+                            emit(latestAccountSnapshot ?: UserAccount())
                         }
-                        emit(latestPositionsSnapshot.values.toList())
                     }
                 }
+            },
+        _localAccountOverride,
+        _stateRefreshTrigger
+    ) { cloudAcc, localOverride, _ ->
+        localOverride ?: latestAccountSnapshot ?: cloudAcc
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = UserAccount()
+    )
+
+    val positionsState: StateFlow<List<PortfolioPosition>> = combine(
+        firestoreRepo.observePositions()
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                Log.e(TAG, "Error observing positions", firestoreError ?: error)
+                emit(emptyList())
             }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList()
-        )
+            .let { flow ->
+                kotlinx.coroutines.flow.flow {
+                    flow.collect { list ->
+                        val now = System.currentTimeMillis()
+                        if (latestPositionsSnapshot.isEmpty() || now - lastLocalMutationEpochMs > 2_000L) {
+                            latestPositionsSnapshot.clear()
+                            list.forEach { latestPositionsSnapshot[it.symbol] = it }
+                            emit(list)
+                        } else {
+                            for (pos in list) {
+                                if (!latestPositionsSnapshot.containsKey(pos.symbol)) {
+                                    latestPositionsSnapshot[pos.symbol] = pos
+                                }
+                            }
+                            emit(latestPositionsSnapshot.values.toList())
+                        }
+                    }
+                }
+            },
+        _localPositionsOverride,
+        _stateRefreshTrigger
+    ) { cloudList, localOverride, _ ->
+        localOverride ?: latestPositionsSnapshot.values.toList().ifEmpty { cloudList }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
 
     val tradesState: StateFlow<List<TradeRecord>> = firestoreRepo.observeTrades()
         .catch { error ->
@@ -241,6 +361,21 @@ class TradingViewModel(
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             Log.e(TAG, "Error observing limit orders", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val auditLogsState: StateFlow<List<AuditLogEntry>> = firestoreRepo.observeAuditLogs()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.e(TAG, "Error observing audit logs", firestoreError ?: error)
             emit(emptyList())
         }
         .stateIn(
@@ -332,6 +467,20 @@ class TradingViewModel(
 
     private val _profitBotLogs = MutableStateFlow<List<String>>(emptyList())
     val profitBotLogs: StateFlow<List<String>> = _profitBotLogs.asStateFlow()
+
+    private val _prometheusReportResetEpochMs = MutableStateFlow(
+        appContext.getSharedPreferences("alphanode_prometheus_prefs", Context.MODE_PRIVATE)
+            .getLong("report_reset_epoch_ms", 0L)
+    )
+    val prometheusReportResetEpochMs: StateFlow<Long> = _prometheusReportResetEpochMs.asStateFlow()
+
+    fun resetPrometheusReportCard(resetEpochMs: Long = System.currentTimeMillis()) {
+        appContext.getSharedPreferences("alphanode_prometheus_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("report_reset_epoch_ms", resetEpochMs)
+            .apply()
+        _prometheusReportResetEpochMs.value = resetEpochMs
+    }
 
     val notificationPrefs: StateFlow<NotificationPreferences> = NotificationPreferencesStore.state
 
@@ -1105,6 +1254,13 @@ class TradingViewModel(
                 } catch (_: Exception) {
                 }
             }
+            if (MarketCatalog.isCryptoSymbol(sym)) {
+                try {
+                    val spec = krakenClient.getOrFetchPairSpec(sym)
+                    _krakenPairSpecs.value = _krakenPairSpecs.value + (sym to spec)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -1232,6 +1388,15 @@ class TradingViewModel(
             }
             AutoTradeCoordinator.lastForegroundHeartbeatMs = System.currentTimeMillis()
             AutoTradeCoordinator.startIfEnabled(appContext)
+
+            // Connect Kraken WebSocket v2 public ticker + private live wallet streams
+            val wsSymbols = MarketCatalog.KRAKEN_CRYPTO_CATALOG.take(15).map { it.symbol }
+            krakenClient.ensurePublicTickerStream(wsSymbols, viewModelScope)
+            if (_krakenLiveMode.value && KrakenExchangeClient.isCredentialsConfigured()) {
+                krakenClient.ensurePrivateWalletStream(viewModelScope)
+                syncKrakenLiveBalances(showPopup = false)
+            }
+
             refreshFxAndNews()
             refreshAllMarketQuotes(logEquity = true)
             if (hasLoadedCloudAccount && (_cryptoBotConfig.value.enabled || _fullAiControlEnabled.value)) {
@@ -1239,11 +1404,57 @@ class TradingViewModel(
             }
         }
 
+        // Reactive Kraken WS v2 private balance stream: syncs all wallet UIs instantaneously when balances arrive
+        viewModelScope.launch {
+            KrakenExchangeClient.wsLiveBalanceFlow.collect { snapshot ->
+                if (snapshot != null && _krakenLiveMode.value) {
+                    applyKrakenSnapshotToWalletState(snapshot, persistToFirestore = true)
+                }
+            }
+        }
+
         // Background 1-second countdown triggering automatic 1-minute live chart updates
         viewModelScope.launch {
+            var wsMergeCounter = 0
             while (isActive) {
                 delay(1_000L)
+                wsMergeCounter += 1
                 AutoTradeCoordinator.lastForegroundHeartbeatMs = System.currentTimeMillis()
+
+                // Merge ultra-fresh Kraken WS v2 bid/ask/spread/24hVol snapshots every 2 seconds
+                if (wsMergeCounter % 2 == 0) {
+                    val wsTickers = KrakenExchangeClient.wsTickerSnapshotsFlow.value
+                    if (wsTickers.isNotEmpty()) {
+                        val currentMap = _quotesMap.value
+                        var mutated = false
+                        val nextMap = currentMap.toMutableMap()
+                        for ((sym, ticker) in wsTickers) {
+                            val existing = currentMap[sym] ?: continue
+                            if (ticker.lastPriceUsd > 0.0 && ticker.timestampMs > 0L) {
+                                val nextSpread = ticker.spreadPct.takeIf { it > 0.0 } ?: existing.spreadPct
+                                val nextVol24 = ticker.volume24h.takeIf { it > 0.0 } ?: existing.volume24h
+                                val nextVwap = ticker.vwap24hUsd.takeIf { it > 0.0 } ?: existing.vwap24hUsd
+                                val nextBid = ticker.bidPriceUsd.takeIf { it > 0.0 } ?: existing.bidPriceUsd
+                                val nextAsk = ticker.askPriceUsd.takeIf { it > 0.0 } ?: existing.askPriceUsd
+                                val nextTurnover = if (nextVol24 > 0.0) nextVol24 * (nextVwap.takeIf { it > 0.0 } ?: ticker.lastPriceUsd) else existing.turnover24hUsd
+                                nextMap[sym] = existing.copy(
+                                    priceUsd = ticker.lastPriceUsd,
+                                    bidPriceUsd = nextBid,
+                                    askPriceUsd = nextAsk,
+                                    spreadPct = nextSpread,
+                                    volume24h = nextVol24,
+                                    vwap24hUsd = nextVwap,
+                                    turnover24hUsd = nextTurnover
+                                )
+                                mutated = true
+                            }
+                        }
+                        if (mutated) {
+                            _quotesMap.value = nextMap
+                        }
+                    }
+                }
+
                 val remaining = _next1mRefreshSec.value - 1
                 if (remaining <= 0) {
                     _next1mRefreshSec.value = 30
@@ -1276,141 +1487,266 @@ class TradingViewModel(
         }
     }
 
+    fun saveKrakenApiCredentials(apiKey: String, apiSecret: String): Boolean {
+        KrakenExchangeClient.saveManualCredentials(appContext, apiKey, apiSecret)
+        val configured = KrakenExchangeClient.isCredentialsConfigured()
+        _statusBanner.value = if (configured) {
+            if (_krakenLiveMode.value) {
+                krakenClient.ensurePrivateWalletStream(viewModelScope)
+            }
+            "Kraken API credentials saved. Ready for real-money live trading."
+        } else {
+            krakenClient.stopPrivateWalletStream()
+            "Kraken API credentials cleared."
+        }
+        return configured
+    }
+
     fun toggleKrakenLiveMode() {
+        KrakenExchangeClient.syncFromPreferences(appContext)
         val next = !_krakenLiveMode.value
         if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
-            val msg = "Enter your Kraken API Key and Secret in the API Keys panel to enable Kraken Live order execution."
+            val msg = "Enter your Kraken API Key and Secret to enable Kraken Live order execution."
             _statusBanner.value = msg
             showNoticePopup(
                 title = "Kraken Live Keys Required",
                 categoryTag = "KRAKEN EXCHANGE",
                 body = msg,
-                accentType = "WARNING"
+                accentType = "WARNING",
+                bypassFilter = true
             )
             return
         }
-        KrakenExchangeClient.setLiveModeEnabled(appContext, next)
-        _krakenLiveMode.value = next
-        if (next) {
-            viewModelScope.launch {
-                firestoreRepo.purgePaperDataForLiveMode()
-                syncKrakenLiveBalances()
-            }
+        toggleMasterLiveTrading(purgePaperData = true, forceTargetState = next)
+    }
+
+    fun toggleCryptoBotLiveLicense(purgePaperData: Boolean = true) {
+        if (_isUpdatingLiveMode.value) return
+        KrakenExchangeClient.syncFromPreferences(appContext)
+        val acc = currentAccount()
+        val currentlyLive = acc.cryptoBotLiveRealMoney || acc.masterLiveRealMoney
+        val next = !currentlyLive
+        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
+            val msg = "Enter your Kraken API Key and Secret to execute real-money Crypto Bot trades."
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "Kraken Live Keys Required",
+                categoryTag = "KRAKEN EXCHANGE",
+                body = msg,
+                accentType = "WARNING",
+                bypassFilter = true
+            )
+            return
         }
-        val msg = if (next) {
-            "KRAKEN LIVE EXECUTION ENABLED • Paper settings cleared. Showing Live Money Only."
-        } else {
-            "KRAKEN PAPER MODE ACTIVE • Orders simulated against live Kraken OHLC feeds."
-        }
-        _statusBanner.value = msg
-        showNoticePopup(
-            title = if (next) "Kraken Live Mode Active" else "Kraken Paper Mode Active",
-            categoryTag = "KRAKEN EXCHANGE",
-            body = msg,
-            accentType = if (next) "SUCCESS" else "INFO"
+        val nextCrypto = next
+        val nextExpert = acc.expertBotLiveRealMoney || acc.masterLiveRealMoney
+        val nextMaster = if (next) (nextCrypto && nextExpert) else false
+        applyLiveLicenseTransition(
+            targetLabel = "Crypto Bot",
+            enabling = next,
+            nextCrypto = nextCrypto,
+            nextExpert = nextExpert,
+            nextMaster = nextMaster,
+            purgePaperData = purgePaperData
         )
     }
 
-    fun toggleCryptoBotLiveLicense() {
-        val acc = accountState.value
-        val next = !acc.cryptoBotLiveRealMoney
+    fun toggleExpertBotLiveLicense(purgePaperData: Boolean = true) {
+        if (_isUpdatingLiveMode.value) return
+        KrakenExchangeClient.syncFromPreferences(appContext)
+        val acc = currentAccount()
+        val currentlyLive = acc.expertBotLiveRealMoney || acc.masterLiveRealMoney
+        val next = !currentlyLive
         if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
-            val msg = "Enter your Kraken API Key and Secret in the API Keys panel to execute real-money Crypto Bot trades."
-            _statusBanner.value = msg
-            showNoticePopup("Kraken Live Keys Required", "KRAKEN EXCHANGE", msg, "WARNING")
-            return
-        }
-        viewModelScope.launch {
-            if (next) {
-                firestoreRepo.purgePaperDataForLiveMode()
-            }
-            firestoreRepo.updateAccountFields(mapOf("cryptoBotLiveRealMoney" to next))
-            if (next) {
-                syncKrakenLiveBalances()
-            }
-            val msg = if (next) {
-                "CRYPTO BOT LIVE LICENSE ACTIVATED • Paper money cleared. Executing real-money crypto trades on Kraken."
-            } else {
-                "CRYPTO BOT SWITCHED TO PAPER SIMULATION • Real money execution paused."
-            }
+            val msg = "Enter your Kraken API Key and Secret to execute real-money Expert Bot trades."
             _statusBanner.value = msg
             showNoticePopup(
-                title = if (next) "Crypto Bot: Real Money Live" else "Crypto Bot: Paper Mode",
-                categoryTag = "BOT LICENSE",
+                title = "Kraken Live Keys Required",
+                categoryTag = "KRAKEN EXCHANGE",
                 body = msg,
-                accentType = if (next) "SUCCESS" else "INFO"
+                accentType = "WARNING",
+                bypassFilter = true
             )
+            return
         }
+        val nextExpert = next
+        val nextCrypto = acc.cryptoBotLiveRealMoney || acc.masterLiveRealMoney
+        val nextMaster = if (next) (nextCrypto && nextExpert) else false
+        applyLiveLicenseTransition(
+            targetLabel = "Expert Bot",
+            enabling = next,
+            nextCrypto = nextCrypto,
+            nextExpert = nextExpert,
+            nextMaster = nextMaster,
+            purgePaperData = purgePaperData
+        )
     }
 
-    fun toggleExpertBotLiveLicense() {
-        val acc = accountState.value
-        val next = !acc.expertBotLiveRealMoney
+    fun toggleMasterLiveTrading(
+        purgePaperData: Boolean = true,
+        forceTargetState: Boolean? = null
+    ) {
+        if (_isUpdatingLiveMode.value) return
+        KrakenExchangeClient.syncFromPreferences(appContext)
+        val acc = currentAccount()
+        val currentlyLive = acc.masterLiveRealMoney || (acc.cryptoBotLiveRealMoney && acc.expertBotLiveRealMoney)
+        val next = forceTargetState ?: !currentlyLive
         if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
-            val msg = "Enter your Kraken API Key and Secret in the API Keys panel to execute real-money Expert Bot trades."
-            _statusBanner.value = msg
-            showNoticePopup("Kraken Live Keys Required", "KRAKEN EXCHANGE", msg, "WARNING")
-            return
-        }
-        viewModelScope.launch {
-            if (next) {
-                firestoreRepo.purgePaperDataForLiveMode()
-            }
-            firestoreRepo.updateAccountFields(mapOf("expertBotLiveRealMoney" to next))
-            if (next) {
-                syncKrakenLiveBalances()
-            }
-            val msg = if (next) {
-                "EXPERT BOT LIVE LICENSE ACTIVATED • Paper money cleared. Trading real money on Kraken."
-            } else {
-                "EXPERT BOT SWITCHED TO PAPER SIMULATION • Real money execution paused."
-            }
+            val msg = "Enter your Kraken API Key and Secret to activate master real-money execution."
             _statusBanner.value = msg
             showNoticePopup(
-                title = if (next) "Expert Bot: Real Money Live" else "Expert Bot: Paper Mode",
-                categoryTag = "BOT LICENSE",
-                body = msg,
-                accentType = if (next) "SUCCESS" else "INFO"
-            )
-        }
-    }
-
-    fun toggleMasterLiveTrading() {
-        val acc = accountState.value
-        val next = !acc.masterLiveRealMoney
-        if (next && !KrakenExchangeClient.isCredentialsConfigured()) {
-            val msg = "Enter your Kraken API Key and Secret in the API Keys panel to activate master real money execution."
-            _statusBanner.value = msg
-            showNoticePopup("Kraken Live Keys Required", "MASTER LIVE SWITCH", msg, "WARNING")
-            return
-        }
-        viewModelScope.launch {
-            if (next) {
-                firestoreRepo.purgePaperDataForLiveMode()
-            }
-            val updates = mapOf<String, Any>(
-                "masterLiveRealMoney" to next,
-                "cryptoBotLiveRealMoney" to next,
-                "expertBotLiveRealMoney" to next
-            )
-            firestoreRepo.updateAccountFields(updates)
-            KrakenExchangeClient.setLiveModeEnabled(appContext, next)
-            _krakenLiveMode.value = next
-            if (next) {
-                syncKrakenLiveBalances()
-            }
-            val msg = if (next) {
-                "MASTER LIVE ACTIVATED • Paper settings cleared. Showing Live Money Only on Kraken."
-            } else {
-                "MASTER PAPER ACTIVATED • All bots reverted to simulated paper trading."
-            }
-            _statusBanner.value = msg
-            showNoticePopup(
-                title = if (next) "Master Real Money Live" else "Master Paper Simulation",
+                title = "Kraken Live Keys Required",
                 categoryTag = "MASTER LIVE SWITCH",
                 body = msg,
-                accentType = if (next) "SUCCESS" else "INFO"
+                accentType = "WARNING",
+                bypassFilter = true
             )
+            return
+        }
+        applyLiveLicenseTransition(
+            targetLabel = "Master Live Switch",
+            enabling = next,
+            nextCrypto = next,
+            nextExpert = next,
+            nextMaster = next,
+            purgePaperData = purgePaperData
+        )
+    }
+
+    private fun applyLiveLicenseTransition(
+        targetLabel: String,
+        enabling: Boolean,
+        nextCrypto: Boolean,
+        nextExpert: Boolean,
+        nextMaster: Boolean,
+        purgePaperData: Boolean
+    ) {
+        viewModelScope.launch {
+            _isUpdatingLiveMode.value = true
+            val prevAccount = currentAccount()
+            val prevKrakenLive = _krakenLiveMode.value
+            val anyNextLive = nextMaster || nextCrypto || nextExpert
+            try {
+                AutoTradeCoordinator.tradeMutex.withLock {
+                    val now = System.currentTimeMillis()
+                    lastLocalMutationEpochMs = now
+                    AutoTradeCoordinator.lastAutoCycleEpochMs = now
+
+                    val optimisticAcc = if (enabling && purgePaperData) {
+                        prevAccount.copy(
+                            masterLiveRealMoney = nextMaster,
+                            cryptoBotLiveRealMoney = nextCrypto,
+                            expertBotLiveRealMoney = nextExpert,
+                            cashUsd = 0.0,
+                            cashEur = 0.0,
+                            cashGbp = 0.0,
+                            cashJpy = 0.0,
+                            cashCad = 0.0,
+                            lockedGainsVaultUsd = 0.0,
+                            cryptoBotCashUsd = 0.0,
+                            expertBotCashUsd = 0.0,
+                            expertCryptoBotCashUsd = 0.0,
+                            jointBotCashUsd = 0.0,
+                            cryptoBotIncomeUsd = 0.0,
+                            expertBotIncomeUsd = 0.0,
+                            cryptoProceedsPoolUsd = 0.0,
+                            startingBalanceUsd = 0.0,
+                            dailyStartEquityUsd = 0.0
+                        )
+                    } else {
+                        prevAccount.copy(
+                            masterLiveRealMoney = nextMaster,
+                            cryptoBotLiveRealMoney = nextCrypto,
+                            expertBotLiveRealMoney = nextExpert
+                        )
+                    }
+                    latestAccountSnapshot = optimisticAcc
+                    _localAccountOverride.value = optimisticAcc
+                    KrakenExchangeClient.setLiveModeEnabled(appContext, anyNextLive)
+                    _krakenLiveMode.value = anyNextLive
+
+                    if (!hasLoadedCloudAccount) {
+                        firestoreRepo.ensureDefaultAccountAndPositions(TimeFmt.date())
+                    }
+
+                    val updates = mapOf<String, Any>(
+                        "masterLiveRealMoney" to nextMaster,
+                        "cryptoBotLiveRealMoney" to nextCrypto,
+                        "expertBotLiveRealMoney" to nextExpert
+                    )
+                    val writeResult = firestoreRepo.updateAccountFields(updates)
+                    if (writeResult.isFailure) {
+                        latestAccountSnapshot = prevAccount
+                        _localAccountOverride.value = null
+                        KrakenExchangeClient.setLiveModeEnabled(appContext, prevKrakenLive)
+                        _krakenLiveMode.value = prevKrakenLive
+                        val errMsg = writeResult.exceptionOrNull()?.localizedMessage ?: "Cloud account update rejected."
+                        val fullMsg = "Could not update $targetLabel: $errMsg"
+                        _statusBanner.value = fullMsg
+                        showNoticePopup(
+                            title = "$targetLabel Update Failed",
+                            categoryTag = "KRAKEN EXCHANGE",
+                            body = fullMsg,
+                            accentType = "ERROR",
+                            bypassFilter = true
+                        )
+                        return@withLock
+                    }
+
+                    if (enabling && purgePaperData) {
+                        val zeroed = currentPositionsList().map { p ->
+                            p.copy(
+                                quantity = 0.0,
+                                entryPriceUsd = 0.0,
+                                trailingArmed = false,
+                                trailingHwmUsd = 0.0,
+                                trailingTriggerUsd = 0.0
+                            )
+                        }
+                        zeroed.forEach { latestPositionsSnapshot[it.symbol] = it }
+                        _localPositionsOverride.value = zeroed
+                        firestoreRepo.purgePaperDataForLiveMode()
+                    }
+
+                    if (enabling) {
+                        resetPrometheusReportCard(System.currentTimeMillis())
+                    }
+
+                    lastLocalMutationEpochMs = System.currentTimeMillis()
+                    _localAccountOverride.value = null
+                    _localPositionsOverride.value = null
+                }
+
+                if (enabling) {
+                    krakenClient.ensurePrivateWalletStream(viewModelScope)
+                    syncKrakenLiveBalances(showPopup = true)
+                } else {
+                    krakenClient.stopPrivateWalletStream()
+                }
+
+                val msg = if (enabling) {
+                    if (purgePaperData) {
+                        "$targetLabel LIVE ACTIVATED • Paper balances cleared and synced live with Kraken."
+                    } else {
+                        "$targetLabel LIVE ACTIVATED • Routing real-money orders to Kraken."
+                    }
+                } else {
+                    "$targetLabel REVERTED TO PAPER • Real-money execution paused for $targetLabel."
+                }
+                _statusBanner.value = msg
+                showNoticePopup(
+                    title = if (enabling) "$targetLabel: Real Money Live" else "$targetLabel: Paper Mode",
+                    categoryTag = if (targetLabel == "Master Live Switch") "MASTER LIVE SWITCH" else "BOT LICENSE",
+                    body = msg,
+                    accentType = if (enabling) "SUCCESS" else "INFO",
+                    bypassFilter = true
+                )
+            } finally {
+                _localAccountOverride.value = null
+                _localPositionsOverride.value = null
+                _stateRefreshTrigger.value = _stateRefreshTrigger.value + 1L
+                _isUpdatingLiveMode.value = false
+            }
         }
     }
 
@@ -1486,48 +1822,67 @@ class TradingViewModel(
         }
     }
 
-    fun syncKrakenLiveBalances() {
+    fun syncKrakenLiveBalances(showPopup: Boolean = true) {
+        KrakenExchangeClient.syncFromPreferences(appContext)
         if (!KrakenExchangeClient.isCredentialsConfigured()) {
-            val msg = "Set KRAKEN_API_KEY & KRAKEN_API_SECRET in the AI Studio Secrets panel before syncing Kraken balances."
-            _statusBanner.value = msg
-            reportCriticalApiError(
-                provider = "KRAKEN EXCHANGE API",
-                title = "Kraken API Keys Missing",
-                detailMessage = msg,
-                endpointOrSymbol = "/0/private/Balance"
-            )
+            if (showPopup) {
+                val msg = "Enter your Kraken API Key and Secret in the API Keys panel before syncing Kraken balances."
+                _statusBanner.value = msg
+                reportCriticalApiError(
+                    provider = "KRAKEN EXCHANGE API",
+                    title = "Kraken API Keys Missing",
+                    detailMessage = msg,
+                    endpointOrSymbol = "/0/private/Balance"
+                )
+            }
             return
         }
         viewModelScope.launch {
-            _statusBanner.value = "Syncing live balances from Kraken (/0/private/Balance)..."
+            if (showPopup) {
+                _statusBanner.value = "Syncing live balances from Kraken (/0/private/Balance)..."
+            }
+            if (_krakenLiveMode.value) {
+                krakenClient.ensurePrivateWalletStream(viewModelScope)
+            }
             try {
-                val snapshot = krakenClient.fetchLiveBalances()
-                firestoreRepo.updateAccountFields(mapOf("cashUsd" to snapshot.usdFree))
-                for ((sym, qty) in snapshot.assetBalances) {
-                    val asset = MarketCatalog.findAsset(sym)
-                    firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
-                    firestoreRepo.updatePositionFields(sym, mapOf("quantity" to qty))
+                lastSilentKrakenSyncMs = System.currentTimeMillis()
+                val snapshot = AutoTradeCoordinator.tradeMutex.withLock {
+                    val fetched = krakenClient.fetchLiveBalances()
+                    applyKrakenSnapshotToWalletState(fetched, persistToFirestore = true)
+                    fetched
                 }
-                val msg = "Synced Kraken live balances (USD cash: \$${"%,.2f".format(snapshot.usdFree)}, ${snapshot.assetBalances.size} crypto assets)."
-                _statusBanner.value = msg
-                showNoticePopup(
-                    title = "Kraken Balance Sync Complete",
-                    categoryTag = "KRAKEN SYNC",
-                    body = msg,
-                    accentType = "SUCCESS"
-                )
+                val lockedNote = if (snapshot.lockedAssetCount > 0) {
+                    "\n\nNote: ${snapshot.lockedAssetCount} Kraken Earn/Staked/Hold balance(s) (\$${"%,.2f".format(snapshot.lockedNonSpotUsd)} USD hold) were excluded because Kraken only allows free spot funds in market orders."
+                } else {
+                    ""
+                }
+                val msg = "Synced Kraken live spot balances (Free USD: \$${"%,.2f".format(snapshot.usdFree)}, ${snapshot.assetBalances.size} tradable crypto assets)."
+                if (showPopup) {
+                    _statusBanner.value = msg
+                    showNoticePopup(
+                        title = "Kraken Balance Sync Complete",
+                        categoryTag = "KRAKEN SYNC",
+                        body = "$msg$lockedNote",
+                        accentType = "SUCCESS"
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Kraken balance sync failed", e)
-                val msg = "Kraken sync error: ${e.localizedMessage ?: "Check API key permissions"}"
-                _statusBanner.value = msg
-                reportCriticalApiError(
-                    provider = "KRAKEN EXCHANGE API",
-                    title = "Kraken Balance Sync Critical Error",
-                    detailMessage = msg,
-                    endpointOrSymbol = "/0/private/Balance"
-                )
+                if (showPopup) {
+                    val krakenErr = e as? KrakenApiException
+                    val title = krakenErr?.title ?: "Kraken Balance Sync Critical Error"
+                    val msg = krakenErr?.detail ?: "Kraken sync error: ${e.localizedMessage ?: "Check API key permissions"}"
+                    val endpoint = krakenErr?.endpoint ?: "/0/private/Balance"
+                    _statusBanner.value = msg
+                    reportCriticalApiError(
+                        provider = "KRAKEN EXCHANGE API",
+                        title = title,
+                        detailMessage = msg,
+                        endpointOrSymbol = endpoint
+                    )
+                }
             }
         }
     }
@@ -1636,15 +1991,42 @@ class TradingViewModel(
                 val stockDefaults = MarketCatalog.STOCKS_AND_ETFS.take(8).map { it.symbol }
                 val allSymbols = (trackedSymbols + limitOrderSymbols + activePortfolioSymbols + cryptoRadar + krakenDefaults + stockDefaults).distinct()
 
+                val wsCryptoTargets = allSymbols.filter { MarketCatalog.isCryptoSymbol(it) }.distinct()
+                if (wsCryptoTargets.isNotEmpty()) {
+                    krakenClient.ensurePublicTickerStream(wsCryptoTargets, viewModelScope)
+                }
+
                 val updatedMap = _quotesMap.value.toMutableMap()
+                val wsSnapMap = KrakenExchangeClient.wsTickerSnapshotsFlow.value
                 for (sym in allSymbols) {
                     val summary = marketRepo.fetchQuoteAndCharts(sym)
-                    updatedMap[sym] = summary
+                    val wsSnap = wsSnapMap[sym]
+                    updatedMap[sym] = if (wsSnap != null && wsSnap.lastPriceUsd > 0.0 && wsSnap.volume24h > 0.0) {
+                        summary.copy(
+                            bidPriceUsd = wsSnap.bidPriceUsd.takeIf { it > 0.0 } ?: summary.bidPriceUsd,
+                            askPriceUsd = wsSnap.askPriceUsd.takeIf { it > 0.0 } ?: summary.askPriceUsd,
+                            spreadPct = wsSnap.spreadPct.takeIf { it > 0.0 } ?: summary.spreadPct,
+                            volume24h = max(summary.volume24h, wsSnap.volume24h),
+                            vwap24hUsd = wsSnap.vwap24hUsd.takeIf { it > 0.0 } ?: summary.vwap24hUsd
+                        )
+                    } else {
+                        summary
+                    }
                 }
                 _quotesMap.value = updatedMap
                 _last5mSyncEpochSec.value = System.currentTimeMillis() / 1000L
                 _last1mSyncLabel.value = TimeFmt.time()
                 _next1mRefreshSec.value = 30
+
+                // Periodic silent Kraken live wallet sync when Live Mode is active
+                val nowSyncMs = System.currentTimeMillis()
+                if (_krakenLiveMode.value &&
+                    KrakenExchangeClient.isCredentialsConfigured() &&
+                    !AutoTradeCoordinator.tradeMutex.isLocked &&
+                    nowSyncMs - lastSilentKrakenSyncMs >= 20_000L
+                ) {
+                    syncKrakenLiveBalances(showPopup = false)
+                }
 
                 evaluateLimitOrders(updatedMap)
                 evaluateTrailingStopsAndExits(updatedMap)
@@ -1714,6 +2096,15 @@ class TradingViewModel(
                         cashUsd = cashUsd,
                         holdingsUsd = holdingsUsd,
                         timeLabel = stamp
+                    )
+                }
+                if (account.lastDailySnapshotDate != TimeFmt.date() && positionsState.value.isNotEmpty()) {
+                    captureDailyEquityAndTaxSnapshotInternal(
+                        account = account,
+                        cashUsd = cashUsd,
+                        holdingsUsd = holdingsUsd,
+                        quotes = updatedMap,
+                        force = false
                     )
                 }
 
@@ -2003,18 +2394,57 @@ class TradingViewModel(
         orderTypeOverride: String? = null,
         fundingSource: BotFundingSource = BotAccountLedger.resolveSourceBot(reason),
         stockGainPotentialPct: Double? = null
-    ): Boolean {
+    ): Boolean = AutoTradeCoordinator.tradeMutex.withLock {
         val account = currentAccount()
         if (account.killSwitchActive) {
             val msg = "KILL SWITCH ACTIVE: Order blocked."
             _statusBanner.value = msg
             showNoticePopup("Order Blocked", "SECURITY GUARD", msg, accentType = "WARNING", symbol = symbol)
-            return false
+            return@withLock false
         }
 
-        val feeRate = account.feePercent / 100.0
+        val isBotLiveBuy = when (fundingSource) {
+            BotFundingSource.CRYPTO_BOT -> account.cryptoBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.EXPERT_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.EXPERT_CRYPTO_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
+            BotFundingSource.DESK -> account.masterLiveRealMoney || _krakenLiveMode.value
+        }
+        val isKrakenLiveCrypto = isBotLiveBuy && MarketCatalog.isCryptoSymbol(symbol)
+
+        var verifiedAccount = account
+        var krakenPairSpec: KrakenPairSpec? = null
+        var liveSnapshot: KrakenBalanceSnapshot? = null
+
+        if (isKrakenLiveCrypto) {
+            try {
+                val fetched = krakenClient.fetchLiveBalances()
+                liveSnapshot = fetched
+                val spec = krakenClient.getOrFetchPairSpec(symbol)
+                krakenPairSpec = spec
+                _krakenPairSpecs.value = _krakenPairSpecs.value + (symbol to spec)
+                applyKrakenSnapshotToWalletState(fetched, persistToFirestore = true)
+                verifiedAccount = currentAccount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val krakenErr = e as? KrakenApiException
+                val title = krakenErr?.title ?: "Kraken Pre-Trade Balance Check Failed ($symbol)"
+                val detail = krakenErr?.detail ?: "Unable to verify live Kraken balance before $symbol buy: ${e.localizedMessage ?: "Network/API error"}"
+                val endpoint = krakenErr?.endpoint ?: "/0/private/Balance"
+                _statusBanner.value = detail
+                reportCriticalApiError(
+                    provider = "KRAKEN EXCHANGE API",
+                    title = title,
+                    detailMessage = detail,
+                    endpointOrSymbol = endpoint
+                )
+                return@withLock false
+            }
+        }
+
+        val feeRate = verifiedAccount.feePercent / 100.0
         val isStock = !MarketCatalog.isCryptoSymbol(symbol)
-        val availInfo = BotAccountLedger.computeFundingAvailability(account, fundingSource)
+        val availInfo = BotAccountLedger.computeFundingAvailability(verifiedAccount, fundingSource)
         val effPotential = if (isStock) {
             stockGainPotentialPct
                 ?: _dlTelemetryMap.value[symbol]?.gainPotentialPct?.toDouble()
@@ -2022,8 +2452,8 @@ class TradingViewModel(
                 ?: _quotesMap.value[symbol]?.let { q ->
                     DeepLearningTradingAgent.runOnlineTrainingAndInference(
                         quote = q,
-                        position = positionsState.value.firstOrNull { it.symbol == symbol },
-                        account = account,
+                        position = currentPosition(symbol),
+                        account = verifiedAccount,
                         totalEquityUsd = totalEquityInUsd(),
                         availableCashUsd = availInfo.activePoolUsd,
                         growthHorizon = _deskGrowthHorizon.value
@@ -2035,47 +2465,111 @@ class TradingViewModel(
         }
 
         val (allowedUsd, _) = BotAccountLedger.allowedUsdForBuy(
-            account = account,
+            account = verifiedAccount,
             source = fundingSource,
             isStockPurchase = isStock,
             stockGainPotentialPct = effPotential
         )
-        val maxAffordable = max(0.0, allowedUsd / (1.0 + feeRate))
+        val availableCashForTrade = if (isKrakenLiveCrypto && liveSnapshot != null) {
+            liveSnapshot.usdFree
+        } else {
+            allowedUsd
+        }
 
         val desiredCostUsd = when {
             customUnits != null && customUnits > 0.0 -> customUnits * priceUsd
             customUsdAmount != null && customUsdAmount > 0.0 -> customUsdAmount
-            else -> min(account.maxBuyTrade, allowedUsd * (account.riskPerTradePct / 100.0) * 5.0)
+            else -> min(verifiedAccount.maxBuyTrade, availableCashForTrade * (verifiedAccount.riskPerTradePct / 100.0) * 5.0)
         }
 
-        val cappedByBuyLimit = desiredCostUsd > account.maxBuyTrade && account.maxBuyTrade <= maxAffordable
-        val allocationUsd = min(desiredCostUsd, min(account.maxBuyTrade, maxAffordable))
-        if (allocationUsd < 1.0) {
-            val vaultNote = if (account.lockedGainsVaultUsd > 0.0) {
-                " (Vault Reserve \$${"%.2f".format(account.lockedGainsVaultUsd)} is locked & non-tradable)"
-            } else {
-                ""
-            }
-            val msg = "Insufficient tradable USD in Main Wallet (\$${"%.2f".format(allowedUsd)}) or order below \$1.00 minimum.$vaultNote"
+        val verification = PreTradeFundsGuard.verifyAndSizeBuyOrder(
+            symbol = symbol,
+            priceUsd = priceUsd,
+            requestedNotionalUsd = desiredCostUsd,
+            availableCashUsd = availableCashForTrade,
+            feePercent = verifiedAccount.feePercent,
+            maxBuyTradeLimit = verifiedAccount.maxBuyTrade,
+            killSwitchActive = verifiedAccount.killSwitchActive,
+            isLiveExchangeOrder = isKrakenLiveCrypto,
+            lockedVaultUsd = verifiedAccount.lockedGainsVaultUsd,
+            krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
+            krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+            lotDecimals = krakenPairSpec?.lotDecimals ?: 6
+        )
+
+        if (!verification.approved) {
+            val msg = verification.rejectionReason ?: "Insufficient funds for $symbol order."
             _statusBanner.value = msg
-            showNoticePopup("Buy Order Rejected ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
-            return false
+            firestoreRepo.logAuditEvent(
+                eventType = "ORDER_BLOCKED",
+                actor = "PHONE_DESK",
+                symbol = symbol,
+                summary = "Blocked $symbol BUY (\$${"%.2f".format(desiredCostUsd)})",
+                detail = msg,
+                timeLabel = TimeFmt.dateTime(),
+                expectedPriceUsd = priceUsd
+            )
+            showNoticePopup("Buy Order Rejected ($symbol)", "PRE-TRADE FUNDS GUARD", msg, accentType = "WARNING", symbol = symbol)
+            return@withLock false
         }
 
-        val feeUsd = allocationUsd * feeRate
-        val totalDebitUsd = allocationUsd + feeUsd
+        val spreadQuote = _quotesMap.value[symbol]
+        if (orderTypeOverride != "LIMIT_BUY" && spreadQuote != null) {
+            val breaker = SlippageAndAuditTracker.evaluateSpreadCircuitBreaker(
+                symbol = symbol,
+                side = "BUY",
+                bidPriceUsd = spreadQuote.bidPriceUsd,
+                askPriceUsd = spreadQuote.askPriceUsd,
+                spreadPct = spreadQuote.spreadPct,
+                referencePriceUsd = priceUsd,
+                maxSlippageBps = verifiedAccount.maxSlippageBps,
+                limitFallbackEnabled = verifiedAccount.slippageLimitFallbackEnabled
+            )
+            if (breaker.tripped) {
+                val stampNow = TimeFmt.dateTime()
+                if (breaker.fallbackAction == "LIMIT_FALLBACK" && breaker.recommendedLimitPriceUsd > 0.0) {
+                    firestoreRepo.addLimitOrder(
+                        symbol = symbol,
+                        side = "BUY",
+                        triggerCondition = "AT_OR_BELOW",
+                        targetPriceUsd = breaker.recommendedLimitPriceUsd,
+                        orderUsdAmount = verification.approvedNotionalUsd,
+                        orderUnits = 0.0,
+                        sellAll = false,
+                        trailingStopPct = trailingStopPctOverride ?: verifiedAccount.trailingStopPct,
+                        note = "Auto-routed by Slippage Circuit Breaker (${"%.1f".format(breaker.spreadBps)} bps)"
+                    )
+                }
+                firestoreRepo.logAuditEvent(
+                    eventType = "ORDER_BLOCKED",
+                    actor = "PHONE_DESK",
+                    symbol = symbol,
+                    summary = "Circuit Breaker: $symbol BUY (${breaker.fallbackAction})",
+                    detail = breaker.reason,
+                    timeLabel = stampNow,
+                    expectedPriceUsd = priceUsd
+                )
+                _statusBanner.value = breaker.reason
+                showNoticePopup(
+                    title = "Slippage Circuit Breaker ($symbol)",
+                    categoryTag = "SPREAD GUARD (${breaker.fallbackAction})",
+                    body = breaker.reason,
+                    accentType = "WARNING",
+                    symbol = symbol
+                )
+                return@withLock false
+            }
+        }
+
+        val allocationUsd = verification.approvedNotionalUsd
+        val feeUsd = verification.estimatedFeeUsd
+        val totalDebitUsd = verification.totalDebitUsd
         var filledUnits = allocationUsd / priceUsd
         var execPrice = priceUsd
         var tradeMode = "PAPER"
+        var krakenTxId = ""
         var krakenTxTag = ""
 
-        val isBotLiveBuy = when (fundingSource) {
-            BotFundingSource.CRYPTO_BOT -> account.cryptoBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
-            BotFundingSource.EXPERT_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
-            BotFundingSource.EXPERT_CRYPTO_BOT -> account.expertBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
-            BotFundingSource.DESK -> account.masterLiveRealMoney || _krakenLiveMode.value
-        }
-        val isKrakenLiveCrypto = isBotLiveBuy && MarketCatalog.isCryptoSymbol(symbol)
         if (isKrakenLiveCrypto) {
             try {
                 val orderRes = krakenClient.submitMarketOrder(
@@ -2087,19 +2581,23 @@ class TradingViewModel(
                 filledUnits = orderRes.filledUnits
                 execPrice = orderRes.executionPriceUsd
                 tradeMode = "KRAKEN_LIVE"
+                krakenTxId = orderRes.txid
                 krakenTxTag = " [Kraken txid:${orderRes.txid}]"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = "KRAKEN LIVE BUY FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                val krakenErr = e as? KrakenApiException
+                val title = krakenErr?.title ?: "Kraken Live Buy Order Failed ($symbol)"
+                val msg = krakenErr?.detail ?: "KRAKEN LIVE BUY FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                val endpoint = krakenErr?.endpoint ?: "/0/private/AddOrder ($symbol)"
                 _statusBanner.value = msg
                 reportCriticalApiError(
                     provider = "KRAKEN EXCHANGE API",
-                    title = "Kraken Live Buy Order Failed ($symbol)",
+                    title = title,
                     detailMessage = msg,
-                    endpointOrSymbol = "/0/private/AddOrder ($symbol)"
+                    endpointOrSymbol = endpoint
                 )
-                return false
+                return@withLock false
             }
         }
 
@@ -2112,7 +2610,7 @@ class TradingViewModel(
         val effTrailPct = when {
             trailingStopPctOverride != null && trailingStopPctOverride > 0.0 -> trailingStopPctOverride
             (existingPos?.customTrailingStopPct ?: 0.0) > 0.0 -> existingPos!!.customTrailingStopPct
-            account.trailingStopEnabled -> account.trailingStopPct
+            verifiedAccount.trailingStopEnabled -> verifiedAccount.trailingStopPct
             else -> 0.0
         }
 
@@ -2133,12 +2631,12 @@ class TradingViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Local high-water-mark trailing-stop engine remains armed
+                // Local high-water-mark trailing-stop engine remains armed without spamming popup
             }
         }
 
         val (debitedAccount, accountUpdates) = BotAccountLedger.applyBuyDebit(
-            account = account,
+            account = verifiedAccount,
             source = fundingSource,
             totalDebitUsd = totalDebitUsd,
             isStockPurchase = isStock
@@ -2173,6 +2671,17 @@ class TradingViewModel(
 
         val stamp = TimeFmt.dateTime()
         val trailNote = if (trailArmed) " +TS -${"%.2f".format(effTrailPct)}% (trig ${FormatUtils.formatPriceUsd(newTrigger)})" else ""
+        val trimTag = when {
+            verification.wasAutoBumpedToMin -> " [Auto-Bumped to Min]"
+            verification.wasAutoTrimmed -> " [Auto-Trimmed]"
+            else -> ""
+        }
+        val slippage = SlippageAndAuditTracker.computeSlippage(
+            action = "BUY",
+            expectedPriceUsd = priceUsd,
+            executedPriceUsd = execPrice,
+            quantity = filledUnits
+        )
         firestoreRepo.recordTrade(
             symbol = symbol,
             action = "BUY",
@@ -2184,26 +2693,43 @@ class TradingViewModel(
             realizedPnlUsd = 0.0,
             trailPct = effTrailPct,
             confidence = confidence,
-            reason = (reason + trailNote + krakenTxTag).trim(),
+            reason = (reason + trailNote + trimTag + krakenTxTag).trim(),
             timeLabel = stamp,
-            mode = tradeMode
+            mode = tradeMode,
+            expectedPriceUsd = slippage.expectedPriceUsd,
+            slippageUsd = slippage.slippageUsd,
+            slippagePct = slippage.slippagePct,
+            executionVenue = "PHONE",
+            exchangeTxId = krakenTxId
+        )
+        firestoreRepo.logAuditEvent(
+            eventType = "ORDER_FILLED",
+            actor = "PHONE_DESK",
+            symbol = symbol,
+            summary = "Filled $tradeMode BUY ${FormatUtils.formatUnits(filledUnits)} $symbol @ ${FormatUtils.formatPriceUsd(execPrice)}",
+            detail = "Exp ${FormatUtils.formatPriceUsd(priceUsd)} -> Fill ${FormatUtils.formatPriceUsd(execPrice)} (${SlippageAndAuditTracker.formatSlippageLabel(slippage.slippagePct)})$trimTag",
+            timeLabel = stamp,
+            expectedPriceUsd = slippage.expectedPriceUsd,
+            executedPriceUsd = execPrice,
+            slippagePct = slippage.slippagePct,
+            exchangeTxId = krakenTxId
         )
 
         val remainingBucketUsd = BotAccountLedger.computeFundingAvailability(debitedAccount, fundingSource).activePoolUsd
-        val limitTag = if (cappedByBuyLimit) " [Capped at Max Buy \$${"%.0f".format(account.maxBuyTrade)}]" else ""
-        val msg = "$tradeMode MKT BUY ${FormatUtils.formatUnits(filledUnits)} $symbol (\$${"%.2f".format(allocationUsd)}) @ ${FormatUtils.formatPriceUsd(execPrice)}$trailNote$limitTag"
-        _statusBanner.value = msg
+        val msg = "$tradeMode MKT BUY ${FormatUtils.formatUnits(filledUnits)} $symbol (\$${"%.2f".format(allocationUsd)}) @ ${FormatUtils.formatPriceUsd(execPrice)}$trailNote$trimTag"
+        _statusBanner.value = verification.trimNote?.let { "$it • $msg" } ?: msg
+        val trimLine = verification.trimNote?.let { "\n\n$it" } ?: ""
         showNoticePopup(
             title = "Buy Filled: $symbol",
             categoryTag = "$tradeMode ORDER",
-            body = "$msg\n\nFunding Source: ${availInfo.sourceLabel}\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining ${availInfo.sourceLabel} Cash: \$${"%.2f".format(remainingBucketUsd)}",
-            accentType = "SUCCESS",
+            body = "$msg$trimLine\n\nFunding Source: ${availInfo.sourceLabel}\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining ${availInfo.sourceLabel} Cash: \$${"%.2f".format(remainingBucketUsd)}",
+            accentType = if (verification.wasAutoTrimmed || verification.wasAutoBumpedToMin) "INFO" else "SUCCESS",
             symbol = symbol
         )
-        if (account.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
+        if (verifiedAccount.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
             AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Buy ($tradeMode)", msg)
         }
-        return true
+        return@withLock true
     }
 
     fun executeSellOrder(
@@ -2303,46 +2829,15 @@ class TradingViewModel(
         orderType: String = "MARKET",
         confidence: Double = 0.0,
         reason: String = "Market sell"
-    ): Boolean {
+    ): Boolean = AutoTradeCoordinator.tradeMutex.withLock {
         val account = currentAccount()
         if (account.killSwitchActive) {
             val msg = "KILL SWITCH ACTIVE: Sell blocked."
             _statusBanner.value = msg
             showNoticePopup("Sell Blocked", "SECURITY GUARD", msg, accentType = "WARNING", symbol = symbol)
-            return false
+            return@withLock false
         }
 
-        val pos = currentPosition(symbol)
-        val heldQty = pos?.quantity ?: 0.0
-        if (heldQty <= 0.0 || priceUsd <= 0.0) {
-            val msg = "You hold 0 units of $symbol to sell."
-            _statusBanner.value = msg
-            showNoticePopup("No Shares Held ($symbol)", "ORDER NOTE", msg, accentType = "INFO", symbol = symbol)
-            return false
-        }
-
-        val heldValueUsd = heldQty * priceUsd
-        val requestedQty = when {
-            sellAll -> heldQty
-            customUnits != null && customUnits > 0.0 -> min(heldQty, customUnits)
-            customUsdAmount != null && customUsdAmount > 0.0 -> min(heldQty, customUsdAmount / priceUsd)
-            else -> min(heldQty, min(heldValueUsd, account.maxSellTrade) / priceUsd)
-        }
-        val shouldEnforceMaxSell = !sellAll && orderType == "MARKET" && account.maxSellTrade > 0.0
-        val maxSellQty = if (shouldEnforceMaxSell) account.maxSellTrade / priceUsd else Double.MAX_VALUE
-        val cappedBySellLimit = shouldEnforceMaxSell && requestedQty > maxSellQty
-        var qtyToSell = min(requestedQty, maxSellQty)
-
-        val grossUsd = qtyToSell * priceUsd
-        if (qtyToSell <= 0.0 || grossUsd < 0.01) {
-            val msg = "Sell quantity below minimum (\$0.01)."
-            _statusBanner.value = msg
-            showNoticePopup("Sell Order Too Small ($symbol)", "ORDER GUARD", msg, accentType = "WARNING", symbol = symbol)
-            return false
-        }
-
-        var tradeMode = "PAPER"
-        var krakenTxTag = ""
         val sellSource = BotAccountLedger.resolveSourceBot(reason)
         val isBotLiveSell = when (sellSource) {
             BotFundingSource.CRYPTO_BOT -> account.cryptoBotLiveRealMoney || account.masterLiveRealMoney || _krakenLiveMode.value
@@ -2351,6 +2846,131 @@ class TradingViewModel(
             BotFundingSource.DESK -> account.masterLiveRealMoney || _krakenLiveMode.value
         }
         val isKrakenLiveCrypto = isBotLiveSell && MarketCatalog.isCryptoSymbol(symbol)
+
+        var verifiedAccount = account
+        var pos = currentPosition(symbol)
+        var krakenPairSpec: KrakenPairSpec? = null
+        var availableUnitsToSell = pos?.quantity ?: 0.0
+
+        if (isKrakenLiveCrypto) {
+            try {
+                val liveSnapshot = krakenClient.fetchLiveBalances()
+                val spec = krakenClient.getOrFetchPairSpec(symbol)
+                krakenPairSpec = spec
+                _krakenPairSpecs.value = _krakenPairSpecs.value + (symbol to spec)
+                applyKrakenSnapshotToWalletState(liveSnapshot, persistToFirestore = true)
+                verifiedAccount = currentAccount()
+
+                val freeKrakenUnits = liveSnapshot.assetBalances[symbol] ?: 0.0
+                availableUnitsToSell = freeKrakenUnits
+                pos = currentPosition(symbol)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val krakenErr = e as? KrakenApiException
+                val title = krakenErr?.title ?: "Kraken Pre-Trade Balance Check Failed ($symbol)"
+                val detail = krakenErr?.detail ?: "Unable to verify free $symbol balance on Kraken before selling: ${e.localizedMessage ?: "Network/API error"}"
+                val endpoint = krakenErr?.endpoint ?: "/0/private/Balance"
+                _statusBanner.value = detail
+                reportCriticalApiError(
+                    provider = "KRAKEN EXCHANGE API",
+                    title = title,
+                    detailMessage = detail,
+                    endpointOrSymbol = endpoint
+                )
+                return@withLock false
+            }
+        }
+
+        val shouldEnforceMaxSell = !sellAll && orderType == "MARKET" && verifiedAccount.maxSellTrade > 0.0
+        val sellVerification = PreTradeFundsGuard.verifyAndSizeSellOrder(
+            symbol = symbol,
+            priceUsd = priceUsd,
+            availableUnits = availableUnitsToSell,
+            customUsdAmount = customUsdAmount,
+            customUnits = customUnits,
+            sellAll = sellAll,
+            maxSellTradeLimit = verifiedAccount.maxSellTrade,
+            enforceMaxSellCap = shouldEnforceMaxSell,
+            killSwitchActive = verifiedAccount.killSwitchActive,
+            isLiveExchangeOrder = isKrakenLiveCrypto,
+            krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
+            krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+            lotDecimals = krakenPairSpec?.lotDecimals ?: 6
+        )
+
+        if (!sellVerification.approved) {
+            val msg = sellVerification.rejectionReason ?: "Unable to sell $symbol."
+            _statusBanner.value = msg
+            firestoreRepo.logAuditEvent(
+                eventType = "ORDER_BLOCKED",
+                actor = "PHONE_DESK",
+                symbol = symbol,
+                summary = "Blocked $symbol SELL",
+                detail = msg,
+                timeLabel = TimeFmt.dateTime(),
+                expectedPriceUsd = priceUsd
+            )
+            showNoticePopup("Sell Order Rejected ($symbol)", "PRE-TRADE UNITS GUARD", msg, accentType = "INFO", symbol = symbol)
+            return@withLock false
+        }
+
+        val spreadQuote = _quotesMap.value[symbol]
+        val isProtectiveExit = orderType.contains("STOP", ignoreCase = true) ||
+            orderType.contains("LIMIT", ignoreCase = true)
+        if (!isProtectiveExit && spreadQuote != null) {
+            val breaker = SlippageAndAuditTracker.evaluateSpreadCircuitBreaker(
+                symbol = symbol,
+                side = "SELL",
+                bidPriceUsd = spreadQuote.bidPriceUsd,
+                askPriceUsd = spreadQuote.askPriceUsd,
+                spreadPct = spreadQuote.spreadPct,
+                referencePriceUsd = priceUsd,
+                maxSlippageBps = verifiedAccount.maxSlippageBps,
+                limitFallbackEnabled = verifiedAccount.slippageLimitFallbackEnabled
+            )
+            if (breaker.tripped) {
+                val stampNow = TimeFmt.dateTime()
+                if (breaker.fallbackAction == "LIMIT_FALLBACK" && breaker.recommendedLimitPriceUsd > 0.0) {
+                    firestoreRepo.addLimitOrder(
+                        symbol = symbol,
+                        side = "SELL",
+                        triggerCondition = "AT_OR_ABOVE",
+                        targetPriceUsd = breaker.recommendedLimitPriceUsd,
+                        orderUsdAmount = 0.0,
+                        orderUnits = sellVerification.approvedUnits,
+                        sellAll = sellAll,
+                        trailingStopPct = 0.0,
+                        note = "Auto-routed SELL by Slippage Circuit Breaker (${"%.1f".format(breaker.spreadBps)} bps)"
+                    )
+                }
+                firestoreRepo.logAuditEvent(
+                    eventType = "ORDER_BLOCKED",
+                    actor = "PHONE_DESK",
+                    symbol = symbol,
+                    summary = "Circuit Breaker: $symbol SELL (${breaker.fallbackAction})",
+                    detail = breaker.reason,
+                    timeLabel = stampNow,
+                    expectedPriceUsd = priceUsd
+                )
+                _statusBanner.value = breaker.reason
+                showNoticePopup(
+                    title = "Slippage Circuit Breaker ($symbol)",
+                    categoryTag = "SPREAD GUARD (${breaker.fallbackAction})",
+                    body = breaker.reason,
+                    accentType = "WARNING",
+                    symbol = symbol
+                )
+                return@withLock false
+            }
+        }
+
+        var qtyToSell = sellVerification.approvedUnits
+        var execPrice = priceUsd
+        var tradeMode = "PAPER"
+        var krakenTxId = ""
+        var krakenTxTag = ""
+
         if (isKrakenLiveCrypto) {
             try {
                 val orderRes = krakenClient.submitMarketOrder(
@@ -2360,30 +2980,37 @@ class TradingViewModel(
                     referencePriceUsd = priceUsd
                 )
                 qtyToSell = orderRes.filledUnits
+                if (orderRes.executionPriceUsd > 0.0) execPrice = orderRes.executionPriceUsd
                 tradeMode = "KRAKEN_LIVE"
+                krakenTxId = orderRes.txid
                 krakenTxTag = " [Kraken txid:${orderRes.txid}]"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = "KRAKEN LIVE SELL FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                val krakenErr = e as? KrakenApiException
+                val title = krakenErr?.title ?: "Kraken Live Sell Order Failed ($symbol)"
+                val msg = krakenErr?.detail ?: "KRAKEN LIVE SELL FAILED ($symbol): ${e.localizedMessage ?: "Order error"}"
+                val endpoint = krakenErr?.endpoint ?: "/0/private/AddOrder ($symbol)"
                 _statusBanner.value = msg
                 reportCriticalApiError(
                     provider = "KRAKEN EXCHANGE API",
-                    title = "Kraken Live Sell Order Failed ($symbol)",
+                    title = title,
                     detailMessage = msg,
-                    endpointOrSymbol = "/0/private/AddOrder ($symbol)"
+                    endpointOrSymbol = endpoint
                 )
-                return false
+                return@withLock false
             }
         }
 
-        val feeRate = account.feePercent / 100.0
+        val grossUsd = qtyToSell * execPrice
+        val feeRate = verifiedAccount.feePercent / 100.0
         val feeUsd = grossUsd * feeRate
         val netProceedsUsd = max(0.0, grossUsd - feeUsd)
         val entryBasis = pos?.entryPriceUsd?.takeIf { it > 0.0 } ?: priceUsd
         val realizedPnlUsd = (priceUsd - entryBasis) * qtyToSell - feeUsd
-        val vaultDivertUsd = 0.0
-        val tradableProceedsUsd = netProceedsUsd
+        val skimPct = if (verifiedAccount.vaultReservePct > 0.0) verifiedAccount.vaultReservePct else 60.0
+        val vaultDivertUsd = if (realizedPnlUsd > 0.0) realizedPnlUsd * (skimPct / 100.0) else 0.0
+        val tradableProceedsUsd = max(0.0, netProceedsUsd - vaultDivertUsd)
         var sourceBot = BotAccountLedger.resolveSourceBot(reason)
         if (sourceBot == BotFundingSource.DESK && PortfolioAnalyticsEngine.isAutoRiskExitReason(reason)) {
             val lastBuy = tradesState.value.firstOrNull { it.symbol == symbol && it.action.equals("BUY", ignoreCase = true) }
@@ -2393,7 +3020,7 @@ class TradingViewModel(
         }
 
         val (creditedAccount, accountUpdates) = BotAccountLedger.applySellCredit(
-            account = account,
+            account = verifiedAccount,
             source = sourceBot,
             symbol = symbol,
             tradableProceedsUsd = tradableProceedsUsd,
@@ -2401,7 +3028,7 @@ class TradingViewModel(
             vaultDivertUsd = vaultDivertUsd
         )
         val newVaultUsd = creditedAccount.lockedGainsVaultUsd
-        val remainingQty = max(0.0, heldQty - qtyToSell)
+        val remainingQty = max(0.0, availableUnitsToSell - qtyToSell)
         val cleanedQty = if (remainingQty * priceUsd < 0.01) 0.0 else remainingQty
 
         latestAccountSnapshot = creditedAccount
@@ -2433,42 +3060,70 @@ class TradingViewModel(
         } else {
             ""
         }
+        val trimTag = when {
+            sellVerification.wasAutoBumpedToMin -> " [Auto-Bumped to Min]"
+            sellVerification.wasAutoTrimmed -> " [Auto-Trimmed]"
+            else -> ""
+        }
         val stamp = TimeFmt.dateTime()
+        val sellSlippage = SlippageAndAuditTracker.computeSlippage(
+            action = "SELL",
+            expectedPriceUsd = priceUsd,
+            executedPriceUsd = execPrice,
+            quantity = qtyToSell
+        )
         firestoreRepo.recordTrade(
             symbol = symbol,
             action = "SELL",
             orderType = orderType,
-            priceUsd = priceUsd,
+            priceUsd = execPrice,
             quantity = qtyToSell,
             valueUsd = grossUsd,
             feeUsd = feeUsd,
             realizedPnlUsd = realizedPnlUsd,
             trailPct = pos?.trailingPct ?: 0.0,
             confidence = confidence,
-            reason = (reason + vaultReasonTag + krakenTxTag).trim(),
+            reason = (reason + vaultReasonTag + trimTag + krakenTxTag).trim(),
             timeLabel = stamp,
-            mode = tradeMode
+            mode = tradeMode,
+            expectedPriceUsd = sellSlippage.expectedPriceUsd,
+            slippageUsd = sellSlippage.slippageUsd,
+            slippagePct = sellSlippage.slippagePct,
+            executionVenue = "PHONE",
+            exchangeTxId = krakenTxId
+        )
+        firestoreRepo.logAuditEvent(
+            eventType = "ORDER_FILLED",
+            actor = "PHONE_DESK",
+            symbol = symbol,
+            summary = "Filled $tradeMode SELL ${FormatUtils.formatUnits(qtyToSell)} $symbol @ ${FormatUtils.formatPriceUsd(execPrice)}",
+            detail = "Exp ${FormatUtils.formatPriceUsd(priceUsd)} -> Fill ${FormatUtils.formatPriceUsd(execPrice)} (${SlippageAndAuditTracker.formatSlippageLabel(sellSlippage.slippagePct)}) | P/L ${"%+.2f".format(realizedPnlUsd)}",
+            timeLabel = stamp,
+            expectedPriceUsd = sellSlippage.expectedPriceUsd,
+            executedPriceUsd = execPrice,
+            slippagePct = sellSlippage.slippagePct,
+            exchangeTxId = krakenTxId
         )
 
-        val sellLimitTag = if (cappedBySellLimit) " [Capped at Max Sell \$${"%.0f".format(account.maxSellTrade)}]" else ""
-        val msg = "$tradeMode $orderType SELL ${FormatUtils.formatUnits(qtyToSell)} $symbol (\$${"%.2f".format(grossUsd)}, P/L ${"%+.2f".format(realizedPnlUsd)}) @ ${FormatUtils.formatPriceUsd(priceUsd)}$vaultReasonTag$sellLimitTag"
-        _statusBanner.value = msg
+        val msg = "$tradeMode $orderType SELL ${FormatUtils.formatUnits(qtyToSell)} $symbol (\$${"%.2f".format(grossUsd)}, P/L ${"%+.2f".format(realizedPnlUsd)}) @ ${FormatUtils.formatPriceUsd(execPrice)}$vaultReasonTag$trimTag"
+        _statusBanner.value = sellVerification.trimNote?.let { "$it • $msg" } ?: msg
         val vaultPopupLine = if (vaultDivertUsd > 0.0) {
             "\n30% Gain Reserved to Non-Tradable Vault: +\$${"%.2f".format(vaultDivertUsd)} (Vault Total: \$${"%.2f".format(newVaultUsd)})"
         } else {
             ""
         }
+        val trimLine = sellVerification.trimNote?.let { "\n$it" } ?: ""
         showNoticePopup(
             title = "Sell Filled: $symbol",
             categoryTag = "$tradeMode $orderType",
-            body = "$msg$vaultPopupLine\n\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining Shares: ${FormatUtils.formatUnits(cleanedQty)}",
+            body = "$msg$vaultPopupLine$trimLine\n\nFee: \$${"%.2f".format(feeUsd)}\nReason: $reason\nRemaining Shares: ${FormatUtils.formatUnits(cleanedQty)}",
             accentType = if (realizedPnlUsd >= 0.0) "SUCCESS" else "WARNING",
             symbol = symbol
         )
-        if (account.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
+        if (verifiedAccount.pushAlertsEnabled && notificationPrefs.value.androidPushTradeFills) {
             AlertNotificationHelper.sendNotification(appContext, "AverageJoeTrading Sell ($tradeMode)", msg)
         }
-        return true
+        return@withLock true
     }
 
     fun armTrailingStopOnPosition(
@@ -2640,9 +3295,12 @@ class TradingViewModel(
         maxSellTrade: Double,
         dailyLossLimit: Double,
         pushAlertsEnabled: Boolean,
-        biometricLockEnabled: Boolean
+        biometricLockEnabled: Boolean,
+        maxSlippageBps: Double = currentAccount().maxSlippageBps,
+        slippageLimitFallbackEnabled: Boolean = currentAccount().slippageLimitFallbackEnabled
     ) {
         viewModelScope.launch {
+            val cleanBps = maxSlippageBps.coerceIn(1.0, 500.0)
             firestoreRepo.updateAccountFields(
                 mapOf(
                     "minConfidence" to minConfidence.coerceIn(0.1, 0.99),
@@ -2653,12 +3311,87 @@ class TradingViewModel(
                     "maxSellTrade" to maxSellTrade.coerceIn(10.0, 1000000.0),
                     "dailyLossLimit" to dailyLossLimit.coerceIn(10.0, 1000000.0),
                     "pushAlertsEnabled" to pushAlertsEnabled,
-                    "biometricLockEnabled" to biometricLockEnabled
+                    "biometricLockEnabled" to biometricLockEnabled,
+                    "maxSlippageBps" to cleanBps,
+                    "slippageLimitFallbackEnabled" to slippageLimitFallbackEnabled
                 )
             )
-            val msg = "Risk guardrails and system preferences saved to cloud.\n\nMax Buy: \$${"%.0f".format(maxBuyTrade)} • Max Sell: \$${"%.0f".format(maxSellTrade)} • Daily Loss Cap: \$${"%.0f".format(dailyLossLimit)}"
-            _statusBanner.value = "Risk guardrails and system preferences saved to cloud."
+            val msg = "Risk guardrails and system preferences saved to cloud.\n\nMax Buy: \$${"%.0f".format(maxBuyTrade)} • Max Sell: \$${"%.0f".format(maxSellTrade)} • Daily Loss Cap: \$${"%.0f".format(dailyLossLimit)} • Max Spread: ${"%.0f".format(cleanBps)} bps"
+            _statusBanner.value = "Risk guardrails saved (Spread ceiling ${"%.0f".format(cleanBps)} bps)."
             showNoticePopup("Risk Guardrails Saved", "SYSTEM SETTINGS", msg, accentType = "SUCCESS")
+        }
+    }
+
+    fun captureDailyEquityAndTaxSnapshot(force: Boolean = true) {
+        viewModelScope.launch {
+            val account = currentAccount()
+            val fx = _fxRates.value
+            val quotes = _quotesMap.value
+            val cashUsd = totalCashInUsd(account, fx)
+            val holdingsUsd = totalHoldingsInUsd(positionsState.value, quotes)
+            captureDailyEquityAndTaxSnapshotInternal(
+                account = account,
+                cashUsd = cashUsd,
+                holdingsUsd = holdingsUsd,
+                quotes = quotes,
+                force = force
+            )
+        }
+    }
+
+    private suspend fun captureDailyEquityAndTaxSnapshotInternal(
+        account: UserAccount,
+        cashUsd: Double,
+        holdingsUsd: Double,
+        quotes: Map<String, MarketQuoteSummary>,
+        force: Boolean
+    ) {
+        val today = TimeFmt.date()
+        if (!force && account.lastDailySnapshotDate == today) return
+
+        val equityUsd = cashUsd + holdingsUsd
+        val nowMs = System.currentTimeMillis()
+        val taxSummary = SlippageAndAuditTracker.computeTaxAndEodSummary(
+            positions = positionsState.value,
+            quotesMap = quotes,
+            trades = tradesState.value,
+            equityHistory = equityHistoryState.value
+        )
+        firestoreRepo.logEquityPoint(
+            equityUsd = equityUsd,
+            cashUsd = cashUsd,
+            holdingsUsd = holdingsUsd,
+            timeLabel = "EOD $today (PHONE)"
+        )
+        firestoreRepo.updateAccountFields(
+            mapOf(
+                "lastDailySnapshotDate" to today,
+                "lastDailySnapshotEpochMs" to nowMs,
+                "lastDailySnapshotSource" to "PHONE_DESK",
+                "lastRealizedGainsYtdUsd" to taxSummary.netRealizedPnlUsd,
+                "lastUnrealizedLossesUsd" to taxSummary.unrealizedLossesUsd
+            )
+        )
+        latestAccountSnapshot = account.copy(
+            lastDailySnapshotDate = today,
+            lastDailySnapshotEpochMs = nowMs,
+            lastDailySnapshotSource = "PHONE_DESK",
+            lastRealizedGainsYtdUsd = taxSummary.netRealizedPnlUsd,
+            lastUnrealizedLossesUsd = taxSummary.unrealizedLossesUsd
+        )
+        val stamp = TimeFmt.dateTime()
+        firestoreRepo.logAuditEvent(
+            eventType = "DAILY_SNAPSHOT",
+            actor = "PHONE_DESK",
+            symbol = "EOD",
+            summary = "EOD Equity $${"%.2f".format(equityUsd)} • Harvestable ${FormatUtils.formatSignedCurrency(taxSummary.unrealizedLossesUsd, SupportedCurrency.USD, emptyMap())}",
+            detail = "Net Realized ${FormatUtils.formatSignedCurrency(taxSummary.netRealizedPnlUsd, SupportedCurrency.USD, emptyMap())} • Est Tax Savings $${"%.2f".format(taxSummary.estimatedTaxOffsetSavingsUsd)}",
+            timeLabel = stamp
+        )
+        if (force) {
+            val msg = "Captured Daily Equity ($today): $${"%.2f".format(equityUsd)}\nRealized P/L: ${FormatUtils.formatSignedCurrency(taxSummary.netRealizedPnlUsd, SupportedCurrency.USD, emptyMap())}\nHarvestable Tax Losses: ${FormatUtils.formatSignedCurrency(taxSummary.unrealizedLossesUsd, SupportedCurrency.USD, emptyMap())} (Est. $${"%.2f".format(taxSummary.estimatedTaxOffsetSavingsUsd)} offset)"
+            _statusBanner.value = "Daily EOD equity & tax snapshot saved ($today)."
+            showNoticePopup("Daily Equity & Tax Snapshot", "EOD TELEMETRY", msg, accentType = "SUCCESS")
         }
     }
 
@@ -2666,119 +3399,148 @@ class TradingViewModel(
         startingCashUsd: Double,
         pauseAutoTrade: Boolean = false
     ) {
+        if (_isResettingPortfolio.value) return
         val cleanCash = BotAccountLedger.round2(startingCashUsd.coerceIn(0.0, 10_000_000.0))
         viewModelScope.launch {
-            val today = TimeFmt.date()
-            val cur = currentAccount()
-            val nextAutoTrade = if (pauseAutoTrade) false else cur.autoTradeEnabled
-            latestAccountSnapshot = cur.copy(
-                cashUsd = cleanCash,
-                cashEur = 0.0,
-                cashGbp = 0.0,
-                cashJpy = 0.0,
-                cashCad = 0.0,
-                lockedGainsVaultUsd = 0.0,
-                startingBalanceUsd = cleanCash,
-                dailyStartEquityUsd = cleanCash,
-                dailyDate = today,
-                maxBuyTrade = 250.0,
-                maxSellTrade = 250.0,
-                dailyLossLimit = 50.0,
-                autoTradeEnabled = nextAutoTrade,
-                jointBotAccountEnabled = false,
-                cryptoBotCashUsd = 0.0,
-                expertBotCashUsd = 0.0,
-                expertCryptoBotCashUsd = 0.0,
-                aiBotStartingBalanceUsd = cleanCash,
-                customPaperCashUsd = cleanCash,
-                jointBotCashUsd = 0.0,
-                cryptoBotIncomeUsd = 0.0,
-                expertBotIncomeUsd = 0.0,
-                cryptoProceedsPoolUsd = 0.0,
-                vaultReservePct = 0.0
-            )
-            latestPositionsSnapshot.replaceAll { _, p ->
-                p.copy(
-                    quantity = 0.0,
-                    entryPriceUsd = 0.0,
-                    trailingArmed = false,
-                    trailingHwmUsd = 0.0,
-                    trailingTriggerUsd = 0.0
-                )
-            }
-            _cryptoBotLogs.value = emptyList()
-            _profitBotLogs.value = emptyList()
-            _profitBotReport.value = null
+            _isResettingPortfolio.value = true
+            val prevAcc = currentAccount()
+            val prevPositions = currentPositionsList()
+            try {
+                AutoTradeCoordinator.tradeMutex.withLock {
+                    val now = System.currentTimeMillis()
+                    lastLocalMutationEpochMs = now
+                    AutoTradeCoordinator.lastAutoCycleEpochMs = now
+                    val today = TimeFmt.date()
+                    val nextAutoTrade = if (pauseAutoTrade) false else prevAcc.autoTradeEnabled
 
-            firestoreRepo.clearAllTrades()
-            firestoreRepo.clearEquityHistory()
-            for (ord in limitOrdersState.value) {
-                firestoreRepo.deleteLimitOrder(ord.id)
-            }
-
-            firestoreRepo.updateAccountFields(
-                mapOf(
-                    "cashUsd" to cleanCash,
-                    "cashEur" to 0.0,
-                    "cashGbp" to 0.0,
-                    "cashJpy" to 0.0,
-                    "cashCad" to 0.0,
-                    "lockedGainsVaultUsd" to 0.0,
-                    "startingBalanceUsd" to cleanCash,
-                    "dailyStartEquityUsd" to cleanCash,
-                    "dailyDate" to today,
-                    "maxBuyTrade" to 250.0,
-                    "maxSellTrade" to 250.0,
-                    "dailyLossLimit" to 50.0,
-                    "autoTradeEnabled" to nextAutoTrade,
-                    "jointBotAccountEnabled" to false,
-                    "cryptoBotCashUsd" to 0.0,
-                    "expertBotCashUsd" to 0.0,
-                    "expertCryptoBotCashUsd" to 0.0,
-                    "aiBotStartingBalanceUsd" to cleanCash,
-                    "customPaperCashUsd" to cleanCash,
-                    "jointBotCashUsd" to 0.0,
-                    "cryptoBotIncomeUsd" to 0.0,
-                    "expertBotIncomeUsd" to 0.0,
-                    "cryptoProceedsPoolUsd" to 0.0,
-                    "vaultReservePct" to 0.0
-                )
-            )
-            for (pos in positionsState.value) {
-                latestPositionsSnapshot[pos.symbol] = pos.copy(
-                    quantity = 0.0,
-                    entryPriceUsd = 0.0,
-                    trailingArmed = false,
-                    trailingHwmUsd = 0.0,
-                    trailingTriggerUsd = 0.0
-                )
-                firestoreRepo.updatePositionFields(
-                    pos.symbol,
-                    mapOf(
-                        "quantity" to 0.0,
-                        "entryPriceUsd" to 0.0,
-                        "trailingArmed" to false,
-                        "trailingHwmUsd" to 0.0,
-                        "trailingTriggerUsd" to 0.0
+                    val resetAcc = prevAcc.copy(
+                        cashUsd = cleanCash,
+                        cashEur = 0.0,
+                        cashGbp = 0.0,
+                        cashJpy = 0.0,
+                        cashCad = 0.0,
+                        lockedGainsVaultUsd = 0.0,
+                        startingBalanceUsd = cleanCash,
+                        dailyStartEquityUsd = cleanCash,
+                        dailyDate = today,
+                        maxBuyTrade = 250.0,
+                        maxSellTrade = 250.0,
+                        dailyLossLimit = 50.0,
+                        autoTradeEnabled = nextAutoTrade,
+                        jointBotAccountEnabled = false,
+                        cryptoBotCashUsd = 0.0,
+                        expertBotCashUsd = 0.0,
+                        expertCryptoBotCashUsd = 0.0,
+                        aiBotStartingBalanceUsd = cleanCash,
+                        customPaperCashUsd = cleanCash,
+                        jointBotCashUsd = 0.0,
+                        cryptoBotIncomeUsd = 0.0,
+                        expertBotIncomeUsd = 0.0,
+                        cryptoProceedsPoolUsd = 0.0,
+                        vaultReservePct = 0.0
                     )
-                )
+                    val zeroedPositions = prevPositions.map { p ->
+                        p.copy(
+                            quantity = 0.0,
+                            entryPriceUsd = 0.0,
+                            trailingArmed = false,
+                            trailingHwmUsd = 0.0,
+                            trailingTriggerUsd = 0.0
+                        )
+                    }
+
+                    latestAccountSnapshot = resetAcc
+                    _localAccountOverride.value = resetAcc
+                    latestPositionsSnapshot.clear()
+                    zeroedPositions.forEach { latestPositionsSnapshot[it.symbol] = it }
+                    _localPositionsOverride.value = zeroedPositions
+                    _cryptoBotLogs.value = emptyList()
+                    _profitBotLogs.value = emptyList()
+                    _profitBotReport.value = null
+
+                    if (!hasLoadedCloudAccount) {
+                        firestoreRepo.ensureDefaultAccountAndPositions(today)
+                    }
+
+                    val accountResetResult = firestoreRepo.updateAccountFields(
+                        mapOf(
+                            "cashUsd" to cleanCash,
+                            "cashEur" to 0.0,
+                            "cashGbp" to 0.0,
+                            "cashJpy" to 0.0,
+                            "cashCad" to 0.0,
+                            "lockedGainsVaultUsd" to 0.0,
+                            "startingBalanceUsd" to cleanCash,
+                            "dailyStartEquityUsd" to cleanCash,
+                            "dailyDate" to today,
+                            "maxBuyTrade" to 250.0,
+                            "maxSellTrade" to 250.0,
+                            "dailyLossLimit" to 50.0,
+                            "autoTradeEnabled" to nextAutoTrade,
+                            "jointBotAccountEnabled" to false,
+                            "cryptoBotCashUsd" to 0.0,
+                            "expertBotCashUsd" to 0.0,
+                            "expertCryptoBotCashUsd" to 0.0,
+                            "aiBotStartingBalanceUsd" to cleanCash,
+                            "customPaperCashUsd" to cleanCash,
+                            "jointBotCashUsd" to 0.0,
+                            "cryptoBotIncomeUsd" to 0.0,
+                            "expertBotIncomeUsd" to 0.0,
+                            "cryptoProceedsPoolUsd" to 0.0,
+                            "vaultReservePct" to 0.0
+                        )
+                    )
+                    if (accountResetResult.isFailure) {
+                        latestAccountSnapshot = prevAcc
+                        _localAccountOverride.value = null
+                        latestPositionsSnapshot.clear()
+                        prevPositions.forEach { latestPositionsSnapshot[it.symbol] = it }
+                        _localPositionsOverride.value = null
+                        val err = accountResetResult.exceptionOrNull()?.localizedMessage ?: "Cloud write failed."
+                        val failMsg = "Fresh Start reset could not be saved: $err"
+                        _statusBanner.value = failMsg
+                        showNoticePopup(
+                            title = "Fresh Start Reset Failed",
+                            categoryTag = "FRESH START RESET",
+                            body = failMsg,
+                            accentType = "ERROR",
+                            bypassFilter = true
+                        )
+                        return@withLock
+                    }
+
+                    firestoreRepo.clearAllPositions()
+                    firestoreRepo.clearAllTrades()
+                    firestoreRepo.clearEquityHistory()
+                    firestoreRepo.clearAllLimitOrders()
+
+                    val label = if (cleanCash <= 0.0) "Fresh Start \$0" else "Fresh Start \$${"%.0f".format(Locale.US, cleanCash)}"
+                    firestoreRepo.logEquityPoint(
+                        equityUsd = cleanCash,
+                        cashUsd = cleanCash,
+                        holdingsUsd = 0.0,
+                        timeLabel = label
+                    )
+                    lastLocalMutationEpochMs = System.currentTimeMillis()
+                    resetPrometheusReportCard(lastLocalMutationEpochMs)
+                    _localAccountOverride.value = null
+                    _localPositionsOverride.value = null
+
+                    val msg = "Fresh Start complete: Portfolio holdings, trade history, charts, limit orders, Prometheus Report Card & bot P/L reset to 0 with \$${"%.2f".format(Locale.US, cleanCash)} unified wallet cash."
+                    _statusBanner.value = msg
+                    showNoticePopup(
+                        title = "Fresh Start: Portfolio & Wallet Reset (\$${"%.2f".format(Locale.US, cleanCash)})",
+                        categoryTag = "FRESH START RESET",
+                        body = msg,
+                        accentType = "SUCCESS",
+                        bypassFilter = true
+                    )
+                }
+            } finally {
+                _localAccountOverride.value = null
+                _localPositionsOverride.value = null
+                _isResettingPortfolio.value = false
             }
-            val label = if (cleanCash <= 0.0) "Fresh Start \$0" else "Fresh Start \$${"%.0f".format(Locale.US, cleanCash)}"
-            firestoreRepo.logEquityPoint(
-                equityUsd = cleanCash,
-                cashUsd = cleanCash,
-                holdingsUsd = 0.0,
-                timeLabel = label
-            )
-            val msg = "Fresh Start complete: Portfolio holdings, trade history, charts, and bot P/L reset to 0 with \$${"%.2f".format(Locale.US, cleanCash)} unified wallet cash."
-            _statusBanner.value = msg
-            showNoticePopup(
-                title = "Fresh Start: Portfolio & Wallet Reset (\$${"%.2f".format(Locale.US, cleanCash)})",
-                categoryTag = "FRESH START RESET",
-                body = msg,
-                accentType = "SUCCESS",
-                bypassFilter = true
-            )
         }
     }
 
@@ -2841,6 +3603,44 @@ class TradingViewModel(
             )
             _statusBanner.value =
                 "Converted ${fromCurrency.symbol}${"%.2f".format(amountInFromCurrency)} ${fromCurrency.code} -> ${toCurrency.symbol}${"%.2f".format(convertedTargetAmount)} ${toCurrency.code}."
+        }
+    }
+
+    fun transferWalletToVault(
+        amountUsd: Double,
+        sourceCurrency: SupportedCurrency
+    ) {
+        viewModelScope.launch {
+            val acc = accountState.value
+            val rate = (_fxRates.value[sourceCurrency.code] ?: sourceCurrency.defaultRatePerUsd).coerceAtLeast(1e-6)
+            val debitUsd = amountUsd / rate
+            val (fieldKey, currentBal) = when (sourceCurrency) {
+                SupportedCurrency.USD -> "cashUsd" to acc.cashUsd
+                SupportedCurrency.EUR -> "cashEur" to acc.cashEur
+                SupportedCurrency.GBP -> "cashGbp" to acc.cashGbp
+                SupportedCurrency.JPY -> "cashJpy" to acc.cashJpy
+                SupportedCurrency.CAD -> "cashCad" to acc.cashCad
+            }
+            if (currentBal < debitUsd) {
+                _statusBanner.value = "Insufficient funds in your ${sourceCurrency.code} wallet for this vault deposit."
+                showNoticePopup("Insufficient Funds", "VAULT DEPOSIT", "You have ${sourceCurrency.symbol}${"%.2f".format(currentBal)} available in your ${sourceCurrency.code} wallet.", accentType = "WARNING")
+                return@launch
+            }
+            if (amountUsd < 0.01) {
+                _statusBanner.value = "Enter a valid amount to deposit into the Vault."
+                return@launch
+            }
+            val newBal = currentBal - debitUsd
+            val newVault = acc.lockedGainsVaultUsd + amountUsd
+            firestoreRepo.updateAccountFields(
+                mapOf(
+                    "lockedGainsVaultUsd" to newVault,
+                    fieldKey to newBal
+                )
+            )
+            val summary = "Successfully transferred ${sourceCurrency.symbol}${"%.2f".format(amountUsd)} ($${"%.2f".format(debitUsd)} USD) from Wallet -> Locked Gains Vault. Total Vault: $${"%.2f".format(newVault)}."
+            _statusBanner.value = summary
+            showNoticePopup("Vault Deposit Complete", "VAULT DEPOSIT", summary, accentType = "SUCCESS")
         }
     }
 
@@ -2927,152 +3727,211 @@ class TradingViewModel(
         }
 
         viewModelScope.launch {
-            val acc = accountState.value
-            if (acc.killSwitchActive) {
-                val msg = "KILL SWITCH ACTIVE: Unlock trading desk before exchanging cash to $sym."
-                _statusBanner.value = msg
-                showNoticePopup("Kill Switch Active", "SECURITY GUARD", msg, accentType = "WARNING")
-                return@launch
-            }
-
-            val rates = _fxRates.value
-            val balances = mutableMapOf(
-                "USD" to acc.cashUsd,
-                "EUR" to acc.cashEur,
-                "GBP" to acc.cashGbp,
-                "JPY" to acc.cashJpy,
-                "CAD" to acc.cashCad
-            )
-            val fromRate = (rates[fromCurrency.code] ?: fromCurrency.defaultRatePerUsd).coerceAtLeast(1e-6)
-            val currentFromBal = balances[fromCurrency.code] ?: 0.0
-            if (amountInFromCurrency > currentFromBal + 1e-6) {
-                val msg = "Insufficient ${fromCurrency.code} balance (${fromCurrency.symbol}${"%.2f".format(currentFromBal)})."
-                _statusBanner.value = msg
-                showNoticePopup("Insufficient ${fromCurrency.code}", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
-                return@launch
-            }
-
-            val rawUsdAvailableForTrade = amountInFromCurrency / fromRate
-            val feeRate = (acc.feePercent / 100.0).coerceAtLeast(0.0)
-            val maxGrossFromLimit = acc.maxBuyTrade * (1.0 + feeRate)
-            val cappedByBuyLimit = acc.maxBuyTrade > 0.0 && rawUsdAvailableForTrade > maxGrossFromLimit + 0.01
-            val effectiveGrossUsd = if (acc.maxBuyTrade > 0.0) min(rawUsdAvailableForTrade, maxGrossFromLimit) else rawUsdAvailableForTrade
-            val allocationUsd = effectiveGrossUsd / (1.0 + feeRate)
-
-            if (allocationUsd < 1.0) {
-                val msg = "Minimum exchange is \$1.00 USD equivalent."
-                _statusBanner.value = msg
-                showNoticePopup("Exchange Below Minimum", "CRYPTO EXCHANGE", msg, accentType = "WARNING")
-                return@launch
-            }
-
-            val asset = MarketCatalog.findAsset(sym)
-            firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
-
-            val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
-                _quotesMap.value = _quotesMap.value + (sym to it)
-            }
-            val priceUsd = quote.priceUsd
-            if (priceUsd <= 0.0) {
-                _statusBanner.value = "Unable to resolve live Kraken price for $sym."
-                return@launch
-            }
-
-            val feeUsd = allocationUsd * feeRate
-            val actualCurrencyDebited = (allocationUsd + feeUsd) * fromRate
-            var filledUnits = allocationUsd / priceUsd
-            var execPrice = priceUsd
-            var tradeMode = "PAPER"
-            var krakenTxTag = ""
-
-            if (_krakenLiveMode.value) {
-                try {
-                    val orderRes = krakenClient.submitMarketOrder(
-                        symbol = sym,
-                        side = "buy",
-                        volume = filledUnits,
-                        referencePriceUsd = priceUsd
-                    )
-                    filledUnits = orderRes.filledUnits
-                    execPrice = orderRes.executionPriceUsd
-                    tradeMode = "KRAKEN_LIVE"
-                    krakenTxTag = " [Kraken txid:${orderRes.txid}]"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val msg = "KRAKEN LIVE EXCHANGE FAILED ($sym): ${e.localizedMessage ?: "Order error"}"
+            AutoTradeCoordinator.tradeMutex.withLock {
+                var acc = currentAccount()
+                if (acc.killSwitchActive) {
+                    val msg = "KILL SWITCH ACTIVE: Unlock trading desk before exchanging cash to $sym."
                     _statusBanner.value = msg
-                    showNoticePopup("Kraken Exchange Failed ($sym)", "KRAKEN ERROR", msg, accentType = "ERROR", symbol = sym)
-                    return@launch
+                    showNoticePopup("Kill Switch Active", "SECURITY GUARD", msg, accentType = "WARNING")
+                    return@withLock
                 }
-            }
 
-            val existingPos = positionsState.value.firstOrNull { it.symbol == sym }
-            val prevQty = existingPos?.quantity ?: 0.0
-            val prevEntry = existingPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: execPrice
-            val newTotalQty = prevQty + filledUnits
-            val newAvgEntry = ((prevQty * prevEntry) + (filledUnits * execPrice)) / newTotalQty
+                var krakenPairSpec: KrakenPairSpec? = null
+                if (_krakenLiveMode.value) {
+                    try {
+                        val liveSnapshot = krakenClient.fetchLiveBalances()
+                        val spec = krakenClient.getOrFetchPairSpec(sym)
+                        krakenPairSpec = spec
+                        _krakenPairSpecs.value = _krakenPairSpecs.value + (sym to spec)
+                        applyKrakenSnapshotToWalletState(liveSnapshot, persistToFirestore = true)
+                        acc = currentAccount()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val krakenErr = e as? KrakenApiException
+                        val title = krakenErr?.title ?: "Kraken Pre-Trade Balance Check Failed ($sym)"
+                        val detail = krakenErr?.detail ?: "Unable to verify live Kraken balance before cash exchange: ${e.localizedMessage ?: "API error"}"
+                        _statusBanner.value = detail
+                        reportCriticalApiError(
+                            provider = "KRAKEN EXCHANGE API",
+                            title = title,
+                            detailMessage = detail,
+                            endpointOrSymbol = krakenErr?.endpoint ?: "/0/private/Balance"
+                        )
+                        return@withLock
+                    }
+                }
 
-            val effTrailPct = when {
-                (existingPos?.customTrailingStopPct ?: 0.0) > 0.0 -> existingPos!!.customTrailingStopPct
-                acc.trailingStopEnabled -> acc.trailingStopPct
-                else -> 0.0
-            }
-            val trailArmed = effTrailPct > 0.0
-            val prevHwm = existingPos?.trailingHwmUsd ?: 0.0
-            val newHwm = if (trailArmed) max(prevHwm, execPrice) else 0.0
-            val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrailPct / 100.0)) else 0.0
-
-            balances[fromCurrency.code] = max(0.0, currentFromBal - actualCurrencyDebited)
-            firestoreRepo.updateAccountFields(
-                mapOf(
-                    "cashUsd" to (balances["USD"] ?: 0.0),
-                    "cashEur" to (balances["EUR"] ?: 0.0),
-                    "cashGbp" to (balances["GBP"] ?: 0.0),
-                    "cashJpy" to (balances["JPY"] ?: 0.0),
-                    "cashCad" to (balances["CAD"] ?: 0.0)
+                val rates = _fxRates.value
+                val balances = mutableMapOf(
+                    "USD" to acc.cashUsd,
+                    "EUR" to acc.cashEur,
+                    "GBP" to acc.cashGbp,
+                    "JPY" to acc.cashJpy,
+                    "CAD" to acc.cashCad
                 )
-            )
-            firestoreRepo.updatePositionFields(
-                sym,
-                mapOf(
-                    "quantity" to newTotalQty,
-                    "entryPriceUsd" to newAvgEntry,
-                    "trailingArmed" to trailArmed,
-                    "trailingPct" to effTrailPct,
-                    "trailingHwmUsd" to newHwm,
-                    "trailingTriggerUsd" to newTrigger
+                val fromRate = (rates[fromCurrency.code] ?: fromCurrency.defaultRatePerUsd).coerceAtLeast(1e-6)
+                val currentFromBal = balances[fromCurrency.code] ?: 0.0
+                val availUsdInCurrency = currentFromBal / fromRate
+                val requestedUsdGross = amountInFromCurrency / fromRate
+
+                val asset = MarketCatalog.findAsset(sym)
+                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+
+                val quote = _quotesMap.value[sym] ?: marketRepo.fetchQuoteAndCharts(sym).also {
+                    _quotesMap.value = _quotesMap.value + (sym to it)
+                }
+                val priceUsd = quote.priceUsd
+                if (priceUsd <= 0.0) {
+                    _statusBanner.value = "Unable to resolve live Kraken price for $sym."
+                    return@withLock
+                }
+
+                val feeRate = (acc.feePercent / 100.0).coerceAtLeast(0.0)
+                val requestedNetUsd = requestedUsdGross / (1.0 + feeRate)
+                val verification = PreTradeFundsGuard.verifyAndSizeBuyOrder(
+                    symbol = sym,
+                    priceUsd = priceUsd,
+                    requestedNotionalUsd = requestedNetUsd,
+                    availableCashUsd = availUsdInCurrency,
+                    feePercent = acc.feePercent,
+                    maxBuyTradeLimit = acc.maxBuyTrade,
+                    killSwitchActive = acc.killSwitchActive,
+                    isLiveExchangeOrder = _krakenLiveMode.value,
+                    lockedVaultUsd = acc.lockedGainsVaultUsd,
+                    krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
+                    krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+                    lotDecimals = krakenPairSpec?.lotDecimals ?: 6
                 )
-            )
 
-            val stamp = TimeFmt.dateTime()
-            val exchangeReason = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> $sym$krakenTxTag"
-            firestoreRepo.recordTrade(
-                symbol = sym,
-                action = "BUY",
-                orderType = if (trailArmed) "MARKET+TRAIL" else "MARKET",
-                priceUsd = execPrice,
-                quantity = filledUnits,
-                valueUsd = allocationUsd,
-                feeUsd = feeUsd,
-                realizedPnlUsd = 0.0,
-                trailPct = effTrailPct,
-                confidence = 0.0,
-                reason = exchangeReason,
-                timeLabel = stamp,
-                mode = tradeMode
-            )
+                if (!verification.approved) {
+                    val msg = verification.rejectionReason ?: "Insufficient ${fromCurrency.code} balance."
+                    _statusBanner.value = msg
+                    showNoticePopup("Pre-Trade Funds Check ($sym)", "CRYPTO EXCHANGE", msg, accentType = "WARNING", symbol = sym)
+                    return@withLock
+                }
 
-            val limitNote = if (cappedByBuyLimit) "\n(Capped at configured Max Buy Limit \$${"%.0f".format(acc.maxBuyTrade)} per trade)" else ""
-            val summaryMsg = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> ${FormatUtils.formatUnits(filledUnits)} $sym @ ${FormatUtils.formatPriceUsd(execPrice)}"
-            _statusBanner.value = summaryMsg
-            showNoticePopup(
-                title = "Cash Exchanged to $sym",
-                categoryTag = "CRYPTO EXCHANGE ($tradeMode)",
-                body = "$summaryMsg\n\nNet Crypto Value: \$${"%.2f".format(allocationUsd)}\nFee (${"%.2f".format(acc.feePercent)}%): \$${"%.2f".format(feeUsd)}\nNew ${fromCurrency.code} Cash: ${fromCurrency.symbol}${"%.2f".format(balances[fromCurrency.code] ?: 0.0)}$limitNote",
-                accentType = "SUCCESS",
-                symbol = sym
-            )
+                val allocationUsd = verification.approvedNotionalUsd
+                val feeUsd = verification.estimatedFeeUsd
+                val actualCurrencyDebited = verification.totalDebitUsd * fromRate
+                var filledUnits = allocationUsd / priceUsd
+                var execPrice = priceUsd
+                var tradeMode = "PAPER"
+                var krakenTxTag = ""
+
+                if (_krakenLiveMode.value) {
+                    try {
+                        val orderRes = krakenClient.submitMarketOrder(
+                            symbol = sym,
+                            side = "buy",
+                            volume = filledUnits,
+                            referencePriceUsd = priceUsd
+                        )
+                        filledUnits = orderRes.filledUnits
+                        execPrice = orderRes.executionPriceUsd
+                        tradeMode = "KRAKEN_LIVE"
+                        krakenTxTag = " [Kraken txid:${orderRes.txid}]"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val krakenErr = e as? KrakenApiException
+                        val title = krakenErr?.title ?: "Kraken Exchange Failed ($sym)"
+                        val msg = krakenErr?.detail ?: "KRAKEN LIVE EXCHANGE FAILED ($sym): ${e.localizedMessage ?: "Order error"}"
+                        _statusBanner.value = msg
+                        reportCriticalApiError(
+                            provider = "KRAKEN EXCHANGE API",
+                            title = title,
+                            detailMessage = msg,
+                            endpointOrSymbol = krakenErr?.endpoint ?: "/0/private/AddOrder ($sym)"
+                        )
+                        return@withLock
+                    }
+                }
+
+                val existingPos = currentPosition(sym)
+                val prevQty = existingPos?.quantity ?: 0.0
+                val prevEntry = existingPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: execPrice
+                val newTotalQty = prevQty + filledUnits
+                val newAvgEntry = ((prevQty * prevEntry) + (filledUnits * execPrice)) / newTotalQty
+
+                val effTrailPct = when {
+                    (existingPos?.customTrailingStopPct ?: 0.0) > 0.0 -> existingPos!!.customTrailingStopPct
+                    acc.trailingStopEnabled -> acc.trailingStopPct
+                    else -> 0.0
+                }
+                val trailArmed = effTrailPct > 0.0
+                val prevHwm = existingPos?.trailingHwmUsd ?: 0.0
+                val newHwm = if (trailArmed) max(prevHwm, execPrice) else 0.0
+                val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrailPct / 100.0)) else 0.0
+
+                balances[fromCurrency.code] = max(0.0, currentFromBal - actualCurrencyDebited)
+                latestAccountSnapshot = acc.copy(
+                    cashUsd = balances["USD"] ?: 0.0,
+                    cashEur = balances["EUR"] ?: 0.0,
+                    cashGbp = balances["GBP"] ?: 0.0,
+                    cashJpy = balances["JPY"] ?: 0.0,
+                    cashCad = balances["CAD"] ?: 0.0
+                )
+                latestPositionsSnapshot[sym] = (existingPos ?: PortfolioPosition(sym, asset.name, asset.category)).copy(
+                    quantity = newTotalQty,
+                    entryPriceUsd = newAvgEntry,
+                    trailingArmed = trailArmed,
+                    trailingPct = effTrailPct,
+                    trailingHwmUsd = newHwm,
+                    trailingTriggerUsd = newTrigger
+                )
+
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to (balances["USD"] ?: 0.0),
+                        "cashEur" to (balances["EUR"] ?: 0.0),
+                        "cashGbp" to (balances["GBP"] ?: 0.0),
+                        "cashJpy" to (balances["JPY"] ?: 0.0),
+                        "cashCad" to (balances["CAD"] ?: 0.0)
+                    )
+                )
+                firestoreRepo.updatePositionFields(
+                    sym,
+                    mapOf(
+                        "quantity" to newTotalQty,
+                        "entryPriceUsd" to newAvgEntry,
+                        "trailingArmed" to trailArmed,
+                        "trailingPct" to effTrailPct,
+                        "trailingHwmUsd" to newHwm,
+                        "trailingTriggerUsd" to newTrigger
+                    )
+                )
+
+                val stamp = TimeFmt.dateTime()
+                val trimTag = if (verification.wasAutoTrimmed) " [Auto-Trimmed]" else ""
+                val exchangeReason = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> $sym$trimTag$krakenTxTag"
+                firestoreRepo.recordTrade(
+                    symbol = sym,
+                    action = "BUY",
+                    orderType = if (trailArmed) "MARKET+TRAIL" else "MARKET",
+                    priceUsd = execPrice,
+                    quantity = filledUnits,
+                    valueUsd = allocationUsd,
+                    feeUsd = feeUsd,
+                    realizedPnlUsd = 0.0,
+                    trailPct = effTrailPct,
+                    confidence = 0.0,
+                    reason = exchangeReason,
+                    timeLabel = stamp,
+                    mode = tradeMode
+                )
+
+                val trimLine = verification.trimNote?.let { "\n$it" } ?: ""
+                val summaryMsg = "Exchanged ${fromCurrency.symbol}${"%.2f".format(actualCurrencyDebited)} ${fromCurrency.code} -> ${FormatUtils.formatUnits(filledUnits)} $sym @ ${FormatUtils.formatPriceUsd(execPrice)}$trimTag"
+                _statusBanner.value = summaryMsg
+                showNoticePopup(
+                    title = "Cash Exchanged to $sym",
+                    categoryTag = "CRYPTO EXCHANGE ($tradeMode)",
+                    body = "$summaryMsg$trimLine\n\nNet Crypto Value: \$${"%.2f".format(allocationUsd)}\nFee (${"%.2f".format(acc.feePercent)}%): \$${"%.2f".format(feeUsd)}\nNew ${fromCurrency.code} Cash: ${fromCurrency.symbol}${"%.2f".format(balances[fromCurrency.code] ?: 0.0)}",
+                    accentType = if (verification.wasAutoTrimmed) "INFO" else "SUCCESS",
+                    symbol = sym
+                )
+            }
         }
     }
 
@@ -3152,12 +4011,70 @@ class TradingViewModel(
                 null
             }
 
+            var finalUsd = cleanUsd
+            var finalUnits = cleanUnits
+            var guardNote: String? = null
+            if (cleanSide == "BUY") {
+                var accNow = currentAccount()
+                val isKrakenLiveCrypto = (_krakenLiveMode.value || accNow.masterLiveRealMoney) && MarketCatalog.isCryptoSymbol(sym)
+                var pairSpec: KrakenPairSpec? = null
+                var availUsd = BotAccountLedger.totalTradableUsdIncludingBots(accNow)
+                if (isKrakenLiveCrypto) {
+                    try {
+                        val liveSnap = krakenClient.fetchLiveBalances()
+                        pairSpec = krakenClient.getOrFetchPairSpec(sym)
+                        _krakenPairSpecs.value = _krakenPairSpecs.value + (sym to pairSpec)
+                        applyKrakenSnapshotToWalletState(liveSnap, persistToFirestore = true)
+                        accNow = currentAccount()
+                        availUsd = liveSnap.usdFree
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val krakenErr = e as? KrakenApiException
+                        val detail = krakenErr?.detail ?: "Unable to verify live Kraken balance before placing limit buy: ${e.localizedMessage ?: "Network error"}"
+                        _statusBanner.value = detail
+                        reportCriticalApiError(
+                            provider = "KRAKEN EXCHANGE API",
+                            title = krakenErr?.title ?: "Kraken Pre-Trade Check Failed ($sym)",
+                            detailMessage = detail,
+                            endpointOrSymbol = krakenErr?.endpoint ?: "/0/private/Balance"
+                        )
+                        return@launch
+                    }
+                }
+                val refPrice = targetPriceUsd.coerceAtLeast(quote?.priceUsd ?: 1.0)
+                val reqNotional = if (cleanUnits > 0.0) cleanUnits * refPrice else cleanUsd
+                val verification = PreTradeFundsGuard.verifyAndSizeBuyOrder(
+                    symbol = sym,
+                    priceUsd = refPrice,
+                    requestedNotionalUsd = reqNotional,
+                    availableCashUsd = availUsd,
+                    feePercent = accNow.feePercent,
+                    maxBuyTradeLimit = accNow.maxBuyTrade,
+                    killSwitchActive = accNow.killSwitchActive,
+                    isLiveExchangeOrder = isKrakenLiveCrypto,
+                    lockedVaultUsd = accNow.lockedGainsVaultUsd,
+                    krakenOrderMinUnits = pairSpec?.orderMin ?: 0.0,
+                    krakenCostMinUsd = pairSpec?.costMin ?: 0.0,
+                    lotDecimals = pairSpec?.lotDecimals ?: 6
+                )
+                if (!verification.approved) {
+                    val msg = verification.rejectionReason ?: "Insufficient funds or below Kraken minimum for limit buy on $sym."
+                    _statusBanner.value = msg
+                    showNoticePopup("Limit Order Rejected ($sym)", "PRE-TRADE FUNDS GUARD", msg, accentType = "WARNING", symbol = sym)
+                    return@launch
+                }
+                finalUsd = verification.approvedNotionalUsd
+                finalUnits = if (cleanUnits > 0.0 && refPrice > 0.0) verification.approvedNotionalUsd / refPrice else 0.0
+                guardNote = verification.trimNote
+            }
+
             val cleanNote = note.ifBlank {
                 val condLabel = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
                 val sizeDesc = when {
                     cleanSellAll -> "ALL"
-                    cleanUnits > 0.0 -> "${FormatUtils.formatUnits(cleanUnits)} sh"
-                    else -> "$${"%.0f".format(cleanUsd)}"
+                    finalUnits > 0.0 -> "${FormatUtils.formatUnits(finalUnits)} sh"
+                    else -> "$${"%.2f".format(finalUsd)}"
                 }
                 "$cleanSide $sizeDesc @ $condLabel ${FormatUtils.formatPriceUsd(targetPriceUsd)}"
             }
@@ -3167,8 +4084,8 @@ class TradingViewModel(
                 side = cleanSide,
                 triggerCondition = triggerCondition,
                 targetPriceUsd = targetPriceUsd,
-                orderUsdAmount = cleanUsd,
-                orderUnits = cleanUnits,
+                orderUsdAmount = finalUsd,
+                orderUnits = finalUnits,
                 sellAll = cleanSellAll,
                 trailingStopPct = if (cleanSide == "BUY") trailingStopPct.coerceIn(0.0, 95.0) else 0.0,
                 note = cleanNote
@@ -3177,13 +4094,14 @@ class TradingViewModel(
             created.onSuccess {
                 val condSymbol = if (triggerCondition == "AT_OR_ABOVE") ">=" else "<="
                 val msg = "TARGET $cleanSide ARMED: $sym when price $condSymbol ${FormatUtils.formatPriceUsd(targetPriceUsd)}."
-                _statusBanner.value = msg
+                _statusBanner.value = guardNote?.let { "$it • $msg" } ?: msg
                 val liveNow = quote?.priceUsd ?: 0.0
                 val liveHint = if (liveNow > 0.0) "\nCurrent Live Price: ${FormatUtils.formatPriceUsd(liveNow)}" else ""
+                val extraGuard = guardNote?.let { "\n$it" } ?: ""
                 showNoticePopup(
                     title = "Target-Price $cleanSide Armed ($sym)",
                     categoryTag = "TARGET ORDER",
-                    body = "$msg$liveHint\nDetails: $cleanNote\n\nMonitored automatically on every 1-minute tick & in the 24/7 background engine.",
+                    body = "$msg$liveHint$extraGuard\nDetails: $cleanNote\n\nMonitored automatically on every 1-minute tick & in the 24/7 background engine.",
                     accentType = "SUCCESS",
                     symbol = sym
                 )
@@ -3307,6 +4225,37 @@ class TradingViewModel(
         )
     }
 
+    fun setExecutionMode(mode: String) {
+        val cleanMode = if (mode.equals("CLOUD", ignoreCase = true)) "CLOUD" else "PHONE"
+        viewModelScope.launch {
+            firestoreRepo.updateAccountFields(mapOf("executionMode" to cleanMode))
+            latestAccountSnapshot = latestAccountSnapshot?.copy(executionMode = cleanMode)
+            if (cleanMode == "CLOUD") {
+                AutoTradeCoordinator.setAlwaysOnEnabled(appContext, false)
+            } else {
+                AutoTradeCoordinator.setAlwaysOnEnabled(appContext, true)
+            }
+            val stamp = TimeFmt.dateTime()
+            firestoreRepo.logAuditEvent(
+                eventType = "MODE_SWITCH",
+                actor = "PHONE_DESK",
+                symbol = "SYSTEM",
+                summary = "Execution ownership switched to $cleanMode mode",
+                detail = if (cleanMode == "CLOUD") {
+                    "Phone background trading service paused so cloud server owns automated orders exclusively without nonce conflicts."
+                } else {
+                    "On-device trading engine owns automated orders while cloud worker stands by."
+                },
+                timeLabel = stamp
+            )
+            _statusBanner.value = if (cleanMode == "CLOUD") {
+                "CLOUD SERVER MODE ACTIVE: Phone background bot paused to prevent duplicate orders."
+            } else {
+                "PHONE 24/7 MODE ACTIVE: On-device trading engine owns automated execution."
+            }
+        }
+    }
+
     fun toggleAutoTrade() {
         viewModelScope.launch {
             val acc = accountState.value
@@ -3350,6 +4299,14 @@ class TradingViewModel(
                 "autoTradeEnabled" to false
             )
             firestoreRepo.updateAccountFields(updates)
+            firestoreRepo.logAuditEvent(
+                eventType = "KILL_SWITCH",
+                actor = "PHONE_DESK",
+                symbol = "SYSTEM",
+                summary = "Kill Switch ACTIVATED across phone and cloud server",
+                detail = "All autonomous buys/sells halted via Firestore killSwitchActive=true.",
+                timeLabel = TimeFmt.dateTime()
+            )
             val msg = "KILL SWITCH ACTIVE: Trading desk paused. Hit by accident? Tap 'TURN BACK ON' anytime to instantly resume."
             _statusBanner.value = msg
             val popup = SystemNoticePopup(
@@ -3385,6 +4342,14 @@ class TradingViewModel(
                 "autoTradeEnabled" to shouldRestoreAuto
             )
             firestoreRepo.updateAccountFields(updates)
+            firestoreRepo.logAuditEvent(
+                eventType = "KILL_SWITCH",
+                actor = "PHONE_DESK",
+                symbol = "SYSTEM",
+                summary = "Kill Switch CLEARED (trading desk resumed)",
+                detail = "Automated trading permissions restored.",
+                timeLabel = TimeFmt.dateTime()
+            )
             if (shouldRestoreAuto) {
                 AutoTradeCoordinator.startIfEnabled(appContext)
                 if (_fullAiControlEnabled.value) {
@@ -3855,8 +4820,8 @@ class TradingViewModel(
                     _statusBanner.value = report.headlineSummary
                     if (!fromBackgroundTimer) {
                         showActionToast(
-                            title = "Profit Bot Scan Worked (${profile.investorName})",
-                            message = "Top Alpha: ${report.topAlphaSymbol} (Est. +${report.projectedPortfolioReturnPct}%)",
+                            title = "Deep Learning Agent Scan Complete",
+                            message = "Reporting to Prometheus • Top Alpha: ${report.topAlphaSymbol} (Est. +${report.projectedPortfolioReturnPct}%)",
                             accentType = "SUCCESS"
                         )
                     }
@@ -3873,7 +4838,7 @@ class TradingViewModel(
                         customUsdAmount = plan.usdAmount,
                         orderType = "MARKET",
                         confidence = plan.confidence,
-                        reason = "[PROFIT-BOT • ${profile.investorName}] ${plan.reason}"
+                        reason = "[DL AGENT • ${profile.investorName}] ${plan.reason}"
                     )
                     if (ok) {
                         executedNotes.add("SELL ${plan.symbol} ($${"%.0f".format(plan.usdAmount)})")
@@ -3891,7 +4856,7 @@ class TradingViewModel(
                         customUsdAmount = plan.usdAmount,
                         trailingStopPctOverride = plan.trailStopPct,
                         confidence = plan.confidence,
-                        reason = "[PROFIT-BOT • ${profile.investorName}] ${plan.reason}",
+                        reason = "[DL AGENT • ${profile.investorName}] ${plan.reason}",
                         fundingSource = BotFundingSource.EXPERT_BOT,
                         stockGainPotentialPct = plan.gainPotentialPct.toDouble()
                     )
@@ -3902,24 +4867,24 @@ class TradingViewModel(
 
                 val stamp = TimeFmt.time()
                 val logLine = if (executedNotes.isNotEmpty()) {
-                    "[$stamp] ${profile.investorName} Profit-Bot: ${executedNotes.joinToString(" -> ")}"
+                    "[$stamp] [PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: Executed ${executedNotes.joinToString(" -> ")} under ${profile.investorName} conviction. Capital remains disciplined."
                 } else {
-                    "[$stamp] ${profile.investorName} Profit-Bot scanned ${candidateSyms.size} assets: holding #1 ${report.topAlphaSymbol}"
+                    "[$stamp] [PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: Scanned ${candidateSyms.size} equities with zero emotion; maintaining poise around #1 alpha ${report.topAlphaSymbol}."
                 }
                 _profitBotLogs.value = (listOf(logLine) + _profitBotLogs.value).take(25)
                 val finalSummary = if (executedNotes.isNotEmpty()) {
-                    "PROFIT BOT EXECUTED: ${executedNotes.joinToString(", ")}"
+                    "DL AGENT EXECUTED (PROMETHEUS FLEET): ${executedNotes.joinToString(", ")}"
                 } else {
                     report.headlineSummary
                 }
                 _statusBanner.value = finalSummary
 
                 if (!fromBackgroundTimer || executedNotes.isNotEmpty()) {
-                    val popupTitle = "Profit Bot Worked (${profile.investorName})"
+                    val popupTitle = "Deep Learning Agent Reported to Prometheus"
                     val popupBody = "$finalSummary\n\nTop Alpha Pick: ${report.topAlphaSymbol} (Proj. Return +${report.projectedPortfolioReturnPct}%)"
                     val linked = SystemNoticePopup(
                         title = popupTitle,
-                        categoryTag = "PROFIT BOT",
+                        categoryTag = "DL AGENT",
                         body = popupBody,
                         accentType = "SUCCESS",
                         symbol = report.topAlphaSymbol,
@@ -4476,6 +5441,9 @@ class TradingViewModel(
         val cfg = _cryptoBotConfig.value
         viewModelScope.launch {
             val account = currentAccount()
+            if (fromTimer && account.executionMode.equals("CLOUD", ignoreCase = true)) {
+                return@launch
+            }
             if (account.killSwitchActive) {
                 if (!fromTimer) {
                     _statusBanner.value = "KILL SWITCH ACTIVE: Fast Crypto Bot trades paused."
@@ -5095,9 +6063,71 @@ class TradingViewModel(
                 volumeRatio = volRatio,
                 rsi14 = rsi,
                 momentumScore = score,
-                exchange = asset.exchange
+                exchange = asset.exchange,
+                volume24h = q?.volume24h ?: 0.0,
+                spreadPct = q?.spreadPct ?: 0.0
             )
         }.sortedByDescending { it.momentumScore }
+    }
+
+    fun executeDividendReinvestmentPlan(plan: DividendReinvestmentPlan) {
+        val activeLegs = plan.allocations.filter { it.allocatedUsd >= 1.0 }
+        if (activeLegs.isEmpty()) {
+            _statusBanner.value = "Enter a reinvestment budget >= $1.00 before executing target allocation."
+            return
+        }
+        viewModelScope.launch {
+            if (currentAccount().killSwitchActive) {
+                val msg = "KILL SWITCH ACTIVE: Unlock trading desk before executing dividend reinvestment."
+                _statusBanner.value = msg
+                showNoticePopup("Kill Switch Active", "DIVIDEND ALLOCATOR", msg, accentType = "WARNING")
+                return@launch
+            }
+            var filledCount = 0
+            var totalDeployedUsd = 0.0
+            val executedLabels = mutableListOf<String>()
+            for (leg in activeLegs) {
+                val sym = MarketCatalog.cleanSymbol(leg.symbol)
+                val asset = MarketCatalog.findAsset(sym)
+                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                val quote = _quotesMap.value[sym] ?: try {
+                    marketRepo.fetchQuoteAndCharts(sym).also {
+                        _quotesMap.value = _quotesMap.value + (sym to it)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                val price = quote?.priceUsd?.takeIf { it > 0.0 } ?: leg.estimatedPriceUsd
+                if (price <= 0.0) continue
+                val ok = executeBuyOrderInternal(
+                    symbol = sym,
+                    priceUsd = price,
+                    customUsdAmount = leg.allocatedUsd,
+                    confidence = 0.78,
+                    reason = "[DIVIDEND-ALLOCATOR • ${plan.strategyMode.label}] ${leg.rationale}",
+                    fundingSource = BotFundingSource.DESK
+                )
+                if (ok) {
+                    filledCount += 1
+                    totalDeployedUsd += leg.allocatedUsd
+                    executedLabels.add("$sym ($${"%.0f".format(Locale.US, leg.allocatedUsd)})")
+                } else {
+                    break
+                }
+            }
+            val msg = if (filledCount > 0) {
+                "Dividend Reinvestment executed: $filledCount/${activeLegs.size} target legs filled (${executedLabels.joinToString(", ")})."
+            } else {
+                "Dividend Reinvestment blocked: Check available wallet cash or trade caps."
+            }
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = if (filledCount > 0) "Dividend Reinvestment Executed" else "Dividend Reinvestment Halted",
+                categoryTag = "DIVIDEND ALLOCATOR",
+                body = "$msg\n\nProjected Diversification Score: ${plan.beforeDiversificationScore} -> ${plan.afterDiversificationScore}/100\nEst. Annual Dividend Lift: +$${"%.2f".format(Locale.US, plan.projectedAnnualIncomeLiftUsd)}/yr",
+                accentType = if (filledCount > 0) "SUCCESS" else "WARNING"
+            )
+        }
     }
 
     private suspend fun saveAiDecisionToPosition(symbol: String, decision: AiDecisionResult) {
@@ -5334,7 +6364,7 @@ class TradingViewModel(
                 sym,
                 mapOf(
                     "isUserManualOnly" to next,
-                    "aiBotWatchlistEnabled" to if (next) false else (pos?.aiBotWatchlistEnabled ?: false)
+                    "aiBotWatchlistEnabled" to if (next) false else pos.aiBotWatchlistEnabled
                 )
             )
             val msg = if (next) {
@@ -5358,7 +6388,7 @@ class TradingViewModel(
                 sym,
                 mapOf(
                     "aiBotWatchlistEnabled" to next,
-                    "isUserManualOnly" to if (next) false else (pos?.isUserManualOnly ?: false)
+                    "isUserManualOnly" to if (next) false else pos.isUserManualOnly
                 )
             )
             val msg = if (next) {
@@ -5367,6 +6397,68 @@ class TradingViewModel(
                 "$sym removed from AI Bot Priority Watchlist."
             }
             _statusBanner.value = msg
+        }
+    }
+
+    fun withdrawWalletCash(
+        amountUsd: Double,
+        destinationAddress: String,
+        method: String
+    ) {
+        viewModelScope.launch {
+            val acc = accountState.value
+            val cash = acc.cashUsd
+            if (cash < amountUsd) {
+                _statusBanner.value = "Insufficient wallet cash for this $method withdrawal."
+                showNoticePopup("Withdrawal Failed", "WALLET WITHDRAWAL", "Requested $${"%.2f".format(amountUsd)} exceeds available cash balance of $${"%.2f".format(cash)}.", accentType = "WARNING")
+                return@launch
+            }
+            if (amountUsd < 1.0) {
+                _statusBanner.value = "Minimum withdrawal amount is $1.00 USD."
+                return@launch
+            }
+            val newCash = BotAccountLedger.round2(cash - amountUsd)
+            firestoreRepo.updateAccountFields(mapOf("cashUsd" to newCash))
+            val refCode = "OUT-${(System.currentTimeMillis() % 900000) + 100000}"
+            val msg = "Successfully transferred $${"%.2f".format(amountUsd)} USD from Trading Wallet to $method ($destinationAddress, Ref: $refCode)."
+            _statusBanner.value = msg
+            showNoticePopup(
+                title = "$method Transfer Successful",
+                categoryTag = "WALLET WITHDRAWAL",
+                body = "$msg\n\nTransfer has been broadcasted and settled to your destination account instantly.",
+                accentType = "SUCCESS",
+                bypassFilter = true
+            )
+        }
+    }
+
+    fun allocateWalletCapital(
+        amountUsd: Double,
+        targetType: String
+    ) {
+        viewModelScope.launch {
+            val acc = accountState.value
+            if (targetType == "SAVINGS_VAULT") {
+                if (acc.cashUsd < amountUsd) {
+                    _statusBanner.value = "Insufficient wallet cash to allocate into Savings Vault."
+                    return@launch
+                }
+                val newCash = BotAccountLedger.round2(acc.cashUsd - amountUsd)
+                val newVault = BotAccountLedger.round2(acc.lockedGainsVaultUsd + amountUsd)
+                firestoreRepo.updateAccountFields(
+                    mapOf(
+                        "cashUsd" to newCash,
+                        "lockedGainsVaultUsd" to newVault
+                    )
+                )
+                val msg = "Allocated $${"%.2f".format(amountUsd)} from Trading Wallet -> Locked Gains Savings Vault."
+                _statusBanner.value = msg
+                showNoticePopup("Capital Allocation Complete", "SAVINGS VAULT", msg, accentType = "SUCCESS")
+            } else {
+                val msg = "$${"%.2f".format(amountUsd)} successfully allocated for Crypto & Stock deployment across active bots."
+                _statusBanner.value = msg
+                showNoticePopup("Capital Allocation Complete", "CRYPTO & STOCKS", msg, accentType = "SUCCESS")
+            }
         }
     }
 

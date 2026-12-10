@@ -72,7 +72,22 @@ service cloud.firestore {
              (!('expertBotLiveRealMoney' in data) || data.expertBotLiveRealMoney is bool) &&
              (!('masterLiveRealMoney' in data) || data.masterLiveRealMoney is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             isValidUserAccountCloud(data);
+    }
+
+    function isValidUserAccountCloud(data) {
+      return (!('executionMode' in data) || (data.executionMode is string && data.executionMode in ['PHONE', 'CLOUD'])) &&
+             (!('serverWorkerId' in data) || (data.serverWorkerId is string && data.serverWorkerId.size() <= 80)) &&
+             (!('serverWorkerStatus' in data) || (data.serverWorkerStatus is string && data.serverWorkerStatus.size() <= 120)) &&
+             (!('serverHeartbeatEpochMs' in data) || (data.serverHeartbeatEpochMs is number && data.serverHeartbeatEpochMs >= 0 && data.serverHeartbeatEpochMs <= 9999999999999)) &&
+             (!('maxSlippageBps' in data) || (data.maxSlippageBps is number && data.maxSlippageBps >= 1 && data.maxSlippageBps <= 500)) &&
+             (!('slippageLimitFallbackEnabled' in data) || data.slippageLimitFallbackEnabled is bool) &&
+             (!('lastDailySnapshotDate' in data) || (data.lastDailySnapshotDate is string && data.lastDailySnapshotDate.size() <= 24)) &&
+             (!('lastDailySnapshotEpochMs' in data) || (data.lastDailySnapshotEpochMs is number && data.lastDailySnapshotEpochMs >= 0 && data.lastDailySnapshotEpochMs <= 9999999999999)) &&
+             (!('lastDailySnapshotSource' in data) || (data.lastDailySnapshotSource is string && data.lastDailySnapshotSource.size() <= 40)) &&
+             (!('lastRealizedGainsYtdUsd' in data) || (data.lastRealizedGainsYtdUsd is number && data.lastRealizedGainsYtdUsd >= -1000000000 && data.lastRealizedGainsYtdUsd <= 1000000000)) &&
+             (!('lastUnrealizedLossesUsd' in data) || (data.lastUnrealizedLossesUsd is number && data.lastUnrealizedLossesUsd >= -1000000000 && data.lastUnrealizedLossesUsd <= 1000000000));
     }
 
     function isValidPortfolioPosition(data) {
@@ -120,6 +135,29 @@ service cloud.firestore {
              data.trailPct is number && data.trailPct >= 0 && data.trailPct <= 95 &&
              data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
              data.reason is string && data.reason.size() <= 500 &&
+             data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 40 &&
+             (!('expectedPriceUsd' in data) || (data.expectedPriceUsd is number && data.expectedPriceUsd >= 0 && data.expectedPriceUsd <= 100000000)) &&
+             (!('slippageUsd' in data) || (data.slippageUsd is number && data.slippageUsd >= -10000000 && data.slippageUsd <= 10000000)) &&
+             (!('slippagePct' in data) || (data.slippagePct is number && data.slippagePct >= -100 && data.slippagePct <= 100)) &&
+             (!('executionVenue' in data) || (data.executionVenue is string && data.executionVenue in ['PHONE', 'CLOUD'])) &&
+             (!('exchangeTxId' in data) || (data.exchangeTxId is string && data.exchangeTxId.size() <= 80)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLogEntry(data) {
+      return data.userId is string && data.userId == request.auth.uid && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.eventType is string && data.eventType in ['ORDER_FILLED', 'ORDER_BLOCKED', 'MODE_SWITCH', 'KILL_SWITCH', 'BALANCE_SYNC', 'DAILY_SNAPSHOT', 'SERVER_HEARTBEAT', 'SYSTEM_ERROR'] &&
+             data.actor is string && data.actor in ['PHONE_DESK', 'PHONE_BG_SERVICE', 'CLOUD_SERVER'] &&
+             data.symbol is string && data.symbol.size() <= 14 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+             data.detail is string && data.detail.size() <= 600 &&
+             data.expectedPriceUsd is number && data.expectedPriceUsd >= 0 && data.expectedPriceUsd <= 100000000 &&
+             data.executedPriceUsd is number && data.executedPriceUsd >= 0 && data.executedPriceUsd <= 100000000 &&
+             data.slippagePct is number && data.slippagePct >= -100 && data.slippagePct <= 100 &&
+             data.exchangeTxId is string && data.exchangeTxId.size() <= 80 &&
+             data.entryHash is string && data.entryHash.size() >= 8 && data.entryHash.size() <= 128 &&
+             data.prevHash is string && data.prevHash.size() <= 128 &&
              data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 40 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -192,6 +230,10 @@ service cloud.firestore {
                          'outsideSavingsAccountName', 'outsideSavingsTransferMethod',
                          'aiAssessmentEnabled', 'aiFullControlEnabled',
                          'cryptoBotLiveRealMoney', 'expertBotLiveRealMoney', 'masterLiveRealMoney',
+                         'executionMode', 'serverWorkerId', 'serverWorkerStatus', 'serverHeartbeatEpochMs',
+                         'maxSlippageBps', 'slippageLimitFallbackEnabled', 'lastDailySnapshotDate',
+                         'lastDailySnapshotEpochMs', 'lastDailySnapshotSource',
+                         'lastRealizedGainsYtdUsd', 'lastUnrealizedLossesUsd',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserAccount(incoming());
@@ -213,6 +255,10 @@ service cloud.firestore {
                          'outsideSavingsAccountName', 'outsideSavingsTransferMethod',
                          'aiAssessmentEnabled', 'aiFullControlEnabled',
                          'cryptoBotLiveRealMoney', 'expertBotLiveRealMoney', 'masterLiveRealMoney',
+                         'executionMode', 'serverWorkerId', 'serverWorkerStatus', 'serverHeartbeatEpochMs',
+                         'maxSlippageBps', 'slippageLimitFallbackEnabled', 'lastDailySnapshotDate',
+                         'lastDailySnapshotEpochMs', 'lastDailySnapshotSource',
+                         'lastRealizedGainsYtdUsd', 'lastUnrealizedLossesUsd',
                          'updatedAt'
                        ]);
 
@@ -278,7 +324,8 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'symbol', 'action', 'orderType', 'mode', 'priceUsd', 'quantity',
                            'valueUsd', 'feeUsd', 'realizedPnlUsd', 'trailPct', 'confidence', 'reason',
-                           'timeLabel', 'createdAt', 'updatedAt'
+                           'timeLabel', 'expectedPriceUsd', 'slippageUsd', 'slippagePct',
+                           'executionVenue', 'exchangeTxId', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidTradeRecord(incoming());
 
@@ -393,6 +440,29 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(orderId);
+      }
+
+      match /auditLogs/{auditId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(auditId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(auditId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'eventType', 'actor', 'symbol', 'summary', 'detail',
+                           'expectedPriceUsd', 'executedPriceUsd', 'slippagePct', 'exchangeTxId',
+                           'entryHash', 'prevHash', 'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'eventType', 'actor', 'symbol', 'summary', 'detail',
+                           'expectedPriceUsd', 'executedPriceUsd', 'slippagePct', 'exchangeTxId',
+                           'entryHash', 'prevHash', 'timeLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAuditLogEntry(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(auditId);
       }
     }
   }

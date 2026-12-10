@@ -78,6 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AiPreAssessmentAutopilotEngine
+import com.example.ui.VaultHubScreen
+import com.example.ui.PrometheusBotHubScreen
+import com.example.ui.WalletsHubScreen
+import com.example.ui.OptionsArbitrageScreen
+import com.example.ui.TaxLossHarvestingScreen
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AiTradingAssistantKnowledgeBase
 import com.example.data.AlertNotificationHelper
@@ -231,6 +237,7 @@ private fun AlphaNodeAuthenticatedTerminal(
     val account by viewModel.accountState.collectAsStateWithLifecycle()
     val positions by viewModel.positionsState.collectAsStateWithLifecycle()
     val trades by viewModel.tradesState.collectAsStateWithLifecycle()
+    val auditLogs by viewModel.auditLogsState.collectAsStateWithLifecycle()
     val alerts by viewModel.alertsState.collectAsStateWithLifecycle()
     val equityHistory by viewModel.equityHistoryState.collectAsStateWithLifecycle()
     val quotesMap by viewModel.quotesMap.collectAsStateWithLifecycle()
@@ -276,20 +283,147 @@ private fun AlphaNodeAuthenticatedTerminal(
     val aiBotWatchlist by viewModel.aiBotWatchlist.collectAsStateWithLifecycle()
     val activeBuyOrderTicket by viewModel.activeBuyOrderTicket.collectAsStateWithLifecycle()
     val criticalApiErrorPopup by viewModel.criticalApiErrorPopup.collectAsStateWithLifecycle()
+    val isResettingPortfolio by viewModel.isResettingPortfolio.collectAsStateWithLifecycle()
+    val isUpdatingLiveMode by viewModel.isUpdatingLiveMode.collectAsStateWithLifecycle()
+    val krakenCredentialsConfigured by viewModel.krakenCredentialsConfigured.collectAsStateWithLifecycle()
+    val krakenTransportStatus by viewModel.krakenTransportStatus.collectAsStateWithLifecycle()
+    val krakenPairSpecs by viewModel.krakenPairSpecs.collectAsStateWithLifecycle()
+    val lastKrakenWalletSyncLabel by viewModel.lastKrakenWalletSyncLabel.collectAsStateWithLifecycle()
+    val prometheusReportResetEpochMs by viewModel.prometheusReportResetEpochMs.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(PrimaryNavTab.BOTS) }
     var selectedBotSubTab by remember { mutableStateOf(BotsHubSubTab.CRYPTO_BOT) }
     var selectedDiscoverSubTab by remember { mutableStateOf("WATCHLIST") }
+    var showVaultHubScreen by remember { mutableStateOf(false) }
+    var showPrometheusBotHub by remember { mutableStateOf(false) }
+    var showWalletsHubScreen by remember { mutableStateOf(false) }
+    var showOptionsArbitrageScreen by remember { mutableStateOf(false) }
+    var showTaxLossHarvestingScreen by remember { mutableStateOf(false) }
+
+    val displayCurrency = remember(account.displayCurrency) {
+        SupportedCurrency.fromCode(account.displayCurrency)
+    }
+
+    if (showOptionsArbitrageScreen) {
+        OptionsArbitrageScreen(
+            account = account,
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            onNavigateBack = { showOptionsArbitrageScreen = false }
+        )
+        return
+    }
+
+    if (showTaxLossHarvestingScreen) {
+        TaxLossHarvestingScreen(
+            account = account,
+            positions = positions,
+            quotesMap = quotesMap,
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            onHarvestLosses = {
+                positions.filter { pos ->
+                    val curPx = quotesMap[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
+                    (curPx - pos.entryPriceUsd) * pos.quantity < 0.0
+                }.forEach { pos ->
+                    viewModel.executeSellPercentage(pos.symbol, 100.0)
+                }
+            },
+            onNavigateBack = { showTaxLossHarvestingScreen = false },
+            trades = trades,
+            onCaptureDailySnapshot = { viewModel.captureDailyEquityAndTaxSnapshot(force = true) }
+        )
+        return
+    }
+
+    if (showWalletsHubScreen) {
+        WalletsHubScreen(
+            account = account,
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            onWithdrawCash = { amt, dest, method ->
+                viewModel.withdrawWalletCash(amt, dest, method)
+            },
+            onAllocateCapital = { amt, target ->
+                viewModel.allocateWalletCapital(amt, target)
+            },
+            onNavigateBack = {
+                showWalletsHubScreen = false
+            },
+            krakenLiveMode = krakenLiveMode,
+            krakenTransportStatus = krakenTransportStatus,
+            lastKrakenSyncLabel = lastKrakenWalletSyncLabel,
+            onSyncKrakenBalances = { viewModel.syncKrakenLiveBalances() }
+        )
+        return
+    }
+
+    if (showPrometheusBotHub) {
+        PrometheusBotHubScreen(
+            account = account,
+            positions = positions,
+            quotesMap = quotesMap,
+            trades = trades,
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            onNavigateBack = {
+                showPrometheusBotHub = false
+            },
+            onRunAiCycle = {
+                viewModel.runPortfolioAiCycle(executeTrades = account.autoTradeEnabled)
+            },
+            reportResetEpochMs = prometheusReportResetEpochMs,
+            deepLearningAgentLogs = profitBotLogs,
+            cryptoBotLogs = cryptoBotLogs,
+            onResetReportCard = {
+                viewModel.resetPrometheusReportCard()
+            }
+        )
+        return
+    }
+
+    if (showVaultHubScreen) {
+        VaultHubScreen(
+            account = account,
+            displayCurrency = displayCurrency,
+            fxRates = fxRates,
+            weeklyVaultAssessment = AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
+                account = account,
+                positions = positions,
+                quotesMap = quotesMap,
+                trades = trades,
+                lastAssessedEpochSec = lastWeeklyVaultAssessEpochSec
+            ),
+            onTransferFromVault = { amt: Double, curr: SupportedCurrency, confirmed: Boolean, pin: String ->
+                viewModel.transferFromVaultToWallet(amt, curr, confirmed, pin)
+            },
+            onTransferWalletToVault = { amt: Double, curr: SupportedCurrency ->
+                viewModel.transferWalletToVault(amt, curr)
+            },
+            onTransferVaultToOutside = { amt: Double, destName: String, destMethod: String ->
+                viewModel.transferVaultToOutsideSavings(amt, destName, destMethod)
+            },
+            onRunWeeklyVaultAssessmentNow = {
+                viewModel.runWeeklyVaultAiAssessment(fromAutoSchedule = false)
+            },
+            onApplyWeeklyVaultReinvestPlan = {
+                viewModel.applyWeeklyVaultAiReinvestPlan()
+            },
+            onSetVaultReservePct = { pct: Double ->
+                viewModel.setVaultReservePct(pct)
+            },
+            onNavigateBack = {
+                showVaultHubScreen = false
+            }
+        )
+        return
+    }
 
     if (account.biometricLockEnabled && !sessionUnlocked) {
         BiometricOrPinLockScreen(
             onUnlocked = { viewModel.unlockSession() }
         )
         return
-    }
-
-    val displayCurrency = remember(account.displayCurrency) {
-        SupportedCurrency.fromCode(account.displayCurrency)
     }
 
     val totalCashUsd = remember(account, fxRates) {
@@ -325,7 +459,7 @@ private fun AlphaNodeAuthenticatedTerminal(
     val expertBotPnlSummary = remember(positions, trades, quotesMap) {
         viewModel.computeBotPnlSummary(
             botKey = "EXPERT",
-            botLabel = "Expert Bot",
+            botLabel = "Deep Learning Agent",
             positions = positions,
             trades = trades,
             quotes = quotesMap
@@ -576,9 +710,9 @@ private fun AlphaNodeAuthenticatedTerminal(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "All Bots & Desk",
+                                text = if (krakenLiveMode) "LIVE • Kraken ($krakenTransportStatus)" else "All Bots & Desk",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary,
+                                color = if (krakenLiveMode) SeafoamCyan else SlateTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -626,7 +760,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                                 .testTag("top_stocks_totals_cell")
                         ) {
                             Text(
-                                text = "EXPERT BOT (${assetTotals.stockHeldCount})",
+                                text = "DL AGENT (${assetTotals.stockHeldCount})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = HoneyAmber,
                                 maxLines = 1
@@ -1024,7 +1158,12 @@ private fun AlphaNodeAuthenticatedTerminal(
                         },
                         onRunScreenerAutoInvest = { viewModel.runScreenerAndAutoInvest() },
                         onToggleAiAssessment = { viewModel.toggleAiAssessmentEnabled() },
-                        onSetCustomAiBotStartingBalance = { amt -> viewModel.setCustomAiBotStartingBalance(amt) }
+                        onSetCustomAiBotStartingBalance = { amt -> viewModel.setCustomAiBotStartingBalance(amt) },
+                        isResettingPortfolio = isResettingPortfolio,
+                        isUpdatingLiveMode = isUpdatingLiveMode,
+                        krakenCredentialsConfigured = krakenCredentialsConfigured,
+                        onSaveKrakenCredentials = { key, secret -> viewModel.saveKrakenApiCredentials(key, secret) },
+                        onExecuteDividendReinvestmentPlan = { plan -> viewModel.executeDividendReinvestmentPlan(plan) }
                     )
                 }
 
@@ -1065,7 +1204,9 @@ private fun AlphaNodeAuthenticatedTerminal(
                         },
                         onExportCsv = { viewModel.exportCsvReport(context) },
                         assetTotals = assetTotals,
-                        onResetPortfolioAndWallet = null
+                        onResetPortfolioAndWallet = null,
+                        auditLogs = auditLogs,
+                        onCaptureDailySnapshot = { viewModel.captureDailyEquityAndTaxSnapshot(force = true) }
                     )
                 }
 
@@ -1127,7 +1268,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onConvertCurrency = { from, to, amt ->
                             viewModel.convertCurrency(from, to, amt)
                         },
-                        onSaveRiskSettings = { minConf, minRr, riskPct, feePct, maxBuy, maxSell, dailyLoss, pushEn, bioEn ->
+                        onSaveRiskSettings = { minConf, minRr, riskPct, feePct, maxBuy, maxSell, dailyLoss, pushEn, bioEn, maxSlipBps, limitFallback ->
                             viewModel.updateRiskAndSystemSettings(
                                 minConfidence = minConf,
                                 minRrRatio = minRr,
@@ -1137,7 +1278,9 @@ private fun AlphaNodeAuthenticatedTerminal(
                                 maxSellTrade = maxSell,
                                 dailyLossLimit = dailyLoss,
                                 pushAlertsEnabled = pushEn,
-                                biometricLockEnabled = bioEn
+                                biometricLockEnabled = bioEn,
+                                maxSlippageBps = maxSlipBps,
+                                slippageLimitFallbackEnabled = limitFallback
                             )
                         },
                         onLockDeskNow = { viewModel.lockSession() },
@@ -1177,7 +1320,10 @@ private fun AlphaNodeAuthenticatedTerminal(
                         onSetVaultReservePct = { pct -> viewModel.setVaultReservePct(pct) },
                         onResetCryptoWalletTo50 = { viewModel.resetCryptoWalletTo50() },
                         onSetCustomAiBotStartingBalance = { amt -> viewModel.setCustomAiBotStartingBalance(amt) },
-                        onResetPaperAccountToZero = { viewModel.resetPaperAccountToZero() }
+                        onResetPaperAccountToZero = { viewModel.resetPaperAccountToZero() },
+                        krakenTransportStatus = krakenTransportStatus,
+                        lastKrakenSyncLabel = lastKrakenWalletSyncLabel,
+                        onSetExecutionMode = { mode -> viewModel.setExecutionMode(mode) }
                     )
                 }
             }
@@ -1311,7 +1457,7 @@ private fun AlphaNodeAuthenticatedTerminal(
                             reasonNote = "${buyTicket.sourceLabel} Buy Order Ticket"
                         )
                     },
-                    onConfirmLimitBuy = { sym, limitPx, usdAmt, unitsAmt ->
+                        onConfirmLimitBuy = { sym, limitPx, usdAmt, unitsAmt ->
                         viewModel.confirmBuyOrderFromPopup(
                             symbol = sym,
                             orderType = "LIMIT",
@@ -1328,7 +1474,9 @@ private fun AlphaNodeAuthenticatedTerminal(
                             fundingSource = buyTicket.fundingSource,
                             reasonNote = "${buyTicket.sourceLabel} Limit Buy Ticket"
                         )
-                    }
+                    },
+                    krakenLiveMode = krakenLiveMode,
+                    krakenPairSpec = krakenPairSpecs[buyTicket.symbol]
                 )
             }
 
@@ -1386,6 +1534,19 @@ private fun AlphaNodeAuthenticatedTerminal(
                     onSelectSection = { section ->
                         showSideMenuModal = false
                         when (section) {
+                            "VAULT" -> {
+                                showVaultHubScreen = true
+                            }
+                            "WALLETS_ALLOCATION" -> {
+                                showWalletsHubScreen = true
+                            }
+                            "OPTIONS_ARBITRAGE" -> {
+                                showOptionsArbitrageScreen = true
+                            }
+                            "TAX_LOSS_HARVESTING" -> {
+                                showTaxLossHarvestingScreen = true
+                            }
+
                             "CRYPTO_BOT" -> {
                                 activeTab = PrimaryNavTab.BOTS
                                 selectedBotSubTab = BotsHubSubTab.CRYPTO_BOT
@@ -1398,7 +1559,10 @@ private fun AlphaNodeAuthenticatedTerminal(
                                 activeTab = PrimaryNavTab.BOTS
                                 selectedBotSubTab = BotsHubSubTab.CURRENT_PORTFOLIO
                             }
-                            "PROMETHEUS_BOT", "PORTFOLIO_AI" -> {
+                            "PROMETHEUS_BOT" -> {
+                                showPrometheusBotHub = true
+                            }
+                            "PORTFOLIO_AI" -> {
                                 activeTab = PrimaryNavTab.BOTS
                                 selectedBotSubTab = BotsHubSubTab.PORTFOLIO_AI
                             }
@@ -1523,7 +1687,7 @@ private fun AiAppHelpModal(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "• Crypto Bot (Dual Long Holds & Quick Sells): Autonomous scalping, swing trading, and long-hold crypto execution differentiating between long-term compounders and fast momentum trades.\n• Expert Profit-First Bot: Ray Dalio & Buffett macroeconomic strategies balancing equities and ETFs.\n• 24/7 Auto-AI & Prometheus Core: 16-feature Deep Learning behavior analysis (12 widened human psychology parameters) + 20 external intelligence resources, dual-bot consensus validation, and automated portfolio cycles. AI bots can never reset your portfolio or add money to your account.",
+                    text = "• Crypto Bot (Dual Long Holds & Quick Sells): Autonomous scalping, swing trading, and long-hold crypto execution reporting directly to Master Prometheus.\n• Deep Learning Agent: Autonomous equities & ETF neural strategist with institutional Wall Street discipline reporting live telemetry to Master Prometheus.\n• 24/7 Auto-AI & Prometheus Core: 16-feature Deep Learning behavior analysis (12 widened human psychology parameters) + 20 external intelligence resources, dual-bot consensus validation, and automated portfolio cycles. AI bots can never reset your portfolio or add money to your account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateTextSecondary
                 )
@@ -1659,7 +1823,7 @@ private fun SideNavigationMenuDialog(
                 testTagId = "side_menu_prometheus_bot"
             ),
             HamburgerMenuEntry(
-                sectionKey = "SYSTEM_SETTINGS",
+                sectionKey = "VAULT",
                 label = "🔒 LOCKED GAINS VAULT (60% Savings)",
                 subtitle = "Non-Tradable Safe Harbor & 60% Trade Profit Skim",
                 keywords = "vault savings locked gains 60 skimreserve protect profit",
@@ -1695,15 +1859,7 @@ private fun SideNavigationMenuDialog(
                 textColor = SeafoamCyan,
                 testTagId = "side_menu_ai_bot_watchlist"
             ),
-            HamburgerMenuEntry(
-                sectionKey = "AI_ASSISTANT",
-                label = "🧠 AI ASSISTANT & KNOWLEDGE BOT",
-                subtitle = "Interactive Q&A Guide, Bot Strategies & Trading Encyclopedia",
-                keywords = "ai assistant help bot knowledge questions guide faq",
-                bgColor = OceanBgCardAlt,
-                textColor = SeafoamCyan,
-                testTagId = "side_menu_ai_assistant"
-            ),
+
             HamburgerMenuEntry(
                 sectionKey = "SCREENER",
                 label = "🔍 MARKET SCREENER & AUTO-INVEST",
@@ -1733,9 +1889,9 @@ private fun SideNavigationMenuDialog(
             ),
             HamburgerMenuEntry(
                 sectionKey = "EXPERTS_BOT",
-                label = "📈 EXPERT BOT",
-                subtitle = "Buffett, Dalio, Ackman & Wood Profit-First Equities Bot",
-                keywords = "expert bot stocks buffet dalio profit",
+                label = "🧠 DEEP LEARNING AGENT",
+                subtitle = "Autonomous Equities & ETF Neural Agent Reporting to Prometheus",
+                keywords = "deep learning agent dl bot stocks etf prometheus neural",
                 bgColor = OceanBgCardAlt,
                 textColor = HoneyAmber,
                 testTagId = "side_menu_expert_bot"
@@ -1758,6 +1914,25 @@ private fun SideNavigationMenuDialog(
                 textColor = SnowTextPrimary,
                 testTagId = "side_menu_trade_desk"
             ),
+            HamburgerMenuEntry(
+                sectionKey = "OPTIONS_ARBITRAGE",
+                label = "📈 OPTIONS VOLATILITY & THETA ENGINE",
+                subtitle = "Institutional Straddles, Iron Condors & Delta-Neutral Arbitrage",
+                keywords = "options volatility theta arbitrage straddle iron condor delta neutral",
+                bgColor = OceanBgCardAlt,
+                textColor = SeafoamCyan,
+                testTagId = "side_menu_options_arbitrage"
+            ),
+            HamburgerMenuEntry(
+                sectionKey = "TAX_LOSS_HARVESTING",
+                label = "📉 AUTONOMOUS TAX-LOSS HARVESTING",
+                subtitle = "Offset Capital Gains & Automatically Sweep Freed Principal to Vault",
+                keywords = "tax loss harvesting offset capital gains losses vault",
+                bgColor = OceanBgCardAlt,
+                textColor = CoralRed,
+                testTagId = "side_menu_tax_loss_harvesting"
+            ),
+
             HamburgerMenuEntry(
                 sectionKey = "SYSTEM_SETTINGS",
                 label = "⚙️ SYSTEM & API KEYS",

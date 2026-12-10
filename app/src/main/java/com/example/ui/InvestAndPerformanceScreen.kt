@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,12 +39,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
+import com.example.data.AuditLogEntry
 import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LivePnlSummary
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
+import com.example.data.SlippageAndAuditTracker
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
@@ -58,6 +61,7 @@ import com.example.ui.theme.SeafoamCyan
 import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.SnowTextPrimary
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.max
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,7 +100,9 @@ fun InvestAndPerformanceScreen(
         stockSharePct = 0.0,
         cashSharePct = 100.0
     ),
-    onResetPortfolioAndWallet: ((Double) -> Unit)? = null
+    onResetPortfolioAndWallet: ((Double) -> Unit)? = null,
+    auditLogs: List<AuditLogEntry> = emptyList(),
+    onCaptureDailySnapshot: () -> Unit = {}
 ) {
     val displayCurrency = remember(account.displayCurrency) {
         SupportedCurrency.fromCode(account.displayCurrency)
@@ -476,6 +482,149 @@ fun InvestAndPerformanceScreen(
                 }
 
                 item {
+                    val slippageStats = remember(trades) {
+                        SlippageAndAuditTracker.computePortfolioSlippageStats(trades)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
+                            .testTag("live_slippage_telemetry_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LIVE EXECUTION SLIPPAGE TELEMETRY",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SeafoamCyan
+                                )
+                                Text(
+                                    text = "${slippageStats.measuredFillCount} measured fills",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MetricColumnItem(
+                                    label = "Avg Slippage",
+                                    value = if (slippageStats.measuredFillCount == 0) "0.00 bps"
+                                    else "${"%+.2f".format(slippageStats.avgSlippagePct)}% (${"%+.1f".format(slippageStats.avgSlippageBps)} bps)",
+                                    valueColor = if (slippageStats.avgSlippagePct <= 0.05) EmeraldGreen else HoneyAmber
+                                )
+                                MetricColumnItem(
+                                    label = "Net Slippage Cost",
+                                    value = FormatUtils.formatSignedCurrency(-slippageStats.netSlippageUsd, displayCurrency, fxRates),
+                                    valueColor = if (slippageStats.netSlippageUsd <= 0.0) EmeraldGreen else CoralRed
+                                )
+                                MetricColumnItem(
+                                    label = "Best / Worst",
+                                    value = "${"%+.2f".format(slippageStats.bestFillPct)}% / ${"%+.2f".format(slippageStats.worstFillPct)}%",
+                                    valueColor = SnowTextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    val taxSummary = remember(positions, quotesMap, trades, equityHistory) {
+                        SlippageAndAuditTracker.computeTaxAndEodSummary(
+                            positions = positions,
+                            quotesMap = quotesMap,
+                            trades = trades,
+                            equityHistory = equityHistory
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, IndigoPrimary.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                            .testTag("daily_equity_tax_snapshot_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SCHEDULED DAILY EQUITY & TAX SNAPSHOT",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SeafoamCyan
+                                    )
+                                    Text(
+                                        text = "Last EOD: ${account.lastDailySnapshotDate.ifBlank { "Pending today" }} • Source: ${account.lastDailySnapshotSource.ifBlank { "Auto" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                DeskActionButton(
+                                    label = "SNAPSHOT NOW",
+                                    bgColor = SeafoamCyan,
+                                    textColor = Color(0xFF04141C),
+                                    onClick = onCaptureDailySnapshot,
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("capture_daily_snapshot_btn")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MetricColumnItem(
+                                    label = "Net Realized P/L",
+                                    value = FormatUtils.formatSignedCurrency(taxSummary.netRealizedPnlUsd, displayCurrency, fxRates),
+                                    valueColor = if (taxSummary.netRealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                                )
+                                MetricColumnItem(
+                                    label = "Harvestable Losses",
+                                    value = FormatUtils.formatSignedCurrency(taxSummary.unrealizedLossesUsd, displayCurrency, fxRates),
+                                    valueColor = if (taxSummary.unrealizedLossesUsd < 0.0) CoralRed else SlateTextSecondary
+                                )
+                                MetricColumnItem(
+                                    label = "Est. 24% Tax Offset",
+                                    value = FormatUtils.formatCurrency(taxSummary.estimatedTaxOffsetSavingsUsd, displayCurrency, fxRates),
+                                    valueColor = EmeraldGreen
+                                )
+                            }
+                            if (taxSummary.eodCheckpoints.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Recent EOD Checkpoints",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                taxSummary.eodCheckpoints.takeLast(5).reversed().forEach { pt ->
+                                    PerformanceStatRow(
+                                        label = pt.timeLabel,
+                                        value = FormatUtils.formatCurrency(pt.equityUsd, displayCurrency, fxRates),
+                                        valueColor = SeafoamCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
                     DeepLearningTelemetryCard(
                         account = account,
                         positions = positions,
@@ -655,12 +804,159 @@ fun InvestAndPerformanceScreen(
                                         color = if (tr.realizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                                     )
                                 }
+                                if (tr.expectedPriceUsd > 0.0 || tr.executionVenue.isNotBlank() || tr.exchangeTxId.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val venueLabel = tr.executionVenue.ifBlank { "PHONE" }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (venueLabel.equals("CLOUD", ignoreCase = true)) SeafoamCyan.copy(alpha = 0.2f) else IndigoPrimary.copy(alpha = 0.25f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "VENUE: $venueLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (venueLabel.equals("CLOUD", ignoreCase = true)) SeafoamCyan else SnowTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (tr.expectedPriceUsd > 0.0) {
+                                            val slipColor = when {
+                                                tr.slippagePct <= 0.0 -> EmeraldGreen
+                                                abs(tr.slippagePct) <= 0.15 -> HoneyAmber
+                                                else -> CoralRed
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(slipColor.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = SlippageAndAuditTracker.formatSlippageLabel(tr.slippagePct),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slipColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        if (tr.exchangeTxId.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(OceanBgCardAlt)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "TX: ${tr.exchangeTxId.take(16)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SlateTextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 if (tr.reason.isNotBlank()) {
                                     Text(
                                         text = tr.reason,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = SlateTextSecondary
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    val chainVerified = remember(auditLogs) {
+                        SlippageAndAuditTracker.verifyHashChain(auditLogs)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = OceanBgCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (chainVerified) EmeraldGreen.copy(alpha = 0.65f) else CoralRed,
+                                RoundedCornerShape(16.dp)
+                            )
+                            .testTag("verified_audit_log_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "IMMUTABLE AUDIT LOG (SHA-256)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SeafoamCyan
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background((if (chainVerified) EmeraldGreen else CoralRed).copy(alpha = 0.18f))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (chainVerified) "CHAIN VERIFIED (${auditLogs.size})" else "HASH CHECK FAILED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (chainVerified) EmeraldGreen else CoralRed,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (auditLogs.isEmpty()) {
+                                Text(
+                                    text = "No immutable audit records logged yet. Trades, mode switches, and kill-switch actions are cryptographically chained here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SlateTextSecondary
+                                )
+                            } else {
+                                auditLogs.take(20).forEach { entry ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(OceanBgCardAlt)
+                                            .padding(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${entry.eventType} • ${entry.actor}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SeafoamCyan,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = entry.timeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SlateTextSecondary
+                                            )
+                                        }
+                                        Text(
+                                            text = entry.summary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SnowTextPrimary
+                                        )
+                                        Text(
+                                            text = "Hash: ${entry.entryHash.take(12)} ← ${entry.prevHash.ifBlank { "GENESIS" }.take(12)}${if (entry.exchangeTxId.isNotBlank()) " • TX: ${entry.exchangeTxId.take(12)}" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SlateTextSecondary
+                                        )
+                                    }
                                 }
                             }
                         }

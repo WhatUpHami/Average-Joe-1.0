@@ -56,6 +56,17 @@ data class UserAccount(
     val cryptoBotLiveRealMoney: Boolean = false,
     val expertBotLiveRealMoney: Boolean = false,
     val masterLiveRealMoney: Boolean = false,
+    val executionMode: String = "PHONE", // PHONE or CLOUD
+    val serverWorkerId: String = "",
+    val serverWorkerStatus: String = "STANDBY",
+    val serverHeartbeatEpochMs: Long = 0L,
+    val maxSlippageBps: Double = 35.0,
+    val slippageLimitFallbackEnabled: Boolean = true,
+    val lastDailySnapshotDate: String = "",
+    val lastDailySnapshotEpochMs: Long = 0L,
+    val lastDailySnapshotSource: String = "",
+    val lastRealizedGainsYtdUsd: Double = 0.0,
+    val lastUnrealizedLossesUsd: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -113,6 +124,32 @@ data class TradeRecord(
     val trailPct: Double = 0.0,
     val confidence: Double = 0.0,
     val reason: String = "",
+    val timeLabel: String = "",
+    val expectedPriceUsd: Double = 0.0,
+    val slippageUsd: Double = 0.0,
+    val slippagePct: Double = 0.0,
+    val executionVenue: String = "PHONE",
+    val exchangeTxId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AuditLogEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val eventType: String = "ORDER_FILLED",
+    val actor: String = "PHONE_DESK",
+    val symbol: String = "",
+    val summary: String = "",
+    val detail: String = "",
+    val expectedPriceUsd: Double = 0.0,
+    val executedPriceUsd: Double = 0.0,
+    val slippagePct: Double = 0.0,
+    val exchangeTxId: String = "",
+    val entryHash: String = "",
+    val prevHash: String = "",
     val timeLabel: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -204,7 +241,14 @@ data class MarketQuoteSummary(
     val candles1m: List<OhlcvCandle> = recentCandles,
     val minuteSeries: List<Double>,
     val oneMinBars: List<Pair<Long, Double>> = emptyList(),
-    val fiveMinBars: List<Pair<Long, Double>>
+    val fiveMinBars: List<Pair<Long, Double>>,
+    val volume24h: Double = 0.0,
+    val avgVolume20: Double = 0.0,
+    val turnover24hUsd: Double = 0.0,
+    val bidPriceUsd: Double = 0.0,
+    val askPriceUsd: Double = 0.0,
+    val spreadPct: Double = 0.0,
+    val vwap24hUsd: Double = 0.0
 )
 
 data class MarketNewsItem(
@@ -235,7 +279,9 @@ data class ScreenerItem(
     val volumeRatio: Double,
     val rsi14: Double,
     val momentumScore: Double,
-    val exchange: String = "NASDAQ"
+    val exchange: String = "NASDAQ",
+    val volume24h: Double = 0.0,
+    val spreadPct: Double = 0.0
 )
 
 data class AiDecisionResult(

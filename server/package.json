@@ -1,0 +1,16 @@
+{
+  "name": "averagejoetrading-cloud-worker",
+  "version": "1.0.0",
+  "description": "24/7 Cloud Execution Worker with serialized Kraken REST mutexes, Firestore heartbeat, slippage telemetry, and SHA-256 audit logging.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2"
+  }
+}

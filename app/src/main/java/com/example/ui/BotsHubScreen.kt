@@ -15,24 +15,33 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CurrencyBitcoin
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Visibility
 import com.example.data.AiBotWatchlistItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountAssetTotals
 import com.example.data.BotAccountLedger
@@ -54,6 +66,7 @@ import com.example.data.CryptoBotStrategy
 import com.example.data.CryptoFastBotConfig
 import com.example.data.CryptoFastSignal
 import com.example.data.CryptoHoldMode
+import com.example.data.DividendReinvestmentPlan
 import com.example.data.EquityPoint
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
@@ -85,7 +98,7 @@ import com.example.ui.theme.SnowTextPrimary
 
 enum class BotsHubSubTab(val label: String) {
     CRYPTO_BOT("CRYPTO BOT"),
-    EXPERTS_BOT("EXPERTS BOT"),
+    EXPERTS_BOT("DL AGENT"),
     PORTFOLIO_AI("24/7 AUTO-AI"),
     AI_WATCHLIST("AI WATCHLIST"),
     CURRENT_PORTFOLIO("PORTFOLIO")
@@ -173,7 +186,12 @@ fun BotsHubScreen(
     onRunScreenerAutoInvest: () -> Unit = {},
     onToggleAiAssessment: () -> Unit = {},
     onSetCustomAiBotStartingBalance: ((Double) -> Unit)? = null,
-    onSelectCryptoHoldMode: (CryptoHoldMode) -> Unit = {}
+    onSelectCryptoHoldMode: (CryptoHoldMode) -> Unit = {},
+    isResettingPortfolio: Boolean = false,
+    isUpdatingLiveMode: Boolean = false,
+    krakenCredentialsConfigured: Boolean = false,
+    onSaveKrakenCredentials: ((String, String) -> Boolean)? = null,
+    onExecuteDividendReinvestmentPlan: (DividendReinvestmentPlan) -> Unit = {}
 ) {
     if (selectedSubTab != BotsHubSubTab.CRYPTO_BOT) {
         BackHandler {
@@ -276,7 +294,7 @@ fun BotsHubScreen(
                 }
             }
 
-            // 2. Expert Bot Shut-off
+            // 2. Deep Learning Agent Shut-off
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -289,7 +307,7 @@ fun BotsHubScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "📈 EXPERT",
+                        text = "🧠 DL AGENT",
                         style = MaterialTheme.typography.labelSmall,
                         color = SnowTextPrimary,
                         fontWeight = FontWeight.Bold,
@@ -427,7 +445,8 @@ fun BotsHubScreen(
                         onSelectProfitMode = onSelectProfitMode,
                         onApplyExpertPreset = onApplyExpertPreset,
                         expertGrowthHorizon = expertGrowthHorizon,
-                        onSelectExpertGrowthHorizon = onSelectExpertGrowthHorizon
+                        onSelectExpertGrowthHorizon = onSelectExpertGrowthHorizon,
+                        positions = positions
                     )
                 }
 
@@ -471,7 +490,10 @@ fun BotsHubScreen(
                         onRebalanceBotWalletsEvenly = onRebalanceBotWalletsEvenly,
                         onApplyAccountUpdates = onApplyAccountUpdates,
                         aiBotWatchlist = aiBotWatchlist,
-                        onFractionalBuyFromWatchlist = onFractionalBuyFromWatchlist
+                        onFractionalBuyFromWatchlist = onFractionalBuyFromWatchlist,
+                        isUpdatingLiveMode = isUpdatingLiveMode,
+                        krakenCredentialsConfigured = krakenCredentialsConfigured,
+                        onSaveKrakenCredentials = onSaveKrakenCredentials
                     )
                 }
 
@@ -495,7 +517,9 @@ fun BotsHubScreen(
                         displayCurrency = displayCurrency,
                         fxRates = fxRates,
                         onOpenStockDetail = onOpenStockDetail,
-                        onSetCustomAiBotStartingBalance = onSetCustomAiBotStartingBalance
+                        onSetCustomAiBotStartingBalance = onSetCustomAiBotStartingBalance,
+                        isResettingPortfolio = isResettingPortfolio,
+                        onExecuteDividendReinvestmentPlan = onExecuteDividendReinvestmentPlan
                     )
                 }
             }
@@ -704,7 +728,7 @@ fun PrometheusAiBotWatchlistTableCard(
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "Prometheus, Crypto Bot & Expert Bot are scanning live 30-second feeds. High-conviction opportunities will populate this table automatically.",
+                        text = "Prometheus, Crypto Bot & Deep Learning Agent are scanning live 30-second feeds. High-conviction opportunities will populate this table automatically.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateTextSecondary
                     )
@@ -926,8 +950,12 @@ private fun CurrentInvestmentsPortfolioSubTab(
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
     onOpenStockDetail: (String) -> Unit,
-    onSetCustomAiBotStartingBalance: ((Double) -> Unit)? = null
+    onSetCustomAiBotStartingBalance: ((Double) -> Unit)? = null,
+    isResettingPortfolio: Boolean = false,
+    onExecuteDividendReinvestmentPlan: (DividendReinvestmentPlan) -> Unit = {}
 ) {
+    var customFreshStartInput by remember { mutableStateOf("") }
+    var customFreshStartError by remember { mutableStateOf<String?>(null) }
     val activeHoldings = remember(positions) {
         positions.filter { it.quantity > 0.0 }
     }
@@ -983,7 +1011,7 @@ private fun CurrentInvestmentsPortfolioSubTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Unified Account shared by Crypto Bot, Expert Bot & Manual Desk (Cash: ${FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates)})",
+                                text = "Unified Account shared by Crypto Bot, Deep Learning Agent & Manual Desk (Cash: ${FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates)})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateTextSecondary
                             )
@@ -1045,57 +1073,155 @@ private fun CurrentInvestmentsPortfolioSubTab(
 
                     if (onSetCustomAiBotStartingBalance != null) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "FRESH START — RESET PORTFOLIO & WALLET (CLEARS ALL HOLDINGS, TRADES & CHARTS):",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = HoneyAmber,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            listOf(0.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0).forEach { preset ->
-                                val isSelected = kotlin.math.abs(account.cashUsd - preset) < 0.01 && activeHoldings.isEmpty()
-                                val isZero = preset == 0.0
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            when {
-                                                isSelected -> EmeraldGreen
-                                                isZero -> CoralRed.copy(alpha = 0.22f)
-                                                else -> OceanBgInput
-                                            }
-                                        )
-                                        .border(
-                                            1.dp,
-                                            when {
-                                                isSelected -> EmeraldGreen
-                                                isZero -> CoralRed
-                                                else -> OceanBorderSubtle
-                                            },
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .clickable { onSetCustomAiBotStartingBalance(preset) }
-                                        .padding(vertical = 6.dp)
-                                        .testTag("combined_portfolio_fresh_start_${preset.toInt()}_btn"),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                            Text(
+                                text = "FRESH START — RESET PORTFOLIO & WALLET",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HoneyAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isResettingPortfolio) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = SeafoamCyan
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "$${preset.toInt()}",
+                                        text = "RESETTING...",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = when {
-                                            isSelected -> Color(0xFF04141C)
-                                            isZero -> CoralRed
-                                            else -> SnowTextPrimary
-                                        },
+                                        color = SeafoamCyan,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
+                        }
+                        Text(
+                            text = "Clears all holdings, trades, charts, limit orders & bot P/L instantly:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val presetRows = listOf(
+                            listOf(0.0, 25.0, 50.0, 100.0),
+                            listOf(250.0, 500.0, 1000.0)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            presetRows.forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPresets.forEach { preset ->
+                                        val isSelected = kotlin.math.abs(account.cashUsd - preset) < 0.01 && activeHoldings.isEmpty()
+                                        val isZero = preset == 0.0
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    when {
+                                                        isSelected -> EmeraldGreen
+                                                        isZero -> CoralRed.copy(alpha = 0.22f)
+                                                        else -> OceanBgInput
+                                                    }
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    when {
+                                                        isSelected -> EmeraldGreen
+                                                        isZero -> CoralRed
+                                                        else -> OceanBorderSubtle
+                                                    },
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable(enabled = !isResettingPortfolio) {
+                                                    customFreshStartError = null
+                                                    onSetCustomAiBotStartingBalance(preset)
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 10.dp)
+                                                .testTag("combined_portfolio_fresh_start_${preset.toInt()}_btn"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (isZero) "$0 WIPE" else "$${preset.toInt()}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = when {
+                                                    isSelected -> Color(0xFF04141C)
+                                                    isZero -> CoralRed
+                                                    else -> SnowTextPrimary
+                                                },
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = customFreshStartInput,
+                                onValueChange = {
+                                    customFreshStartInput = it.filter { ch -> ch.isDigit() || ch == '.' }
+                                    customFreshStartError = null
+                                },
+                                label = { Text("Custom USD") },
+                                placeholder = { Text("e.g. 2500") },
+                                singleLine = true,
+                                enabled = !isResettingPortfolio,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("combined_portfolio_custom_fresh_start_input")
+                            )
+                            Button(
+                                onClick = {
+                                    val parsed = customFreshStartInput.trim().toDoubleOrNull()
+                                    if (parsed == null || parsed < 0.0 || parsed > 10_000_000.0) {
+                                        customFreshStartError = "Enter a valid amount between 0 and 10,000,000."
+                                    } else {
+                                        customFreshStartError = null
+                                        customFreshStartInput = ""
+                                        onSetCustomAiBotStartingBalance(parsed)
+                                    }
+                                },
+                                enabled = !isResettingPortfolio && customFreshStartInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SeafoamCyan,
+                                    contentColor = Color(0xFF04141C)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("combined_portfolio_custom_fresh_start_btn")
+                            ) {
+                                Text(
+                                    text = "RESET & SET",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (customFreshStartError != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = customFreshStartError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralRed
+                            )
                         }
                     }
 
@@ -1131,6 +1257,19 @@ private fun CurrentInvestmentsPortfolioSubTab(
                     }
                 }
             }
+        }
+
+        // Dividend Yield & Payout Schedule Calculator (Stocks & ETFs)
+        item(key = "dividend_yield_payout_calculator") {
+            DividendCalculatorCard(
+                positions = positions,
+                quotesMap = quotesMap,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates,
+                onOpenStockDetail = onOpenStockDetail,
+                availableCashUsd = account.cashUsd,
+                onExecuteReinvestmentPlan = onExecuteDividendReinvestmentPlan
+            )
         }
 
         if (filteredHoldings.isEmpty()) {
@@ -1285,8 +1424,219 @@ private fun PortfolioAutoAiOverviewSection(
     onRebalanceBotWalletsEvenly: (() -> Unit)? = null,
     onApplyAccountUpdates: ((Map<String, Any>) -> Unit)? = null,
     aiBotWatchlist: List<AiBotWatchlistItem> = emptyList(),
-    onFractionalBuyFromWatchlist: ((String, Double, BotFundingSource) -> Unit)? = null
+    onFractionalBuyFromWatchlist: ((String, Double, BotFundingSource) -> Unit)? = null,
+    isUpdatingLiveMode: Boolean = false,
+    krakenCredentialsConfigured: Boolean = false,
+    onSaveKrakenCredentials: ((String, String) -> Boolean)? = null
 ) {
+    val context = LocalContext.current
+    var showKrakenKeysDialog by remember { mutableStateOf(false) }
+    var pendingTargetAfterKeySave by remember { mutableStateOf<String?>(null) }
+    var pendingLiveConfirmTarget by remember { mutableStateOf<String?>(null) }
+
+    fun executeLiveToggleForTarget(target: String) {
+        when (target) {
+            "CRYPTO" -> onToggleCryptoBotLiveLicense?.invoke()
+            "EXPERT" -> onToggleExpertBotLiveLicense?.invoke()
+            "MASTER" -> onToggleMasterLiveTrading?.invoke()
+        }
+    }
+
+    fun requestLiveToggle(target: String, currentlyLive: Boolean) {
+        if (isUpdatingLiveMode) return
+        if (currentlyLive) {
+            // Reverting to Paper requires no Kraken keys or paper-wipe confirmation
+            executeLiveToggleForTarget(target)
+            return
+        }
+        val hasKeysNow = krakenCredentialsConfigured || com.example.data.KrakenExchangeClient.isCredentialsConfigured()
+        if (!hasKeysNow) {
+            pendingTargetAfterKeySave = target
+            showKrakenKeysDialog = true
+        } else {
+            pendingLiveConfirmTarget = target
+        }
+    }
+
+    if (showKrakenKeysDialog) {
+        var apiKeyInput by remember { mutableStateOf(CustomApiPreferences.getKrakenKey(context)) }
+        var apiSecretInput by remember { mutableStateOf(CustomApiPreferences.getKrakenSecret(context)) }
+        var keyValidationError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = {
+                showKrakenKeysDialog = false
+                pendingTargetAfterKeySave = null
+            },
+            containerColor = OceanBgCard,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.Key,
+                        contentDescription = "Kraken API Keys",
+                        tint = HoneyAmber,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Kraken API Keys Required",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your Kraken API Key and Private Secret to unlock real-money live trading. Keys are stored locally on this device only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = {
+                            apiKeyInput = it
+                            keyValidationError = null
+                        },
+                        label = { Text("Kraken API Key") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("kraken_dialog_api_key_input")
+                    )
+                    OutlinedTextField(
+                        value = apiSecretInput,
+                        onValueChange = {
+                            apiSecretInput = it
+                            keyValidationError = null
+                        },
+                        label = { Text("Kraken Private Secret") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("kraken_dialog_api_secret_input")
+                    )
+                    if (keyValidationError != null) {
+                        Text(
+                            text = keyValidationError.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralRed
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val k = apiKeyInput.trim()
+                        val s = apiSecretInput.trim()
+                        if (k.isEmpty() || s.isEmpty()) {
+                            keyValidationError = "Both Kraken API Key and Private Secret are required."
+                            return@Button
+                        }
+                        val saved = onSaveKrakenCredentials?.invoke(k, s) ?: run {
+                            com.example.data.KrakenExchangeClient.saveManualCredentials(context, k, s)
+                            com.example.data.KrakenExchangeClient.isCredentialsConfigured()
+                        }
+                        if (saved) {
+                            val nextTarget = pendingTargetAfterKeySave
+                            showKrakenKeysDialog = false
+                            pendingTargetAfterKeySave = null
+                            if (nextTarget != null) {
+                                pendingLiveConfirmTarget = nextTarget
+                            }
+                        } else {
+                            keyValidationError = "Could not save credentials. Check both fields and try again."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldGreen,
+                        contentColor = Color(0xFF04141C)
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("kraken_dialog_save_btn")
+                ) {
+                    Text("Save & Continue", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showKrakenKeysDialog = false
+                        pendingTargetAfterKeySave = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = SlateTextSecondary)
+                }
+            }
+        )
+    }
+
+    val activeConfirmTarget = pendingLiveConfirmTarget
+    if (activeConfirmTarget != null) {
+        val targetDisplayName = when (activeConfirmTarget) {
+            "CRYPTO" -> "Crypto Bot Live License"
+            "EXPERT" -> "Deep Learning Agent Live License"
+            else -> "Master Live Switch (All Bots)"
+        }
+        AlertDialog(
+            onDismissRequest = { pendingLiveConfirmTarget = null },
+            containerColor = OceanBgCard,
+            title = {
+                Text(
+                    text = "Confirm Real-Money Live Mode",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EmeraldGreen,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "You are activating $targetDisplayName on Kraken.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SnowTextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Before real-money orders begin, existing simulated Paper balances, holdings, and Paper trade history will be cleared in a fast cloud batch and replaced with your live Kraken balances.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateTextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingLiveConfirmTarget = null
+                        executeLiveToggleForTarget(activeConfirmTarget)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldGreen,
+                        contentColor = Color(0xFF04141C)
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_go_live_btn")
+                ) {
+                    Text("Confirm & Go Live", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingLiveConfirmTarget = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_go_live_btn")
+                ) {
+                    Text("Stay in Paper", color = HoneyAmber)
+                }
+            }
+        )
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1382,9 +1732,10 @@ private fun PortfolioAutoAiOverviewSection(
 
         // Real Money Live Trading Licenses Command Card
         item {
-            val masterLive = account.masterLiveRealMoney
-            val cryptoLive = account.cryptoBotLiveRealMoney || masterLive
-            val expertLive = account.expertBotLiveRealMoney || masterLive
+            val masterLive = account.masterLiveRealMoney || (account.cryptoBotLiveRealMoney && account.expertBotLiveRealMoney)
+            val cryptoLive = account.cryptoBotLiveRealMoney || account.masterLiveRealMoney
+            val expertLive = account.expertBotLiveRealMoney || account.masterLiveRealMoney
+            val keysReady = krakenCredentialsConfigured || com.example.data.KrakenExchangeClient.isCredentialsConfigured()
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1404,7 +1755,10 @@ private fun PortfolioAutoAiOverviewSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.AccountBalanceWallet,
                                 contentDescription = "Real Money Bot Licenses",
@@ -1420,12 +1774,73 @@ private fun PortfolioAutoAiOverviewSection(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (masterLive)
-                                        "MASTER LIVE ENGAGED • Both bots routing orders directly to Kraken"
-                                    else
-                                        "Independent real-money execution switches for Kraken REST API",
+                                    text = when {
+                                        isUpdatingLiveMode -> "Syncing live trading license & cloud ledger..."
+                                        masterLive -> "MASTER LIVE ENGAGED • Both bots routing orders directly to Kraken"
+                                        !keysReady -> "Kraken API keys not saved yet — tap any button to configure"
+                                        else -> "Kraken keys verified • Independent real-money execution switches"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (masterLive) EmeraldGreen else SlateTextSecondary
+                                    color = when {
+                                        isUpdatingLiveMode -> SeafoamCyan
+                                        masterLive -> EmeraldGreen
+                                        !keysReady -> HoneyAmber
+                                        else -> SlateTextSecondary
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        if (isUpdatingLiveMode) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SeafoamCyan.copy(alpha = 0.16f))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = SeafoamCyan
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "SYNCING",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SeafoamCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (keysReady) EmeraldGreen.copy(alpha = 0.16f)
+                                        else HoneyAmber.copy(alpha = 0.2f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (keysReady) EmeraldGreen else HoneyAmber,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        pendingTargetAfterKeySave = null
+                                        showKrakenKeysDialog = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("kraken_keys_setup_badge"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (keysReady) "KEYS READY" else "SETUP KEYS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (keysReady) EmeraldGreen else HoneyAmber,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -1442,6 +1857,7 @@ private fun PortfolioAutoAiOverviewSection(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 96.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (cryptoLive) Color(0xFF07291A) else OceanBgInput)
                                 .border(
@@ -1449,7 +1865,9 @@ private fun PortfolioAutoAiOverviewSection(
                                     if (cryptoLive) EmeraldGreen else OceanBorderSubtle,
                                     RoundedCornerShape(12.dp)
                                 )
-                                .clickable { onToggleCryptoBotLiveLicense?.invoke() }
+                                .clickable(enabled = !isUpdatingLiveMode) {
+                                    requestLiveToggle("CRYPTO", cryptoLive)
+                                }
                                 .padding(10.dp)
                                 .testTag("toggle_crypto_bot_live_license_button")
                         ) {
@@ -1487,7 +1905,12 @@ private fun PortfolioAutoAiOverviewSection(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (cryptoLive) "TAP TO REVERT TO PAPER" else "TAP TO GO LIVE",
+                                    text = when {
+                                        isUpdatingLiveMode -> "UPDATING..."
+                                        cryptoLive -> "TAP TO REVERT TO PAPER"
+                                        !keysReady -> "TAP TO ADD KEYS & GO LIVE"
+                                        else -> "TAP TO GO LIVE"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (cryptoLive) HoneyAmber else SeafoamCyan,
                                     fontWeight = FontWeight.Bold
@@ -1499,6 +1922,7 @@ private fun PortfolioAutoAiOverviewSection(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 96.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (expertLive) Color(0xFF07291A) else OceanBgInput)
                                 .border(
@@ -1506,7 +1930,9 @@ private fun PortfolioAutoAiOverviewSection(
                                     if (expertLive) EmeraldGreen else OceanBorderSubtle,
                                     RoundedCornerShape(12.dp)
                                 )
-                                .clickable { onToggleExpertBotLiveLicense?.invoke() }
+                                .clickable(enabled = !isUpdatingLiveMode) {
+                                    requestLiveToggle("EXPERT", expertLive)
+                                }
                                 .padding(10.dp)
                                 .testTag("toggle_expert_bot_live_license_button")
                         ) {
@@ -1517,7 +1943,7 @@ private fun PortfolioAutoAiOverviewSection(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "EXPERT BOT",
+                                        text = "DL AGENT",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = SnowTextPrimary,
                                         fontWeight = FontWeight.Bold
@@ -1538,13 +1964,18 @@ private fun PortfolioAutoAiOverviewSection(
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (expertLive) "Ray Dalio & Buffett LIVE on Kraken" else "Paper simulated trading",
+                                    text = if (expertLive) "Deep Learning Agent LIVE (Prometheus Fleet)" else "Paper simulated trading",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (expertLive) EmeraldGreen else SlateTextSecondary
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (expertLive) "TAP TO REVERT TO PAPER" else "TAP TO GO LIVE",
+                                    text = when {
+                                        isUpdatingLiveMode -> "UPDATING..."
+                                        expertLive -> "TAP TO REVERT TO PAPER"
+                                        !keysReady -> "TAP TO ADD KEYS & GO LIVE"
+                                        else -> "TAP TO GO LIVE"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (expertLive) HoneyAmber else SeafoamCyan,
                                     fontWeight = FontWeight.Bold
@@ -1555,10 +1986,11 @@ private fun PortfolioAutoAiOverviewSection(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Button 3: Master Button for Both Bots
+                    // Button 3: Master Button for Both Bots (single unified click target; Switch is non-overlapping)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 60.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (masterLive) Color(0xFF13361E) else Color(0xFF131D2A))
                             .border(
@@ -1566,7 +1998,9 @@ private fun PortfolioAutoAiOverviewSection(
                                 if (masterLive) EmeraldGreen else SeafoamCyan.copy(alpha = 0.7f),
                                 RoundedCornerShape(12.dp)
                             )
-                            .clickable { onToggleMasterLiveTrading?.invoke() }
+                            .clickable(enabled = !isUpdatingLiveMode) {
+                                requestLiveToggle("MASTER", masterLive)
+                            }
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag("toggle_master_live_switch_button")
                     ) {
@@ -1597,10 +2031,12 @@ private fun PortfolioAutoAiOverviewSection(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = if (masterLive)
-                                            "Crypto Bot & Expert Bot executing live real money fills on Kraken"
-                                        else
-                                            "Tap to simultaneously activate real money Kraken licenses for both bots",
+                                        text = when {
+                                            isUpdatingLiveMode -> "Updating cloud live licenses..."
+                                            masterLive -> "Crypto Bot & Deep Learning Agent executing live fills on Kraken"
+                                            !keysReady -> "Tap to enter Kraken API keys and engage both bots live"
+                                            else -> "Tap to simultaneously activate real money Kraken licenses for both bots"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SlateTextSecondary
                                     )
@@ -1608,7 +2044,8 @@ private fun PortfolioAutoAiOverviewSection(
                             }
                             Switch(
                                 checked = masterLive,
-                                onCheckedChange = { onToggleMasterLiveTrading?.invoke() }
+                                onCheckedChange = null,
+                                enabled = !isUpdatingLiveMode
                             )
                         }
                     }
@@ -1687,7 +2124,7 @@ private fun PortfolioAutoAiOverviewSection(
                             modifier = Modifier.weight(1f)
                         )
                         BotMiniTile(
-                            name = "EXPERTS BOT",
+                            name = "DL AGENT",
                             active = profitBotEnabled,
                             onClick = onSwitchToExpertsBot,
                             modifier = Modifier.weight(1f)

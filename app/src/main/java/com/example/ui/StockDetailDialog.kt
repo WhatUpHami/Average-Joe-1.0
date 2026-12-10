@@ -124,6 +124,8 @@ fun StockDetailWindowDialog(
     var activeSubpageTab by remember { mutableIntStateOf(0) } // 0 = Chart & AI, 1 = Buy & Sell Desk
     var chartMode by remember { mutableIntStateOf(0) }
     var useCandles by remember(symbol) { mutableStateOf(true) }
+    var showRsiOverlay by remember(symbol) { mutableStateOf(false) }
+    var showVolumePanel by remember(symbol) { mutableStateOf(false) }
     var scrubIdx by remember { mutableStateOf<Int?>(null) }
     var selectedFracStr by remember { mutableStateOf("0.25") }
     var customBuyCashInput by remember { mutableStateOf("50") }
@@ -181,6 +183,10 @@ fun StockDetailWindowDialog(
     }
 
     val activeCandles = if (chartMode == 0) liveZoom1mCandles else postAndFullDay1mCandles
+    val activeRsiSeries = remember(activeCandles, showRsiOverlay) {
+        if (!showRsiOverlay) emptyList()
+        else RsiTechnicalCalculator.computeRsiSeries(activeCandles.map { it.close }, period = 14)
+    }
     val safeScrub = scrubIdx?.coerceIn(0, max(0, activeCandles.size - 1))
     val activeCandle = if (safeScrub != null) activeCandles[safeScrub] else activeCandles.last()
     val firstVal = activeCandles.first().close
@@ -464,6 +470,78 @@ fun StockDetailWindowDialog(
                     }
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Market Volume, Bid/Ask Spread & VWAP Liquidity Strip
+                val vol24h = quote?.volume24h?.takeIf { it > 0.0 }
+                    ?: activeCandles.sumOf { it.volume }
+                val volRatio = quote?.volumeRatio ?: 1.0
+                val bidPx = quote?.bidPriceUsd?.takeIf { it > 0.0 } ?: livePrice
+                val askPx = quote?.askPriceUsd?.takeIf { it > 0.0 } ?: livePrice
+                val spreadPct = quote?.spreadPct ?: 0.0
+                val vwapPx = quote?.vwap24hUsd?.takeIf { it > 0.0 } ?: livePrice
+                val turnover24h = quote?.turnover24hUsd?.takeIf { it > 0.0 } ?: (vol24h * vwapPx)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = OceanBgInput,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
+                        .testTag("stock_detail_volume_spread_card")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "MARKET VOLUME & LIQUIDITY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SeafoamCyan,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "24H VWAP ${FormatUtils.formatPriceUsd(vwapPx)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "24H VOL (${"%.2fx".format(Locale.US, volRatio)} AVG)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatCompactVolume(vol24h)} (\$${FormatUtils.formatCompactVolume(turnover24h)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "BID / ASK • SPREAD",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateTextSecondary
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatPriceUsd(bidPx)} / ${FormatUtils.formatPriceUsd(askPx)} (${"%.2f%%".format(Locale.US, spreadPct)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (spreadPct > 0.5) HoneyAmber else EmeraldGreen,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Interactive Chart Container: Switch between LIVE 1M and FULL DAY + POST 1M
@@ -482,7 +560,7 @@ fun StockDetailWindowDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(0.9f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (chartMode == 0) IndigoPrimary else OceanBgCardAlt)
                                     .clickable {
@@ -494,7 +572,7 @@ fun StockDetailWindowDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "LIVE (1M)",
+                                    text = "LIVE 1M",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SnowTextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -502,7 +580,7 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(0.95f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (chartMode == 1) IndigoPrimary else OceanBgCardAlt)
                                     .clickable {
@@ -514,7 +592,7 @@ fun StockDetailWindowDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "FULL + POST",
+                                    text = "FULL+EXT",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SnowTextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -522,7 +600,7 @@ fun StockDetailWindowDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(0.85f)
+                                    .weight(0.8f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (useCandles) EmeraldGreen else OceanBgCardAlt)
                                     .clickable { useCandles = !useCandles }
@@ -531,9 +609,53 @@ fun StockDetailWindowDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (useCandles) "CANDLES" else "LINE",
+                                    text = if (useCandles) "CANDLE" else "LINE",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (useCandles) Color(0xFF04141C) else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.65f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
+                                    .border(
+                                        1.dp,
+                                        if (showRsiOverlay) Color(0xFFB388FF) else OceanBorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { showRsiOverlay = !showRsiOverlay }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_chart_rsi_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (showRsiOverlay) "RSI+" else "RSI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (showRsiOverlay) Color(0xFFE1C4FF) else SnowTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.65f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                                    .border(
+                                        1.dp,
+                                        if (showVolumePanel) SeafoamCyan else OceanBorderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { showVolumePanel = !showVolumePanel }
+                                    .padding(vertical = 7.dp)
+                                    .testTag("window_chart_vol_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (showVolumePanel) "VOL+" else "VOL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (showVolumePanel) SeafoamCyan else SnowTextPrimary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -755,6 +877,17 @@ fun StockDetailWindowDialog(
                                 }
                             }
 
+                            if (showRsiOverlay && activeRsiSeries.size >= 2) {
+                                drawRsiPriceCanvasOverlay(
+                                    rsiValues = activeRsiSeries,
+                                    padX = padX,
+                                    padY = padY,
+                                    plotW = plotW,
+                                    plotH = plotH,
+                                    useCandleCenters = useCandles
+                                )
+                            }
+
                             // Average Buy-In Entry Line drawn prominently on top
                             if (entryPriceUsd > 0.0) {
                                 drawHorizontalPriceBadgeLine(
@@ -770,6 +903,25 @@ fun StockDetailWindowDialog(
                                     textMeasurer = textMeasurer
                                 )
                             }
+                        }
+
+                        if (showRsiOverlay && activeRsiSeries.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            RsiOscillatorSubPanel(
+                                symbol = symbol,
+                                rsiSeries = activeRsiSeries,
+                                scrubIndex = safeScrub,
+                                useCandleCenters = useCandles
+                            )
+                        }
+
+                        if (showVolumePanel && activeCandles.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            VolumeHistogramSubPanel(
+                                symbol = symbol,
+                                candles = activeCandles,
+                                scrubIndex = safeScrub
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))

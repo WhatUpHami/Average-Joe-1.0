@@ -52,8 +52,17 @@ data class KrakenBalanceSnapshot(
     val jpyFree: Double = 0.0,
     val cadFree: Double = 0.0,
     val fetchedEpochMs: Long = System.currentTimeMillis(),
-    val sourceTransport: String = "REST"
-)
+    val sourceTransport: String = "REST",
+    val heldInOrdersByAsset: Map<String, Double> = emptyMap(),
+    val stakedOrEarnBalances: Map<String, Double> = emptyMap(),
+    val accountingReport: KrakenTrueAccountReport? = null
+) {
+    val pooledCryptoDollarUsd: Double
+        get() = max(0.0, assetBalances["USDC"] ?: 0.0) + max(0.0, assetBalances["USDT"] ?: 0.0)
+
+    val totalTradableDollarCashUsd: Double
+        get() = max(0.0, usdFree) + pooledCryptoDollarUsd
+}
 
 data class KrakenPairSpec(
     val pairName: String,
@@ -76,6 +85,14 @@ data class KrakenTickerSnapshot(
     val high24hUsd: Double,
     val spreadPct: Double,
     val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class KrakenWithdrawalResult(
+    val refid: String,
+    val asset: String,
+    val amount: Double,
+    val estimatedFee: Double,
+    val keyName: String
 )
 
 class KrakenApiException(
@@ -131,8 +148,39 @@ open class KrakenExchangeClient(
             "GRT" to listOf("GRTUSD"),
             "SHIB" to listOf("SHIBUSD"),
             "PEPE" to listOf("PEPEUSD"),
-            "WIF" to listOf("WIFUSD")
+            "WIF" to listOf("WIFUSD"),
+            "USDC" to listOf("USDCUSD"),
+            "USDT" to listOf("USDTUSD")
         )
+
+        val KRAKEN_XSTOCKS_PAIRS: Map<String, String> = mapOf(
+            "AAPL" to "AAPLXUSD",
+            "NVDA" to "NVDAXUSD",
+            "MSFT" to "MSFTXUSD",
+            "TSLA" to "TSLAXUSD",
+            "AMZN" to "AMZNXUSD",
+            "META" to "METAXUSD",
+            "GOOGL" to "GOOGLXUSD",
+            "SPY" to "SPYXUSD",
+            "QQQ" to "QQQXUSD",
+            "GLD" to "GLDXUSD"
+        )
+
+        fun supportsTokenizedEquity(symbol: String): Boolean =
+            MarketCatalog.cleanSymbol(symbol) in KRAKEN_XSTOCKS_PAIRS
+
+        fun isXStocksEnabled(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("kraken_xstocks_enabled", false)
+
+        fun setXStocksEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("kraken_xstocks_enabled", enabled)
+                .apply()
+        }
 
         private val KRAKEN_BALANCE_ASSET_MAP: Map<String, String> = mapOf(
             "ZUSD" to "USD",
@@ -202,6 +250,9 @@ open class KrakenExchangeClient(
 
         fun toWsPairSymbol(symbol: String): String {
             val clean = MarketCatalog.cleanSymbol(symbol)
+            if (clean in KRAKEN_XSTOCKS_PAIRS.values && clean.endsWith("USD")) {
+                return "${clean.removeSuffix("USD")}/USD"
+            }
             return "$clean/USD"
         }
 
@@ -243,12 +294,17 @@ open class KrakenExchangeClient(
             var lockedNonSpotUsd = 0.0
             var lockedAssetCount = 0
             val map = mutableMapOf<String, Double>()
+            val stakedOrEarnMap = mutableMapOf<String, Double>()
 
             for ((rawKey, amount) in rawEntries) {
                 if (amount <= 0.0) continue
                 val normalized = normalizeSpotBalanceAsset(rawKey)
                 if (normalized == null) {
                     lockedAssetCount += 1
+                    val underlying = KrakenAccountingEngine.normalizeUnderlyingAsset(rawKey)
+                    if (underlying.isNotBlank()) {
+                        stakedOrEarnMap[underlying] = (stakedOrEarnMap[underlying] ?: 0.0) + amount
+                    }
                     val upperRaw = rawKey.trim().uppercase(Locale.US)
                     if (upperRaw.startsWith("USD") || upperRaw.startsWith("ZUSD")) {
                         lockedNonSpotUsd += amount
@@ -274,7 +330,8 @@ open class KrakenExchangeClient(
                 jpyFree = jpyFree,
                 cadFree = cadFree,
                 fetchedEpochMs = System.currentTimeMillis(),
-                sourceTransport = sourceTransport
+                sourceTransport = sourceTransport,
+                stakedOrEarnBalances = stakedOrEarnMap
             )
         }
 
@@ -325,6 +382,17 @@ open class KrakenExchangeClient(
         private val _wsLiveBalanceFlow = MutableStateFlow<KrakenBalanceSnapshot?>(null)
         val wsLiveBalanceFlow: StateFlow<KrakenBalanceSnapshot?> = _wsLiveBalanceFlow.asStateFlow()
 
+        private val _krakenAccountReportFlow = MutableStateFlow<KrakenTrueAccountReport?>(null)
+        val krakenAccountReportFlow: StateFlow<KrakenTrueAccountReport?> = _krakenAccountReportFlow.asStateFlow()
+
+        internal fun publishAccountReport(report: KrakenTrueAccountReport?) {
+            if (report != null) {
+                _krakenAccountReportFlow.value = report
+            }
+        }
+
+        private const val ACCOUNTING_AUDIT_CACHE_MS = 180_000L
+
         @Volatile
         private var publicWsSocket: WebSocket? = null
 
@@ -348,6 +416,24 @@ open class KrakenExchangeClient(
 
         private val pendingWsReplies = ConcurrentHashMap<Long, CompletableDeferred<JSONObject>>()
         private val liveWsAssetHoldings = ConcurrentHashMap<String, Double>()
+        private val liveWsStakedOrEarnHoldings = ConcurrentHashMap<String, Double>()
+
+        @Volatile
+        private var cachedAuditTrades: List<KrakenTradeFill> = emptyList()
+
+        @Volatile
+        private var cachedAuditLedgers: List<KrakenLedgerEntry> = emptyList()
+
+        @Volatile
+        private var cachedTradesOk: Boolean = false
+
+        @Volatile
+        private var cachedLedgersOk: Boolean = false
+
+        @Volatile
+        private var lastFullAuditEpochMs: Long = 0L
+
+        private val dailyOhlcCache = ConcurrentHashMap<String, List<OhlcvCandle>>()
 
         @Volatile
         private var liveWsUsdFree: Double = 0.0
@@ -394,7 +480,17 @@ open class KrakenExchangeClient(
             manualApiSecret = apiSecret.trim()
             currentWsAuthToken = ""
             wsAuthTokenFetchedMs = 0L
+            lastFullAuditEpochMs = 0L
+            cachedAuditTrades = emptyList()
+            cachedAuditLedgers = emptyList()
+            cachedTradesOk = false
+            cachedLedgersOk = false
+            _krakenAccountReportFlow.value = null
             _credentialsConfiguredFlow.value = isCredentialsConfigured()
+        }
+
+        fun invalidateAccountingCache() {
+            lastFullAuditEpochMs = 0L
         }
 
         fun saveManualCredentials(context: Context, apiKey: String, apiSecret: String) {
@@ -435,6 +531,7 @@ open class KrakenExchangeClient(
 
         fun candidatePairsForSymbol(symbol: String): List<String> {
             val sym = MarketCatalog.cleanSymbol(symbol)
+            if (sym in KRAKEN_XSTOCKS_PAIRS.values) return listOf(sym)
             return PAIR_OVERRIDES[sym] ?: listOf("${sym}USD", "X${sym}ZUSD")
         }
 
@@ -736,6 +833,7 @@ open class KrakenExchangeClient(
                 val dataArr = root.optJSONArray("data") ?: return
                 if (msgType == "snapshot") {
                     liveWsAssetHoldings.clear()
+                    liveWsStakedOrEarnHoldings.clear()
                     liveWsUsdFree = 0.0
                     liveWsEurFree = 0.0
                     liveWsGbpFree = 0.0
@@ -755,6 +853,14 @@ open class KrakenExchangeClient(
                     val normalized = normalizeSpotBalanceAsset(rawAsset)
                     if (normalized == null) {
                         liveWsLockedCount += 1
+                        val underlying = KrakenAccountingEngine.normalizeUnderlyingAsset(rawAsset)
+                        if (underlying.isNotBlank()) {
+                            if (balanceVal > 1e-10) {
+                                liveWsStakedOrEarnHoldings[underlying] = max(0.0, balanceVal)
+                            } else {
+                                liveWsStakedOrEarnHoldings.remove(underlying)
+                            }
+                        }
                         val upperRaw = rawAsset.trim().uppercase(Locale.US)
                         if (upperRaw.startsWith("USD") || upperRaw.startsWith("ZUSD")) {
                             liveWsLockedUsd = max(0.0, balanceVal)
@@ -776,17 +882,21 @@ open class KrakenExchangeClient(
                         }
                     }
                 }
+                val prevSnap = _wsLiveBalanceFlow.value
                 _wsLiveBalanceFlow.value = KrakenBalanceSnapshot(
                     usdFree = liveWsUsdFree,
                     assetBalances = liveWsAssetHoldings.toMap(),
-                    lockedNonSpotUsd = liveWsLockedUsd,
+                    lockedNonSpotUsd = prevSnap?.lockedNonSpotUsd ?: liveWsLockedUsd,
                     lockedAssetCount = liveWsLockedCount,
                     eurFree = liveWsEurFree,
                     gbpFree = liveWsGbpFree,
                     jpyFree = liveWsJpyFree,
                     cadFree = liveWsCadFree,
                     fetchedEpochMs = System.currentTimeMillis(),
-                    sourceTransport = "WS v2"
+                    sourceTransport = "WS v2",
+                    heldInOrdersByAsset = prevSnap?.heldInOrdersByAsset ?: emptyMap(),
+                    stakedOrEarnBalances = liveWsStakedOrEarnHoldings.toMap(),
+                    accountingReport = prevSnap?.accountingReport ?: _krakenAccountReportFlow.value
                 )
             }
         } catch (_: Exception) {
@@ -1012,14 +1122,226 @@ open class KrakenExchangeClient(
         }
     }
 
-    open suspend fun fetchLiveBalances(): KrakenBalanceSnapshot = withContext(Dispatchers.IO) {
-        val respJson = executePrivatePost(
-            uriPath = "/0/private/Balance",
-            params = emptyMap(),
-            notifyGlobalError = false
+    @Volatile
+    private var valuationSpotPricesUsd: Map<String, Double> = emptyMap()
+
+    @Volatile
+    private var valuationFxRates: Map<String, Double> = emptyMap()
+
+    open fun setValuationContext(spotPricesUsd: Map<String, Double>, fxRates: Map<String, Double>) {
+        valuationSpotPricesUsd = spotPricesUsd
+        valuationFxRates = fxRates
+    }
+
+    open suspend fun fetchLiveBalances(): KrakenBalanceSnapshot =
+        fetchLiveBalancesWithAccounting(
+            forceFullAudit = false,
+            spotPricesUsd = valuationSpotPricesUsd,
+            fxRates = valuationFxRates
         )
-        val result = respJson.optJSONObject("result") ?: JSONObject()
-        val parsed = parseBalanceMap(result, sourceTransport = "REST")
+
+    open suspend fun fetchLiveBalancesWithAccounting(
+        forceFullAudit: Boolean = false,
+        spotPricesUsd: Map<String, Double> = emptyMap(),
+        fxRates: Map<String, Double> = emptyMap()
+    ): KrakenBalanceSnapshot = withContext(Dispatchers.IO) {
+        // 1. Prefer BalanceEx (exposes hold_trade open order locks); fall back seamlessly to Balance
+        val balanceExEntries: Map<String, KrakenBalanceExEntry> = try {
+            val exResp = executePrivatePost(
+                uriPath = "/0/private/BalanceEx",
+                params = emptyMap(),
+                notifyGlobalError = false
+            )
+            KrakenAccountingEngine.parseBalanceExMap(exResp.optJSONObject("result") ?: JSONObject())
+        } catch (_: Exception) {
+            val balResp = executePrivatePost(
+                uriPath = "/0/private/Balance",
+                params = emptyMap(),
+                notifyGlobalError = false
+            )
+            val res = balResp.optJSONObject("result") ?: JSONObject()
+            val fallback = LinkedHashMap<String, KrakenBalanceExEntry>()
+            val keys = res.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val amount = res.optString(rawKey).toDoubleOrNull()
+                    ?: res.optDouble(rawKey, Double.NaN).takeIf { !it.isNaN() }
+                    ?: 0.0
+                if (amount > 0.0) {
+                    fallback[rawKey] = KrakenBalanceExEntry(rawKey = rawKey, balance = amount, holdTrade = 0.0)
+                }
+            }
+            fallback
+        }
+
+        // 2. TradeBalance gives Kraken's authoritative equivalent USD balance & equity
+        val tradeBalanceSnap = try {
+            val tbResp = executePrivatePost(
+                uriPath = "/0/private/TradeBalance",
+                params = mapOf("asset" to "ZUSD"),
+                notifyGlobalError = false
+            )
+            tbResp.optJSONObject("result")?.let { KrakenAccountingEngine.parseTradeBalance(it) }
+        } catch (_: Exception) {
+            null
+        }
+
+        // 3. TradesHistory + Ledgers (cached up to 3 minutes unless forced so 20s ticks stay rate-limit friendly)
+        val nowMs = System.currentTimeMillis()
+        val auditDue = forceFullAudit ||
+            lastFullAuditEpochMs == 0L ||
+            (nowMs - lastFullAuditEpochMs) >= ACCOUNTING_AUDIT_CACHE_MS
+
+        var trades: List<KrakenTradeFill> = cachedAuditTrades
+        var ledgers: List<KrakenLedgerEntry> = cachedAuditLedgers
+        var tradesOk = cachedTradesOk
+        var ledgersOk = cachedLedgersOk
+
+        if (auditDue) {
+            val fetchedTrades = try {
+                fetchTradesHistoryPaged(maxPages = 5) to true
+            } catch (_: Exception) {
+                cachedAuditTrades to false
+            }
+            trades = fetchedTrades.first
+            tradesOk = fetchedTrades.second
+
+            val fetchedLedgers = try {
+                fetchLedgersPaged(maxPages = 5) to true
+            } catch (_: Exception) {
+                cachedAuditLedgers to false
+            }
+            ledgers = fetchedLedgers.first
+            ledgersOk = fetchedLedgers.second
+
+            if (tradesOk) cachedAuditTrades = trades
+            if (ledgersOk) cachedAuditLedgers = ledgers
+            cachedTradesOk = tradesOk
+            cachedLedgersOk = ledgersOk
+            lastFullAuditEpochMs = nowMs
+        }
+
+        // 4. Resolve spot prices map (caller quotes -> tickerCache -> public ticker fetch for held coins)
+        val resolvedPrices = HashMap<String, Double>(spotPricesUsd)
+        for ((sym, ticker) in tickerCache) {
+            if ((resolvedPrices[sym] ?: 0.0) <= 0.0 && ticker.lastPriceUsd > 0.0) {
+                resolvedPrices[sym] = ticker.lastPriceUsd
+            }
+        }
+        val heldAssets = balanceExEntries.keys
+            .map { KrakenAccountingEngine.normalizeUnderlyingAsset(it) }
+            .filter { it.isNotBlank() && !KrakenAccountingEngine.isFiatAsset(it) }
+            .distinct()
+        for (sym in heldAssets) {
+            if ((resolvedPrices[sym] ?: 0.0) <= 0.0) {
+                if (sym == "USDC" || sym == "USDT") {
+                    resolvedPrices[sym] = 1.0
+                } else {
+                    try {
+                        val t = fetchPublicTicker(sym)
+                        if (t != null && t.lastPriceUsd > 0.0) {
+                            resolvedPrices[sym] = t.lastPriceUsd
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        // Prefetch daily historical OHLC candles for any non-fiat deposits so crypto deposits are priced at deposit date
+        val depositCryptoAssets = ledgers
+            .filter { it.type == "deposit" && !KrakenAccountingEngine.isFiatAsset(it.normalizedAsset) }
+            .map { it.normalizedAsset }
+            .distinct()
+        for (sym in depositCryptoAssets) {
+            if (!dailyOhlcCache.containsKey(sym)) {
+                try {
+                    val dailyCandles = fetchPublicOhlc(sym, intervalMinutes = 1440)
+                    if (dailyCandles.isNotEmpty()) {
+                        dailyOhlcCache[sym] = dailyCandles
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val historicalPriceLookup: (String, Long) -> Double? = { sym, tsSec ->
+            val candles = dailyOhlcCache[sym]
+            if (candles.isNullOrEmpty()) {
+                null
+            } else {
+                candles.minByOrNull { kotlin.math.abs(it.timestampSec - tsSec) }?.close?.takeIf { it > 0.0 }
+            }
+        }
+
+        val report = KrakenAccountingEngine.computeTrueAccountReport(
+            balanceExEntries = balanceExEntries,
+            tradeBalance = tradeBalanceSnap,
+            trades = trades,
+            ledgers = ledgers,
+            spotPricesUsd = resolvedPrices,
+            fxRates = fxRates,
+            historicalPriceLookup = historicalPriceLookup,
+            tradesQuerySucceeded = tradesOk,
+            ledgersQuerySucceeded = ledgersOk
+        )
+        _krakenAccountReportFlow.value = report
+
+        // 5. Build KrakenBalanceSnapshot keeping spot-available balances separate from earn/order holds
+        var usdFree = 0.0
+        var eurFree = 0.0
+        var gbpFree = 0.0
+        var jpyFree = 0.0
+        var cadFree = 0.0
+        var lockedNonSpotUsd = report.stakedEarnTotalUsd + report.heldInOrdersTotalUsd
+        var lockedAssetCount = 0
+        val spotAssetsMap = mutableMapOf<String, Double>()
+        val heldInOrdersMap = mutableMapOf<String, Double>()
+        val stakedEarnMap = mutableMapOf<String, Double>()
+
+        for ((rawKey, entry) in balanceExEntries) {
+            val spotNorm = normalizeSpotBalanceAsset(rawKey)
+            val underlying = KrakenAccountingEngine.normalizeUnderlyingAsset(rawKey)
+            if (spotNorm == null) {
+                lockedAssetCount += 1
+                if (underlying.isNotBlank() && entry.balance > 0.0) {
+                    stakedEarnMap[underlying] = (stakedEarnMap[underlying] ?: 0.0) + entry.balance
+                }
+                continue
+            }
+            if (entry.holdTrade > 0.0) {
+                lockedAssetCount += 1
+                heldInOrdersMap[spotNorm] = (heldInOrdersMap[spotNorm] ?: 0.0) + entry.holdTrade
+            }
+            val freeBal = entry.freeBalance
+            when (spotNorm) {
+                "USD" -> usdFree += freeBal
+                "EUR" -> eurFree += freeBal
+                "GBP" -> gbpFree += freeBal
+                "JPY" -> jpyFree += freeBal
+                "CAD" -> cadFree += freeBal
+                else -> if (freeBal > 1e-12) {
+                    spotAssetsMap[spotNorm] = (spotAssetsMap[spotNorm] ?: 0.0) + freeBal
+                }
+            }
+        }
+
+        val parsed = KrakenBalanceSnapshot(
+            usdFree = usdFree,
+            assetBalances = spotAssetsMap,
+            lockedNonSpotUsd = lockedNonSpotUsd,
+            lockedAssetCount = lockedAssetCount,
+            eurFree = eurFree,
+            gbpFree = gbpFree,
+            jpyFree = jpyFree,
+            cadFree = cadFree,
+            fetchedEpochMs = System.currentTimeMillis(),
+            sourceTransport = "REST",
+            heldInOrdersByAsset = heldInOrdersMap,
+            stakedOrEarnBalances = stakedEarnMap,
+            accountingReport = report
+        )
+
         // Seed live WS mirror cache so future WS updates start cleanly from exact REST state
         liveWsUsdFree = parsed.usdFree
         liveWsEurFree = parsed.eurFree
@@ -1030,8 +1352,52 @@ open class KrakenExchangeClient(
         liveWsLockedCount = parsed.lockedAssetCount
         liveWsAssetHoldings.clear()
         liveWsAssetHoldings.putAll(parsed.assetBalances)
+        liveWsStakedOrEarnHoldings.clear()
+        liveWsStakedOrEarnHoldings.putAll(stakedEarnMap)
         _wsLiveBalanceFlow.value = parsed
         parsed
+    }
+
+    private suspend fun fetchTradesHistoryPaged(maxPages: Int = 5): List<KrakenTradeFill> {
+        val all = ArrayList<KrakenTradeFill>()
+        var offset = 0
+        for (page in 0 until maxPages) {
+            val resp = executePrivatePost(
+                uriPath = "/0/private/TradesHistory",
+                params = mapOf("trades" to "true", "ofs" to offset.toString()),
+                notifyGlobalError = false
+            )
+            val resultObj = resp.optJSONObject("result") ?: break
+            val totalCount = resultObj.optInt("count", 0)
+            val pageRows = KrakenAccountingEngine.parseTradesHistory(resultObj)
+            if (pageRows.isEmpty()) break
+            all.addAll(pageRows)
+            offset += pageRows.size
+            if (totalCount > 0 && offset >= totalCount) break
+            if (pageRows.size < 50) break
+        }
+        return all.distinctBy { it.txid }.sortedBy { it.timeSec }
+    }
+
+    private suspend fun fetchLedgersPaged(maxPages: Int = 5): List<KrakenLedgerEntry> {
+        val all = ArrayList<KrakenLedgerEntry>()
+        var offset = 0
+        for (page in 0 until maxPages) {
+            val resp = executePrivatePost(
+                uriPath = "/0/private/Ledgers",
+                params = mapOf("ofs" to offset.toString()),
+                notifyGlobalError = false
+            )
+            val resultObj = resp.optJSONObject("result") ?: break
+            val totalCount = resultObj.optInt("count", 0)
+            val pageRows = KrakenAccountingEngine.parseLedgers(resultObj)
+            if (pageRows.isEmpty()) break
+            all.addAll(pageRows)
+            offset += pageRows.size
+            if (totalCount > 0 && offset >= totalCount) break
+            if (pageRows.size < 50) break
+        }
+        return all.distinctBy { it.ledgerId }.sortedBy { it.timeSec }
     }
 
     suspend fun submitMarketOrder(
@@ -1081,6 +1447,7 @@ open class KrakenExchangeClient(
                 volume = numericVol
             )
             if (wsAttempt != null) {
+                invalidateAccountingCache()
                 return@withContext KrakenOrderResult(
                     txid = wsAttempt,
                     description = "$side $cleanVolume ${pairSpec.wsName} @ WS market",
@@ -1112,6 +1479,7 @@ open class KrakenExchangeClient(
         val txid = if (txidArr != null && txidArr.length() > 0) txidArr.optString(0) else "KRAKEN-ORDER"
         val descr = result.optJSONObject("descr")?.optString("order") ?: "$side $cleanVolume $pair @ market"
 
+        invalidateAccountingCache()
         KrakenOrderResult(
             txid = txid,
             description = descr,
@@ -1283,6 +1651,79 @@ open class KrakenExchangeClient(
         } catch (_: Exception) {
             false
         }
+    }
+
+    suspend fun fetchWithdrawalFeeEstimate(
+        asset: String,
+        keyName: String,
+        amount: Double
+    ): Double = withContext(Dispatchers.IO) {
+        val cleanAsset = MarketCatalog.cleanSymbol(asset).ifBlank { "USDC" }
+        val cleanKey = keyName.trim()
+        if (cleanKey.isBlank() || amount <= 0.0) return@withContext 0.0
+        val respJson = executePrivatePost(
+            uriPath = "/0/private/WithdrawInfo",
+            params = mapOf(
+                "asset" to cleanAsset,
+                "key" to cleanKey,
+                "amount" to formatKrakenVolume(amount, 6)
+            ),
+            notifyGlobalError = false
+        )
+        val result = respJson.optJSONObject("result")
+        result?.optString("fee", "0")?.toDoubleOrNull() ?: 0.0
+    }
+
+    suspend fun submitCryptoWithdrawal(
+        asset: String,
+        keyName: String,
+        amount: Double
+    ): KrakenWithdrawalResult = withContext(Dispatchers.IO) {
+        val cleanAsset = MarketCatalog.cleanSymbol(asset).ifBlank { "USDC" }
+        val cleanKey = keyName.trim()
+        if (cleanKey.isBlank()) {
+            throw KrakenApiException(
+                title = "Kraken Withdrawal Key Required",
+                detail = "Enter the allowlisted Kraken withdrawal address name (e.g., Alpaca-USDC) configured in your Kraken Security settings.",
+                endpoint = "/0/private/Withdraw"
+            )
+        }
+        if (amount <= 0.0) {
+            throw KrakenApiException(
+                title = "Invalid Transfer Amount",
+                detail = "Withdrawal amount must be greater than zero.",
+                endpoint = "/0/private/Withdraw"
+            )
+        }
+        val feeEst = try {
+            fetchWithdrawalFeeEstimate(cleanAsset, cleanKey, amount)
+        } catch (_: Exception) {
+            0.0
+        }
+        val respJson = executePrivatePost(
+            uriPath = "/0/private/Withdraw",
+            params = mapOf(
+                "asset" to cleanAsset,
+                "key" to cleanKey,
+                "amount" to formatKrakenVolume(amount, 6)
+            ),
+            notifyGlobalError = false
+        )
+        val result = respJson.optJSONObject("result")
+            ?: throw KrakenApiException(
+                title = "Kraken Empty Withdraw Response",
+                detail = "Kraken /0/private/Withdraw returned an empty result.",
+                endpoint = "/0/private/Withdraw"
+            )
+        val refid = result.optString("refid", "").ifBlank { "KR-WD-${System.currentTimeMillis()}" }
+        invalidateAccountingCache()
+        KrakenWithdrawalResult(
+            refid = refid,
+            asset = cleanAsset,
+            amount = amount,
+            estimatedFee = feeEst,
+            keyName = cleanKey
+        )
     }
 
     private suspend fun executePrivatePost(

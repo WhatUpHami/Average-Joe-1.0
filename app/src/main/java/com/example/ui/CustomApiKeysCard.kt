@@ -106,12 +106,16 @@ object CustomApiPreferences {
             .remove(KEY_CUSTOM_KEY)
             .apply()
         com.example.data.KrakenExchangeClient.updateManualCredentials("", "")
+        com.example.data.AlpacaBrokerClient.updateManualCredentials("", "")
     }
 }
 
 @Composable
 fun CustomApiKeysCard(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    alpacaLiveEndpointEnabled: Boolean? = null,
+    onToggleAlpacaLiveEndpoint: (() -> Unit)? = null,
+    onSaveAlpacaCredentials: ((String, String) -> Boolean)? = null
 ) {
     val context = LocalContext.current
     var activeProvider by remember { mutableStateOf(CustomApiPreferences.getActiveAiProvider(context)) }
@@ -120,6 +124,13 @@ fun CustomApiKeysCard(
 
     var krakenKey by remember { mutableStateOf(CustomApiPreferences.getKrakenKey(context)) }
     var krakenSecret by remember { mutableStateOf(CustomApiPreferences.getKrakenSecret(context)) }
+    var alpacaKey by remember { mutableStateOf(CustomApiPreferences.getAlpacaKey(context)) }
+    var alpacaSecret by remember { mutableStateOf(CustomApiPreferences.getAlpacaSecret(context)) }
+    var localAlpacaLiveEndpoint by remember(alpacaLiveEndpointEnabled) {
+        mutableStateOf(
+            alpacaLiveEndpointEnabled ?: com.example.data.AlpacaBrokerClient.isLiveEndpointEnabled(context)
+        )
+    }
     var geminiKey by remember { mutableStateOf(CustomApiPreferences.getGeminiKey(context)) }
     var openAiKey by remember { mutableStateOf(CustomApiPreferences.getOpenAiKey(context)) }
     var anthropicKey by remember { mutableStateOf(CustomApiPreferences.getAnthropicKey(context)) }
@@ -272,7 +283,7 @@ fun CustomApiKeysCard(
 
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "API KEYS (GEMINI, OPENAI, CLAUDE, DEEPSEEK)",
+                text = "BUILT-IN GEMINI (ZERO KEY NEEDED) & OPTIONAL 3P API KEYS",
                 style = MaterialTheme.typography.labelSmall,
                 color = SeafoamCyan,
                 fontWeight = FontWeight.Bold
@@ -282,7 +293,7 @@ fun CustomApiKeysCard(
             CompactDeskInput(
                 value = geminiKey,
                 onValueChange = { geminiKey = it },
-                label = "Gemini API Key (Optional)",
+                label = "Gemini Key Override (Not Needed — Built-In)",
                 isNumber = false,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -322,19 +333,133 @@ fun CustomApiKeysCard(
 
             CompactDeskInput(
                 value = krakenKey,
-                onValueChange = { krakenKey = it },
+                onValueChange = {
+                    krakenKey = it
+                    savedFeedback = false
+                },
                 label = "Kraken API Key",
                 isNumber = false,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("kraken_api_key_input")
             )
             Spacer(modifier = Modifier.height(6.dp))
             CompactDeskInput(
                 value = krakenSecret,
-                onValueChange = { krakenSecret = it },
+                onValueChange = {
+                    krakenSecret = it
+                    savedFeedback = false
+                },
                 label = "Kraken API Secret",
                 isNumber = false,
-                modifier = Modifier.fillMaxWidth()
+                isSecret = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("kraken_api_secret_input")
             )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "ALPACA BROKERAGE (US STOCKS & ETFS)",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFFFB74D),
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            CompactDeskInput(
+                value = alpacaKey,
+                onValueChange = {
+                    alpacaKey = it
+                    savedFeedback = false
+                },
+                label = "Alpaca API Key ID (PK... / AK...)",
+                isNumber = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("alpaca_api_key_input")
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            CompactDeskInput(
+                value = alpacaSecret,
+                onValueChange = {
+                    alpacaSecret = it
+                    savedFeedback = false
+                },
+                label = "Alpaca API Secret Key",
+                isNumber = false,
+                isSecret = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("alpaca_api_secret_input")
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !localAlpacaLiveEndpoint,
+                    onClick = {
+                        if (localAlpacaLiveEndpoint) {
+                            if (onToggleAlpacaLiveEndpoint != null) {
+                                onToggleAlpacaLiveEndpoint()
+                            } else {
+                                com.example.data.AlpacaBrokerClient.setLiveEndpointEnabled(context, false)
+                            }
+                            localAlpacaLiveEndpoint = false
+                        }
+                    },
+                    label = {
+                        Text(
+                            text = "PAPER (paper-api)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SeafoamCyan.copy(alpha = 0.25f),
+                        selectedLabelColor = SeafoamCyan,
+                        containerColor = Color(0xFF0C2430),
+                        labelColor = SlateTextSecondary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("alpaca_endpoint_paper_chip")
+                )
+                FilterChip(
+                    selected = localAlpacaLiveEndpoint,
+                    onClick = {
+                        if (!localAlpacaLiveEndpoint) {
+                            // Persist any newly typed Alpaca keys first so switching to Live sees them immediately
+                            com.example.data.AlpacaBrokerClient.saveManualCredentials(context, alpacaKey, alpacaSecret)
+                            if (onToggleAlpacaLiveEndpoint != null) {
+                                onToggleAlpacaLiveEndpoint()
+                            } else {
+                                com.example.data.AlpacaBrokerClient.setLiveEndpointEnabled(context, true)
+                                localAlpacaLiveEndpoint = true
+                            }
+                        }
+                    },
+                    label = {
+                        Text(
+                            text = "LIVE (api.alpaca)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = EmeraldGreen.copy(alpha = 0.25f),
+                        selectedLabelColor = EmeraldGreen,
+                        containerColor = Color(0xFF0C2430),
+                        labelColor = SlateTextSecondary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("alpaca_endpoint_live_chip")
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -357,6 +482,11 @@ fun CustomApiKeysCard(
                         CustomApiPreferences.save(context, "custom_kraken_key", krakenKey)
                         CustomApiPreferences.save(context, "custom_kraken_secret", krakenSecret)
                         com.example.data.KrakenExchangeClient.updateManualCredentials(krakenKey, krakenSecret)
+                        if (onSaveAlpacaCredentials != null) {
+                            onSaveAlpacaCredentials(alpacaKey, alpacaSecret)
+                        } else {
+                            com.example.data.AlpacaBrokerClient.saveManualCredentials(context, alpacaKey, alpacaSecret)
+                        }
                         savedFeedback = true
                     },
                     modifier = Modifier
@@ -371,6 +501,8 @@ fun CustomApiKeysCard(
                         CustomApiPreferences.clearAllManualKeys(context)
                         krakenKey = ""
                         krakenSecret = ""
+                        alpacaKey = ""
+                        alpacaSecret = ""
                         geminiKey = ""
                         openAiKey = ""
                         anthropicKey = ""

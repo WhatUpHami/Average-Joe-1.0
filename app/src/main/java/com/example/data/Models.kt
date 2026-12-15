@@ -67,6 +67,13 @@ data class UserAccount(
     val lastDailySnapshotSource: String = "",
     val lastRealizedGainsYtdUsd: Double = 0.0,
     val lastUnrealizedLossesUsd: Double = 0.0,
+    val guardrailsManuallyLocked: Boolean = false,
+    val guardrailsUserEditedEpochMs: Long = 0L,
+    val krakenStakedEarnUsd: Double = 0.0,
+    val krakenBasisVerified: Boolean = false,
+    val krakenTotalFeesUsd: Double = 0.0,
+    val krakenTotalDepositsUsd: Double = 0.0,
+    val krakenTotalWithdrawalsUsd: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -250,7 +257,9 @@ data class MarketQuoteSummary(
     val spreadPct: Double = 0.0,
     val vwap24hUsd: Double = 0.0,
     val provenanceStatus: QuoteProvenanceStatus = QuoteProvenanceStatus.LIVE_PROVIDER,
-    val isSimulated: Boolean = false
+    val isSimulated: Boolean = false,
+    val nextEarningsEpochMs: Long = 0L,
+    val hasImminentEventHeadline: Boolean = false
 )
 
 data class MarketNewsItem(

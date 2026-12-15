@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AiPreAssessmentAutopilotEngine
 import com.example.data.AiPreAssessmentReport
+import com.example.data.BotAccountLedger
 import com.example.data.CryptoFastSignal
 import com.example.data.DeepLearningTelemetry
 import com.example.data.FormatUtils
@@ -49,7 +50,6 @@ import com.example.data.SimpleAiOutlookHelper
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
-import com.example.data.WeeklyVaultAiAssessment
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -245,12 +245,20 @@ fun UnifiedSimpleAiOutlooksCard(
     onOpenSymbol: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val totalEquity = account.cashUsd + positions.sumOf { p ->
+    val isKrakenLive = account.masterLiveRealMoney || account.cryptoBotLiveRealMoney || account.expertBotLiveRealMoney
+    val baseCashUsd = BotAccountLedger.totalCashInUsdWithFx(account, fxRates)
+    val stakedEarnUsd = if (isKrakenLive) account.krakenStakedEarnUsd.coerceAtLeast(0.0) else 0.0
+    val holdingsUsd = positions.sumOf { p ->
         val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
         p.quantity * px
     }
-    val profitLoss = totalEquity - account.startingBalanceUsd
-    val isProfitable = profitLoss >= 0.0
+    val totalEquity = baseCashUsd + stakedEarnUsd + holdingsUsd
+    val (profitLoss, _) = BotAccountLedger.computeAccurateNetReturn(
+        account = account,
+        totalEquityUsd = totalEquity
+    )
+    val basisVerified = !isKrakenLive || account.krakenBasisVerified || account.startingBalanceUsd > 0.0
+    val isProfitable = basisVerified && profitLoss >= 0.0
 
     val topCrypto = cryptoSignals.firstOrNull()
     val buyPositions = positions.filter { it.aiAction.equals("BUY", ignoreCase = true) }
@@ -300,11 +308,11 @@ fun UnifiedSimpleAiOutlooksCard(
             // 1. Portfolio AI Outlook
             SimpleOutlookPillarRow(
                 badge = "1. PORTFOLIO AI",
-                badgeColor = if (isProfitable) EmeraldGreen else HoneyAmber,
-                headline = if (isProfitable) {
-                    "Up ${FormatUtils.formatSignedCurrency(profitLoss, displayCurrency, fxRates)} overall • AI is protecting your gains"
-                } else {
-                    "Net ${FormatUtils.formatSignedCurrency(profitLoss, displayCurrency, fxRates)} • AI safety limits are guarding your cash"
+                badgeColor = if (!basisVerified) SeafoamCyan else if (isProfitable) EmeraldGreen else HoneyAmber,
+                headline = when {
+                    !basisVerified -> "Equity ${FormatUtils.formatCurrency(totalEquity, displayCurrency, fxRates)} • Sync Kraken ledger for verified net P&L"
+                    isProfitable -> "Up ${FormatUtils.formatSignedCurrency(profitLoss, displayCurrency, fxRates)} overall • AI is protecting your gains"
+                    else -> "Net ${FormatUtils.formatSignedCurrency(profitLoss, displayCurrency, fxRates)} • AI safety limits are guarding your cash"
                 },
                 explanation = buildString {
                     if (buyPositions.isNotEmpty()) {
@@ -659,21 +667,13 @@ fun SimpleAdvisoryOutlookCard(
             fullControlActive = true
         )
     }
-    val weeklyVault = remember(account, positions, quotesMap, trades) {
-        AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
-            account = account,
-            positions = positions,
-            quotesMap = quotesMap,
-            trades = trades
-        )
-    }
     val advisory: SimpleAdvisoryOutlookSummary = remember(
         rawAdvisorHeadline,
         activeSymbol,
         telemetry,
         quote,
         preAssessment,
-        weeklyVault
+        account.lockedGainsVaultUsd
     ) {
         SimpleAiOutlookHelper.buildEasyAdvisoryOutlook(
             rawAdvisorHeadline = rawAdvisorHeadline,
@@ -681,7 +681,7 @@ fun SimpleAdvisoryOutlookCard(
             telemetry = telemetry,
             quote = quote,
             preAssessment = preAssessment,
-            weeklyVault = weeklyVault
+            account = account
         )
     }
 
@@ -788,235 +788,6 @@ fun SimpleAdvisoryOutlookCard(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("advisor_open_popup_btn")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun WeeklyGainsVaultAiAssessmentCard(
-    account: UserAccount,
-    positions: List<PortfolioPosition>,
-    quotesMap: Map<String, MarketQuoteSummary>,
-    trades: List<TradeRecord>,
-    displayCurrency: SupportedCurrency = SupportedCurrency.USD,
-    fxRates: Map<String, Double> = emptyMap(),
-    lastWeeklyAssessEpochSec: Long = 0L,
-    onRunWeeklyVaultAssessmentNow: () -> Unit,
-    onApplyWeeklyVaultReinvestPlan: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val assessment: WeeklyVaultAiAssessment = remember(
-        account,
-        positions,
-        quotesMap,
-        trades,
-        lastWeeklyAssessEpochSec
-    ) {
-        AiPreAssessmentAutopilotEngine.evaluateWeeklyVaultReinvestOrSave(
-            account = account,
-            positions = positions,
-            quotesMap = quotesMap,
-            trades = trades,
-            lastAssessedEpochSec = lastWeeklyAssessEpochSec
-        )
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = OceanBgCard,
-        modifier = modifier
-            .fillMaxWidth()
-            .border(1.5.dp, HoneyAmber.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-            .testTag("weekly_gains_vault_ai_assessment_card")
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = "30% Gains Vault & Weekly AI Advisor",
-                        tint = HoneyAmber,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "30% GAINS VAULT • WEEKLY AI REINVEST OR SAVE",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = HoneyAmber,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "30% of every Crypto & Stock trade gain is locked here • ${assessment.nextWeeklyCheckLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Top row: Total 30% Vault + Crypto vs Stock 30% Contributions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1.1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(OceanBgInput)
-                        .border(1.dp, HoneyAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                        .padding(8.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "30% Vault Balance",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary
-                        )
-                        Text(
-                            text = FormatUtils.formatCurrency(assessment.totalVaultUsd, displayCurrency, fxRates),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = HoneyAmber,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(OceanBgInput)
-                        .padding(8.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "From Crypto (30%)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary
-                        )
-                        Text(
-                            text = FormatUtils.formatCurrency(assessment.cryptoVaultContribUsd, displayCurrency, fxRates),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = SeafoamCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(OceanBgInput)
-                        .padding(8.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "From Stocks (30%)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary
-                        )
-                        Text(
-                            text = FormatUtils.formatCurrency(assessment.stockVaultContribUsd, displayCurrency, fxRates),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = EmeraldGreen,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Weekly AI Save vs Reinvest Verdict Box
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = OceanBgInput,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "WEEKLY AI VERDICT: ${assessment.verdictBadge}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldGreen,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Assessed ${assessment.assessedAtLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = assessment.plainEnglishHeadline,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SnowTextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = assessment.whySimpleExplanation,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SlateTextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    for (step in assessment.actionStepsBullets) {
-                        Text(
-                            text = "• $step",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SnowTextPrimary,
-                            modifier = Modifier.padding(vertical = 1.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                DeskActionButton(
-                    label = "WEEKLY AI VAULT CHECK",
-                    bgColor = HoneyAmber,
-                    textColor = Color(0xFF140E02),
-                    onClick = onRunWeeklyVaultAssessmentNow,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("run_weekly_vault_ai_assessment_btn")
-                )
-                DeskActionButton(
-                    label = if (assessment.recommendedReinvestUsd >= 1.0) {
-                        "REINVEST ${assessment.recommendedReinvestPct}% (${FormatUtils.formatCurrency(assessment.recommendedReinvestUsd, displayCurrency, fxRates)}) & SAVE ${assessment.recommendedSavePct}%"
-                    } else {
-                        "REINVEST PLAN (${assessment.recommendedReinvestPct}% / SAVE ${assessment.recommendedSavePct}%)"
-                    },
-                    bgColor = EmeraldGreen,
-                    textColor = Color(0xFF04141C),
-                    onClick = onApplyWeeklyVaultReinvestPlan,
-                    modifier = Modifier
-                        .weight(1.25f)
-                        .testTag("apply_weekly_vault_reinvest_plan_btn")
                 )
             }
         }

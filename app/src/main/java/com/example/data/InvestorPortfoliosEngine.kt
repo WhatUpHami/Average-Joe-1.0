@@ -192,62 +192,73 @@ object ProfitFirstBotPreferences {
     private const val KEY_AGGRESSION = "profit_bot_aggression"
     private const val KEY_BOT_MODE = "profit_bot_mode"
 
-    fun isBotEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_BOT_ENABLED, true)
+    private fun scopedKey(base: String, uid: String?): String =
+        if (uid.isNullOrBlank()) base else "${base}_${uid}"
 
-    fun setBotEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun isBotEnabled(context: Context, uid: String? = null): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = scopedKey(KEY_BOT_ENABLED, uid).takeIf { prefs.contains(it) } ?: KEY_BOT_ENABLED
+        return prefs.getBoolean(key, true)
+    }
+
+    fun setBotEnabled(context: Context, enabled: Boolean, uid: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_BOT_ENABLED, enabled)
+            .putBoolean(scopedKey(KEY_BOT_ENABLED, uid), enabled)
             .apply()
     }
 
-    fun getActiveInvestorId(context: Context): String =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ACTIVE_INVESTOR_ID, "buffett") ?: "buffett"
+    fun getActiveInvestorId(context: Context, uid: String? = null): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = scopedKey(KEY_ACTIVE_INVESTOR_ID, uid).takeIf { prefs.contains(it) } ?: KEY_ACTIVE_INVESTOR_ID
+        return prefs.getString(key, "buffett") ?: "buffett"
+    }
 
-    fun setActiveInvestorId(context: Context, id: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun setActiveInvestorId(context: Context, id: String, uid: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_ACTIVE_INVESTOR_ID, id)
+            .putString(scopedKey(KEY_ACTIVE_INVESTOR_ID, uid), id)
             .apply()
     }
 
-    fun isUnconstrainedMode(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ALLOW_UNCONSTRAINED, true)
+    fun isUnconstrainedMode(context: Context, uid: String? = null): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = scopedKey(KEY_ALLOW_UNCONSTRAINED, uid).takeIf { prefs.contains(it) } ?: KEY_ALLOW_UNCONSTRAINED
+        return prefs.getBoolean(key, true)
+    }
 
-    fun setUnconstrainedMode(context: Context, unconstrained: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun setUnconstrainedMode(context: Context, unconstrained: Boolean, uid: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_ALLOW_UNCONSTRAINED, unconstrained)
+            .putBoolean(scopedKey(KEY_ALLOW_UNCONSTRAINED, uid), unconstrained)
             .apply()
     }
 
-    fun getAggression(context: Context): BotAggressionLevel {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_AGGRESSION, BotAggressionLevel.BALANCED.id)
+    fun getAggression(context: Context, uid: String? = null): BotAggressionLevel {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = scopedKey(KEY_AGGRESSION, uid).takeIf { prefs.contains(it) } ?: KEY_AGGRESSION
+        val raw = prefs.getString(key, BotAggressionLevel.BALANCED.id)
         return BotAggressionLevel.fromId(raw)
     }
 
-    fun setAggression(context: Context, level: BotAggressionLevel) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun setAggression(context: Context, level: BotAggressionLevel, uid: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_AGGRESSION, level.id)
+            .putString(scopedKey(KEY_AGGRESSION, uid), level.id)
             .apply()
     }
 
-    fun getBotMode(context: Context): ExpertBotMode {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_BOT_MODE, ExpertBotMode.ALPHA_ROTATOR.id)
+    fun getBotMode(context: Context, uid: String? = null): ExpertBotMode {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = scopedKey(KEY_BOT_MODE, uid).takeIf { prefs.contains(it) } ?: KEY_BOT_MODE
+        val raw = prefs.getString(key, ExpertBotMode.ALPHA_ROTATOR.id)
         return ExpertBotMode.fromId(raw)
     }
 
-    fun setBotMode(context: Context, mode: ExpertBotMode) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun setBotMode(context: Context, mode: ExpertBotMode, uid: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_BOT_MODE, mode.id)
+            .putString(scopedKey(KEY_BOT_MODE, uid), mode.id)
             .apply()
     }
 }
@@ -267,16 +278,40 @@ object ProfitFirstDlBotEngine {
         positions: List<PortfolioPosition>,
         account: UserAccount,
         totalEquityUsd: Double,
-        availableCashUsd: Double = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd,
+        availableCashUsd: Double = -1.0,
         aggression: BotAggressionLevel = BotAggressionLevel.BALANCED,
         botMode: ExpertBotMode = ExpertBotMode.ALPHA_ROTATOR,
-        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SECULAR_AI_GROWTH
+        growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SECULAR_AI_GROWTH,
+        trades: List<TradeRecord> = emptyList(),
+        nowEpochMs: Long = System.currentTimeMillis()
     ): ProfitBotReport {
-        val fundingAvail = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT)
+        val resolvedAvailCash = if (availableCashUsd >= 0.0) {
+            availableCashUsd
+        } else {
+            BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT, positions, quotesMap).activePoolUsd
+        }
         val basketSymbols = profile.holdings.map { it.symbol }
+        val basketSet = HashSet<String>(basketSymbols)
         // Scan high-gain long/short term leaders outside the base portfolio for fractional investments
         val opportunisticSymbols = listOf("NVDA", "PLTR", "TSLA", "AAPL", "MSFT", "AMD", "AMZN", "GOOGL", "META", "COST", "SPY", "QQQ", "BTC", "ETH", "SOL")
-        val candidateSymbols = (basketSymbols + opportunisticSymbols).distinct()
+        val candidateSymbols = LinkedHashSet<String>(basketSymbols.size + opportunisticSymbols.size).apply {
+            addAll(basketSymbols)
+            addAll(opportunisticSymbols)
+        }
+        val crossPosture = PrometheusDisciplinedAllocator.evaluateCrossMarketSynergy(nowEpochMs = nowEpochMs)
+        val fomcStatus = PrometheusDisciplinedAllocator.evaluateFomcWindow(nowEpochMs = nowEpochMs)
+        val hasCryptoQuoteInUniverse = candidateSymbols.any { sym ->
+            MarketCatalog.isCryptoSymbol(sym) && !MarketCatalog.isStablecoinSymbol(sym) && MarketCatalog.resolveQuote(quotesMap, sym) != null
+        }
+
+        val tradesBySym = if (trades.isEmpty()) emptyMap() else {
+            HashMap<String, ArrayList<TradeRecord>>(16).also { map ->
+                for (tr in trades) {
+                    val c = MarketCatalog.cleanSymbol(tr.symbol)
+                    if (c.isNotBlank()) map.getOrPut(c) { ArrayList(6) }.add(tr)
+                }
+            }
+        }
 
         data class ScoredCandidate(
             val symbol: String,
@@ -284,38 +319,80 @@ object ProfitFirstDlBotEngine {
             val dl: DeepLearningTelemetry,
             val heldValueUsd: Double,
             val profitScore: Double,
-            val inBasePortfolio: Boolean
+            val inBasePortfolio: Boolean,
+            val eventEval: EventRiskEvaluation,
+            val mtfEval: MtfVwapGateEvaluation,
+            val blockedByOvernightStockClose: Boolean
         )
 
-        val scored = ArrayList<ScoredCandidate>()
+        val posBySym = positions.associateBy { it.symbol }
+        val sectorUsdMap = PrometheusDisciplinedAllocator.computeSectorUsdMap(positions, quotesMap)
+        val effEquity = max(totalEquityUsd, max(0.0, account.cashUsd) + positions.sumOf { p ->
+            max(0.0, p.quantity * MarketCatalog.resolveQuotePrice(quotesMap, p.symbol, p.entryPriceUsd))
+        })
+        val crossVolEval = PrometheusDisciplinedAllocator.evaluateCrossAssetVolatility(quotesMap, positions)
+        val selfChallenge = PrometheusDisciplinedAllocator.evaluateSelfChallenge(trades, effEquity, account)
+        val kellyEval = PrometheusDisciplinedAllocator.evaluateStrategyKellySizing(trades, selfChallenge, crossVolEval)
+        val brokerAudit = SlippageAndAuditTracker.computeBrokerExecutionAudit(trades)
+        val pairAuditMap = brokerAudit.worstPairs.associateBy { it.symbol }
+        val volCapEqUsd = if (effEquity >= 50.0) effEquity * (kellyEval.maxPositionCapPctOfEquity / 100.0) else Double.MAX_VALUE
+        val scored = ArrayList<ScoredCandidate>(candidateSymbols.size)
         for (sym in candidateSymbols) {
-            val quote = quotesMap[sym] ?: continue
-            val pos = positions.firstOrNull { it.symbol == sym }
+            if (MarketCatalog.isStablecoinSymbol(sym)) continue
+            val quote = MarketCatalog.resolveQuote(quotesMap, sym) ?: continue
+            val pos = posBySym[sym] ?: posBySym[quote.symbol]
             val dl = DeepLearningTradingAgent.runOnlineTrainingAndInference(
                 quote = quote,
                 position = pos,
                 account = account,
                 totalEquityUsd = totalEquityUsd,
-                availableCashUsd = availableCashUsd,
+                availableCashUsd = resolvedAvailCash,
                 growthHorizon = growthHorizon
             )
             val heldValue = (pos?.quantity ?: 0.0) * quote.priceUsd
             val edgeUpside = dl.predictedReturnPct + (dl.optimalTakeProfitPct * (dl.bullishProb - dl.bearishProb))
             val rsi = quote.rsi14 ?: 50.0
-            val baseWeightBonus = profile.holdings.firstOrNull { it.symbol == sym }?.weightPct?.toDouble()?.div(4.0) ?: 0.0
+            val inBasket = sym in basketSet
+            val baseWeightBonus = if (inBasket) profile.holdings.firstOrNull { it.symbol == sym }?.weightPct?.toDouble()?.div(4.0) ?: 0.0 else 0.0
             val horizonBoost = ((dl.shortTermScorePct * growthHorizon.shortWeight) +
                 (dl.longTermScorePct * growthHorizon.longWeight) - 50.0) * 0.45
+            val netEvBonus = (dl.netExpectedValuePct * 12.0).coerceIn(-12.0, 28.0)
+            val spreadPenalty = (quote.spreadPct.coerceAtLeast(0.0) * 14.0)
 
+            val mtfEval = PrometheusDisciplinedAllocator.evaluateMtfVwapGate(sym, quote)
+            val mtfScoreAdj = when (mtfEval.regime) {
+                MtfVwapRegime.CONFIRMED -> 6.0
+                MtfVwapRegime.CONFLICT_THROTTLED -> -8.0
+                MtfVwapRegime.COUNTER_TREND_BLOCKED -> -28.0
+                MtfVwapRegime.NEUTRAL -> 0.0
+            }
+
+            val isCrypto = MarketCatalog.isCryptoSymbol(sym)
+            val cleanSymKey = MarketCatalog.cleanSymbol(sym)
+            val eventEval = PrometheusDisciplinedAllocator.evaluateEventRisk(cleanSymKey, quote, nowEpochMs, fomcOverride = fomcStatus)
+            val blockedByOvernightStockClose = !isCrypto &&
+                crossPosture.isOvernightCryptoPivot &&
+                (hasCryptoQuoteInUniverse || !quote.marketOpen)
+
+            val crossMarketAdj = when {
+                eventEval.shouldBlockAutonomousBuy -> -7_800.0
+                blockedByOvernightStockClose -> -7_500.0
+                isCrypto && crossPosture.isOvernightCryptoPivot -> 8.0
+                eventEval.regime != EventRiskRegime.NONE -> -5.0
+                else -> 0.0
+            }
+
+            val pairDragPenalty = pairAuditMap[cleanSymKey]?.let { max(0.0, it.totalDragBps - 28.0) * 0.14 } ?: 0.0
             val modeScore = when (botMode) {
                 ExpertBotMode.ALPHA_ROTATOR -> {
                     (dl.bullishProb * 55.0) +
                         (edgeUpside * 9.0) +
                         (if (quote.volumeRatio > 1.1) (quote.volumeRatio - 1.0) * 12.0 else 0.0) +
-                        (if (sym in basketSymbols) 4.0 else 0.0)
+                        (if (inBasket) 4.0 else 0.0)
                 }
                 ExpertBotMode.DIP_ACCUMULATOR -> {
                     val dipBonus = if (rsi <= 46.0) (50.0 - rsi) * 1.4 else -(rsi - 54.0) * 0.45
-                    (dl.bullishProb * 46.0) + dipBonus + (edgeUpside * 6.0) + (if (sym in basketSymbols) 7.0 else 0.0)
+                    (dl.bullishProb * 46.0) + dipBonus + (edgeUpside * 6.0) + (if (inBasket) 7.0 else 0.0)
                 }
                 ExpertBotMode.MOMENTUM_SURGE -> {
                     (quote.change24hPct * 3.8) +
@@ -325,9 +402,9 @@ object ProfitFirstDlBotEngine {
                 }
                 ExpertBotMode.BASKET_REBALANCER -> {
                     (dl.bullishProb * 42.0) + (baseWeightBonus * 2.5) + (edgeUpside * 5.0) +
-                        (if (sym in basketSymbols) 14.0 else -8.0)
+                        (if (inBasket) 14.0 else -8.0)
                 }
-            } + horizonBoost
+            } + horizonBoost + netEvBonus + mtfScoreAdj + crossMarketAdj - spreadPenalty - pairDragPenalty
 
             scored.add(
                 ScoredCandidate(
@@ -336,7 +413,10 @@ object ProfitFirstDlBotEngine {
                     dl = dl,
                     heldValueUsd = heldValue,
                     profitScore = modeScore,
-                    inBasePortfolio = sym in basketSymbols
+                    inBasePortfolio = inBasket,
+                    eventEval = eventEval,
+                    mtfEval = mtfEval,
+                    blockedByOvernightStockClose = blockedByOvernightStockClose
                 )
             )
         }
@@ -344,31 +424,42 @@ object ProfitFirstDlBotEngine {
         val sortedByProfit = scored.sortedByDescending { it.profitScore }
         val plans = ArrayList<ProfitBotTradePlan>()
 
-        // 1. Sell any held assets turning Bearish or trailing severely behind top profit alpha
-        val topLeader = sortedByProfit.firstOrNull()
+        // 1. Rotate out of genuinely weakening assets without whipsawing healthy trend winners on 1-bar dips
+        val topLeader = sortedByProfit.firstOrNull { cand ->
+            val sec = PrometheusDisciplinedAllocator.resolveSectorCategory(cand.symbol, posBySym[cand.symbol])
+            (effEquity <= 0.0 || ((sectorUsdMap[sec] ?: 0.0) / effEquity) < PrometheusDisciplinedAllocator.SECTOR_CAP_RATIO - 0.001) &&
+                !cand.eventEval.shouldBlockAutonomousBuy &&
+                !cand.blockedByOvernightStockClose
+        } ?: sortedByProfit.firstOrNull()
         val rotationGapRequired = when (aggression) {
-            BotAggressionLevel.CONSERVATIVE -> 30.0
-            BotAggressionLevel.BALANCED -> 24.0
-            BotAggressionLevel.AGGRESSIVE -> 15.0
-            BotAggressionLevel.TURBO_MAX -> 9.0
+            BotAggressionLevel.CONSERVATIVE -> 36.0
+            BotAggressionLevel.BALANCED -> 30.0
+            BotAggressionLevel.AGGRESSIVE -> 22.0
+            BotAggressionLevel.TURBO_MAX -> 14.0
         }
         val bearishEdgeGate = when (aggression) {
-            BotAggressionLevel.CONSERVATIVE -> 0.08
-            BotAggressionLevel.BALANCED -> 0.04
-            BotAggressionLevel.AGGRESSIVE -> 0.01
-            BotAggressionLevel.TURBO_MAX -> -0.02
+            BotAggressionLevel.CONSERVATIVE -> 0.12
+            BotAggressionLevel.BALANCED -> 0.09
+            BotAggressionLevel.AGGRESSIVE -> 0.05
+            BotAggressionLevel.TURBO_MAX -> 0.02
         }
 
         var reclaimedCash = 0.0
         for (cand in sortedByProfit) {
             if (cand.heldValueUsd < 5.0) continue
-            val isBearish = cand.dl.bearishProb > cand.dl.bullishProb + bearishEdgeGate || cand.dl.predictedReturnPct < -0.25
+            // Do not auto-sell US equities when US stock exchanges are closed overnight/weekend
+            if (cand.blockedByOvernightStockClose) continue
+            val isConfirmedDowntrend = cand.dl.bearishProb > cand.dl.bullishProb + bearishEdgeGate &&
+                cand.dl.predictedReturnPct < -0.55 &&
+                cand.dl.longTermScorePct < 54
             val severelyUnderperformsLeader = topLeader != null &&
                 topLeader.symbol != cand.symbol &&
                 (topLeader.profitScore - cand.profitScore) >= rotationGapRequired &&
-                cand.dl.bullishProb < 0.46
+                cand.dl.bullishProb < 0.42 &&
+                cand.dl.longTermScorePct < 50 &&
+                cand.dl.netExpectedValuePct <= 0.0
 
-            if (isBearish || severelyUnderperformsLeader) {
+            if (isConfirmedDowntrend || severelyUnderperformsLeader) {
                 val sellUsd = min(cand.heldValueUsd, account.maxSellTrade)
                 reclaimedCash += sellUsd
                 plans.add(
@@ -376,46 +467,62 @@ object ProfitFirstDlBotEngine {
                         symbol = cand.symbol,
                         action = "SELL",
                         usdAmount = (sellUsd * 100.0).roundToInt() / 100.0,
-                        trailStopPct = (cand.dl.optimalTrailStopPct * aggression.trailWidthMultiplier).coerceIn(1.2, 8.5),
+                        trailStopPct = (cand.dl.optimalTrailStopPct * aggression.trailWidthMultiplier).coerceIn(2.2, 8.5),
                         profitScore = (cand.profitScore * 10.0).roundToInt() / 10.0,
                         expectedReturnPct = cand.dl.predictedReturnPct,
                         bullishProbPct = (cand.dl.bullishProb * 100.0).roundToInt(),
                         confidence = cand.dl.confidence,
                         gainPotentialPct = cand.dl.gainPotentialPct,
-                        reason = if (isBearish) {
+                        usedCryptoFunds = MarketCatalog.isCryptoSymbol(cand.symbol),
+                        reason = if (isConfirmedDowntrend) {
                             "[${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] Bearish DL shift (${(cand.dl.bearishProb * 100).roundToInt()}%) — harvesting capital."
                         } else {
-                            "[${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] Rotating out of laggard into ${topLeader?.symbol ?: "leader"}."
+                            "[${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] Rotating out of negative-EV laggard into ${topLeader?.symbol ?: "leader"}."
                         }
                     )
                 )
             }
         }
 
-        // 2. Deploy capital from unified Main Wallet into top Profit-Alpha leaders
-        var budgetLeft = max(0.0, (availableCashUsd + reclaimedCash * 0.85) * aggression.capitalDeployPct)
+        // 2. Deploy capital from unified Main Wallet into top Net-EV Profit-Alpha leaders inside under-cap sectors
+        var budgetLeft = max(0.0, (resolvedAvailCash + reclaimedCash * 0.85) * aggression.capitalDeployPct)
 
         val minBullAdvantage = when (aggression) {
-            BotAggressionLevel.CONSERVATIVE -> 0.06
-            BotAggressionLevel.BALANCED -> 0.0
-            BotAggressionLevel.AGGRESSIVE -> -0.05
-            BotAggressionLevel.TURBO_MAX -> -0.10
+            BotAggressionLevel.CONSERVATIVE -> 0.05
+            BotAggressionLevel.BALANCED -> 0.01
+            BotAggressionLevel.AGGRESSIVE -> -0.04
+            BotAggressionLevel.TURBO_MAX -> -0.08
         }
         val maxBuysCount = when (aggression) {
             BotAggressionLevel.CONSERVATIVE -> 2
-            BotAggressionLevel.BALANCED -> 2
+            BotAggressionLevel.BALANCED -> 3
             BotAggressionLevel.AGGRESSIVE -> 3
             BotAggressionLevel.TURBO_MAX -> 3
         }
-        // Filter with strict win-to-loss ratio criteria: high mathematical expectation & tight downside
         val topBuys = sortedByProfit
-            .filter {
-                val rsiVal = it.quote.rsi14 ?: 50.0
-                val highWinRatioExpected = it.dl.rewardToRisk >= 1.45 &&
-                    (it.dl.bullishProb >= it.dl.bearishProb + max(0.04, minBullAdvantage)) &&
-                    it.dl.gainPotentialPct >= 60 &&
-                    rsiVal <= 72.0 &&
-                    it.dl.predictedReturnPct > 0.0
+            .filter { cand ->
+                val rsiVal = cand.quote.rsi14 ?: 50.0
+                val sector = PrometheusDisciplinedAllocator.resolveSectorCategory(cand.symbol, posBySym[cand.symbol])
+                val sectorAtCap = effEquity > 0.0 &&
+                    ((sectorUsdMap[sector] ?: 0.0) / effEquity) >= PrometheusDisciplinedAllocator.SECTOR_CAP_RATIO - 0.001
+                val cleanCand = MarketCatalog.cleanSymbol(cand.symbol)
+                val symTrades = tradesBySym[cleanCand].orEmpty()
+                val inCooldown = if (symTrades.isEmpty()) false else {
+                    PrometheusDisciplinedAllocator.evaluateSymbolLossCooldown(cleanCand, symTrades, nowEpochMs).isBlocked
+                }
+                val mtfBlocked = cand.mtfEval.shouldBlockAutonomousBuy
+                val highWinRatioExpected = !sectorAtCap &&
+                    !inCooldown &&
+                    !cand.eventEval.shouldBlockAutonomousBuy &&
+                    !cand.blockedByOvernightStockClose &&
+                    !mtfBlocked &&
+                    cand.quote.spreadPct <= 0.85 &&
+                    cand.dl.netExpectedValuePct >= 0.08 &&
+                    cand.dl.rewardToRisk >= 1.35 &&
+                    (cand.dl.bullishProb >= cand.dl.bearishProb + max(0.03, minBullAdvantage)) &&
+                    cand.dl.gainPotentialPct >= 52 &&
+                    rsiVal <= 73.0 &&
+                    cand.dl.predictedReturnPct > 0.0
                 highWinRatioExpected
             }
             .take(maxBuysCount + 2)
@@ -428,19 +535,36 @@ object ProfitFirstDlBotEngine {
 
             val weightShare = when {
                 topBuys.size == 1 -> 1.0
-                rank == 0 -> if (aggression == BotAggressionLevel.TURBO_MAX) 0.62 else 0.55
-                rank == 1 -> 0.30
-                else -> 0.18
+                rank == 0 -> if (aggression == BotAggressionLevel.TURBO_MAX) 0.65 else 0.58
+                rank == 1 -> 0.34
+                else -> 0.22
             }
-            val rawBuy = min(singleBuyCap, budgetLeft * weightShare)
+            val pairAudit = pairAuditMap[MarketCatalog.cleanSymbol(cand.symbol)]
+            val auditMult = pairAudit?.sizingMultiplier ?: 1.0
+            val rawBuy = min(
+                min(singleBuyCap, volCapEqUsd),
+                budgetLeft * weightShare * kellyEval.sizingMultiplier * crossVolEval.volCapMultiplier * auditMult
+            )
             val buyUsd = ((rawBuy * 100.0).roundToInt() / 100.0).coerceAtLeast(0.0)
             if (buyUsd >= 2.0) {
                 budgetLeft = max(0.0, budgetLeft - buyUsd)
                 addedBuys++
                 val isOutside = !cand.inBasePortfolio
+                val isCrypto = MarketCatalog.isCryptoSymbol(cand.symbol)
                 val sourceTag = if (cand.inBasePortfolio) profile.investorName else "Outside Portfolio Fractional Alpha"
-                // Tighter trailing stop ensures high win-to-loss ratio by cutting losers fast
-                val effTrail = (cand.dl.optimalTrailStopPct * aggression.trailWidthMultiplier).coerceIn(1.2, 3.8)
+                val baseTrail = (max(cand.dl.optimalTrailStopPct * 1.25, 2.4) * aggression.trailWidthMultiplier).coerceIn(2.2, 4.4)
+                val effTrail = if (cand.eventEval.shouldTightenTrailingStop) {
+                    min(baseTrail, cand.eventEval.maxRecommendedTrailPct)
+                } else {
+                    baseTrail
+                }
+                val venueTag = buildString {
+                    if (isCrypto && crossPosture.isOvernightCryptoPivot) append(" • 24/7 KRAKEN PIVOT")
+                    if (cand.eventEval.regime != EventRiskRegime.NONE) append(" • ${cand.eventEval.regime.label}")
+                    append(" • ${kellyEval.fractionMode}")
+                    if (crossVolEval.regime != CrossAssetVolRegime.CALM) append(" • ${crossVolEval.regime.id} CAP")
+                    if (auditMult < 0.99) append(" • DRAG ${"%.0f".format(Locale.US, pairAudit?.totalDragBps ?: 0.0)}bps")
+                }
                 plans.add(
                     ProfitBotTradePlan(
                         symbol = cand.symbol,
@@ -452,28 +576,33 @@ object ProfitFirstDlBotEngine {
                         bullishProbPct = (cand.dl.bullishProb * 100.0).roundToInt(),
                         confidence = max(cand.dl.confidence, if (aggression == BotAggressionLevel.CONSERVATIVE) 0.68 else 0.58),
                         gainPotentialPct = cand.dl.gainPotentialPct,
-                        usedCryptoFunds = false,
+                        usedCryptoFunds = isCrypto,
                         isOutsidePortfolioFractional = isOutside,
                         reason = if (cand.inBasePortfolio) {
-                            "#${rank + 1} [${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}] (${profile.investorName}) • Pot ${cand.dl.gainPotentialPct}% • Trail -${"%.1f".format(effTrail)}%"
+                            "#${rank + 1} [${aggression.badgeTag} • ${botMode.label} • ${growthHorizon.shortBadge}$venueTag] (${profile.investorName}) • Pot ${cand.dl.gainPotentialPct}% • Trail -${"%.1f".format(effTrail)}%"
                         } else {
-                            "#${rank + 1} [PROMETHEUS • OUTSIDE FRACTIONAL] ($sourceTag) • Pot ${cand.dl.gainPotentialPct}% • R:R ${"%.2f".format(cand.dl.rewardToRisk)}x • Trail -${"%.1f".format(effTrail)}%"
+                            "#${rank + 1} [PROMETHEUS • OUTSIDE FRACTIONAL$venueTag] ($sourceTag) • Pot ${cand.dl.gainPotentialPct}% • R:R ${"%.2f".format(cand.dl.rewardToRisk)}x • Trail -${"%.1f".format(effTrail)}%"
                         }
                     )
                 )
             }
         }
 
-        val topSym = topBuys.firstOrNull()?.symbol ?: profile.holdings.first().symbol
+        val topSym = topBuys.firstOrNull()?.symbol ?: topLeader?.symbol ?: profile.holdings.first().symbol
         val projRet = ((topBuys.map { it.dl.optimalTakeProfitPct }.average().takeIf { !it.isNaN() } ?: 4.2) * aggression.takeProfitMultiplier)
         val stamp = TimeFmt.time()
 
         val summary = if (plans.isEmpty()) {
-            "[PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: ${aggression.label} (${growthHorizon.shortBadge}) neural posture is optimal under ${profile.investorName} (${botMode.label}). Holding disciplined poise."
+            if (crossPosture.isOvernightCryptoPivot) {
+                "[PROMETHEUS COMMAND • 24/7 KRAKEN PIVOT] US stock exchanges closed — scanning 24/7 Kraken crypto liquidity under ${profile.investorName} posture."
+            } else {
+                "[PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: ${aggression.label} (${growthHorizon.shortBadge}) neural posture is optimal under ${profile.investorName} (${botMode.label}). Holding disciplined poise."
+            }
         } else {
             val buysCount = plans.count { it.action == "BUY" }
             val sellsCount = plans.count { it.action == "SELL" }
-            "[PROMETHEUS COMMAND • DL AGENT] Reporting to Master Prometheus: Targeting $topSym (${botMode.label}) — $buysCount high-conviction entries, $sellsCount disciplined rotations."
+            val pivotNote = if (crossPosture.isOvernightCryptoPivot) " [OVER-NIGHT 24/7 KRAKEN PIVOT]" else ""
+            "[PROMETHEUS COMMAND • DL AGENT]$pivotNote Reporting to Master Prometheus: Targeting $topSym (${botMode.label}) — $buysCount high-conviction entries, $sellsCount disciplined rotations."
         }
 
         return ProfitBotReport(

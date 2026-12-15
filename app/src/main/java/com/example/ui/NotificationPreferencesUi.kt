@@ -203,7 +203,7 @@ fun NotificationSettingsCard(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "${prefs.enabledInAppPopupChannelCount()}/7 POPUPS ON",
+                        text = "${prefs.enabledInAppPopupChannelCount()}/${InAppNotificationChannel.entries.size} POPUPS ON",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (prefs.masterInAppPopups) EmeraldGreen else CoralRed,
                         fontWeight = FontWeight.Bold

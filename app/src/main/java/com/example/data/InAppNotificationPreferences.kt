@@ -135,6 +135,10 @@ enum class InAppNotificationChannel(
         title = "Price & RSI Alert Popups",
         description = "In-app popups when custom price or RSI crossing targets trigger"
     ),
+    EX_DIVIDEND(
+        title = "Dividend Ex-Date Calendar Alerts",
+        description = "Automatic cutoff alerts before held & watchlist stocks go ex-dividend"
+    ),
     RISK_AND_ERRORS(
         title = "Risk Guards, Order Rejects & Kraken Errors",
         description = "Security lock warnings, daily loss cap alerts, and Kraken API error notices"
@@ -152,12 +156,16 @@ data class NotificationPreferences(
     val cryptoBotPopups: Boolean = true,
     val expertBotPopups: Boolean = true,
     val priceAlertPopups: Boolean = true,
+    val exDividendPopups: Boolean = true,
     val riskAndErrorPopups: Boolean = true,
     val systemAndSettingsPopups: Boolean = true,
     val topNotificationBanner: Boolean = true,
     val androidPushTradeFills: Boolean = true,
     val androidPushPriceAlerts: Boolean = true,
-    val androidPushRiskGuards: Boolean = true
+    val androidPushRiskGuards: Boolean = true,
+    val autoExDivAlertsEnabled: Boolean = true,
+    val exDivLeadWindowDays: Int = 7,
+    val androidPushExDivAlerts: Boolean = true
 ) {
     fun enabledInAppPopupChannelCount(): Int {
         if (!masterInAppPopups) return 0
@@ -167,6 +175,7 @@ data class NotificationPreferences(
         if (cryptoBotPopups) count++
         if (expertBotPopups) count++
         if (priceAlertPopups) count++
+        if (exDividendPopups) count++
         if (riskAndErrorPopups) count++
         if (systemAndSettingsPopups) count++
         return count
@@ -178,6 +187,7 @@ data class NotificationPreferences(
         InAppNotificationChannel.CRYPTO_BOT -> cryptoBotPopups
         InAppNotificationChannel.EXPERT_BOT -> expertBotPopups
         InAppNotificationChannel.PRICE_ALERTS -> priceAlertPopups
+        InAppNotificationChannel.EX_DIVIDEND -> exDividendPopups
         InAppNotificationChannel.RISK_AND_ERRORS -> riskAndErrorPopups
         InAppNotificationChannel.SYSTEM_SETTINGS -> systemAndSettingsPopups
     }
@@ -189,6 +199,7 @@ data class NotificationPreferences(
             InAppNotificationChannel.CRYPTO_BOT -> copy(cryptoBotPopups = enabled)
             InAppNotificationChannel.EXPERT_BOT -> copy(expertBotPopups = enabled)
             InAppNotificationChannel.PRICE_ALERTS -> copy(priceAlertPopups = enabled)
+            InAppNotificationChannel.EX_DIVIDEND -> copy(exDividendPopups = enabled)
             InAppNotificationChannel.RISK_AND_ERRORS -> copy(riskAndErrorPopups = enabled)
             InAppNotificationChannel.SYSTEM_SETTINGS -> copy(systemAndSettingsPopups = enabled)
         }
@@ -203,12 +214,16 @@ object NotificationPreferencesStore {
     private const val KEY_CRYPTO_BOT = "crypto_bot_popups"
     private const val KEY_EXPERT_BOT = "expert_bot_popups"
     private const val KEY_PRICE_ALERTS = "price_alert_popups"
+    private const val KEY_EX_DIVIDEND = "ex_dividend_popups"
     private const val KEY_RISK_ERRORS = "risk_error_popups"
     private const val KEY_SYSTEM_SETTINGS = "system_settings_popups"
     private const val KEY_TOP_BANNER = "top_notification_banner"
     private const val KEY_PUSH_FILLS = "android_push_fills"
     private const val KEY_PUSH_ALERTS = "android_push_alerts"
     private const val KEY_PUSH_RISK = "android_push_risk"
+    private const val KEY_AUTO_EXDIV_ENABLED = "auto_ex_div_alerts_enabled"
+    private const val KEY_EXDIV_LEAD_DAYS = "ex_div_lead_window_days"
+    private const val KEY_PUSH_EXDIV = "android_push_ex_div"
 
     private val _state = MutableStateFlow(NotificationPreferences())
     val state: StateFlow<NotificationPreferences> = _state.asStateFlow()
@@ -228,12 +243,16 @@ object NotificationPreferencesStore {
             cryptoBotPopups = prefs.getBoolean(KEY_CRYPTO_BOT, true),
             expertBotPopups = prefs.getBoolean(KEY_EXPERT_BOT, true),
             priceAlertPopups = prefs.getBoolean(KEY_PRICE_ALERTS, true),
+            exDividendPopups = prefs.getBoolean(KEY_EX_DIVIDEND, true),
             riskAndErrorPopups = prefs.getBoolean(KEY_RISK_ERRORS, true),
             systemAndSettingsPopups = prefs.getBoolean(KEY_SYSTEM_SETTINGS, true),
             topNotificationBanner = prefs.getBoolean(KEY_TOP_BANNER, true),
             androidPushTradeFills = prefs.getBoolean(KEY_PUSH_FILLS, true),
             androidPushPriceAlerts = prefs.getBoolean(KEY_PUSH_ALERTS, true),
-            androidPushRiskGuards = prefs.getBoolean(KEY_PUSH_RISK, true)
+            androidPushRiskGuards = prefs.getBoolean(KEY_PUSH_RISK, true),
+            autoExDivAlertsEnabled = prefs.getBoolean(KEY_AUTO_EXDIV_ENABLED, true),
+            exDivLeadWindowDays = prefs.getInt(KEY_EXDIV_LEAD_DAYS, 7).coerceIn(1, 30),
+            androidPushExDivAlerts = prefs.getBoolean(KEY_PUSH_EXDIV, true)
         )
     }
 
@@ -246,12 +265,16 @@ object NotificationPreferencesStore {
             .putBoolean(KEY_CRYPTO_BOT, prefsData.cryptoBotPopups)
             .putBoolean(KEY_EXPERT_BOT, prefsData.expertBotPopups)
             .putBoolean(KEY_PRICE_ALERTS, prefsData.priceAlertPopups)
+            .putBoolean(KEY_EX_DIVIDEND, prefsData.exDividendPopups)
             .putBoolean(KEY_RISK_ERRORS, prefsData.riskAndErrorPopups)
             .putBoolean(KEY_SYSTEM_SETTINGS, prefsData.systemAndSettingsPopups)
             .putBoolean(KEY_TOP_BANNER, prefsData.topNotificationBanner)
             .putBoolean(KEY_PUSH_FILLS, prefsData.androidPushTradeFills)
             .putBoolean(KEY_PUSH_ALERTS, prefsData.androidPushPriceAlerts)
             .putBoolean(KEY_PUSH_RISK, prefsData.androidPushRiskGuards)
+            .putBoolean(KEY_AUTO_EXDIV_ENABLED, prefsData.autoExDivAlertsEnabled)
+            .putInt(KEY_EXDIV_LEAD_DAYS, prefsData.exDivLeadWindowDays.coerceIn(1, 30))
+            .putBoolean(KEY_PUSH_EXDIV, prefsData.androidPushExDivAlerts)
             .apply()
         _state.value = prefsData
     }
@@ -268,6 +291,8 @@ object NotificationPreferencesStore {
         return when {
             tag.contains("CRYPTO BOT") -> InAppNotificationChannel.CRYPTO_BOT
             tag.contains("PROFIT BOT") -> InAppNotificationChannel.EXPERT_BOT
+            tag.contains("EX-DIVIDEND") || tag.contains("EX_DIV") || tag.contains("DIVIDEND ALERT") ->
+                InAppNotificationChannel.EX_DIVIDEND
             tag.contains("PRICE ALERT") -> InAppNotificationChannel.PRICE_ALERTS
             tag.contains("GEMINI") ||
                 tag.contains("ASK AI") ||

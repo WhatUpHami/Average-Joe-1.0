@@ -16,15 +16,18 @@ import kotlin.math.sin
 
 object MarketCatalog {
     val STOCK_CATEGORIES = listOf("ALL", "TECH & AI", "FINANCE & BLUE CHIP", "CONSUMER & ENERGY", "ETFS")
-    val CRYPTO_CATEGORIES = listOf("ALL", "LAYER 1", "DEFI & INFRA", "AI & DATA", "MEME & HIGH BETA")
-    val QUICK_PRESETS = listOf("BTC", "ETH", "SOL", "AAPL", "NVDA", "TSLA", "SPY")
+    val CRYPTO_CATEGORIES = listOf("ALL", "USD STABLE", "LAYER 1", "DEFI & INFRA", "AI & DATA", "MEME & HIGH BETA")
+    val QUICK_PRESETS = listOf("BTC", "ETH", "SOL", "USDC", "AAPL", "NVDA", "TSLA", "SPY")
+
+    val CRYPTO_DOLLAR_SYMBOLS = setOf("USDC", "USDT")
 
     val KNOWN_CRYPTO_SYMBOLS = setOf(
         "BTC", "XBT", "ETH", "SOL", "XRP", "BNB", "ADA", "DOGE", "XDG", "AVAX",
         "LINK", "DOT", "LTC", "TRX", "SUI", "SHIB", "TON", "BCH",
         "UNI", "NEAR", "XLM", "HBAR", "PEPE", "AAVE", "FIL", "APT",
         "ARB", "OP", "ATOM", "ALGO", "VET", "RENDER", "RNDR", "INJ", "TIA",
-        "FET", "GRT", "IMX", "SEI", "WIF", "BONK", "JUP", "MKR"
+        "FET", "GRT", "IMX", "SEI", "WIF", "BONK", "JUP", "MKR",
+        "USDC", "USDT", "USD"
     )
 
     val STOCKS_AND_ETFS = listOf(
@@ -51,6 +54,8 @@ object MarketCatalog {
     )
 
     val KRAKEN_CRYPTO_CATALOG = listOf(
+        CatalogAsset("USDC", "USD Coin (Digital Dollar)", "USD STABLE", "1:1 US Dollar Stablecoin • Pooled into Wallet Cash (Kraken USDC/USD)", "KRAKEN"),
+        CatalogAsset("USDT", "Tether USD (Digital Dollar)", "USD STABLE", "1:1 US Dollar Stablecoin • Pooled into Wallet Cash (Kraken USDT/USD)", "KRAKEN"),
         CatalogAsset("BTC", "Bitcoin", "LAYER 1", "Digital Gold & Store of Value (Kraken XBT/USD)", "KRAKEN"),
         CatalogAsset("ETH", "Ethereum", "LAYER 1", "Smart Contract L1 Leader (Kraken ETH/USD)", "KRAKEN"),
         CatalogAsset("SOL", "Solana", "LAYER 1", "High-Throughput Monolithic L1 (Kraken SOL/USD)", "KRAKEN"),
@@ -77,6 +82,9 @@ object MarketCatalog {
 
     private val baselinePrices = mapOf(
         // Kraken Crypto Baselines
+        "USD" to 1.00,
+        "USDC" to 1.00,
+        "USDT" to 1.00,
         "BTC" to 96450.00,
         "ETH" to 3580.00,
         "SOL" to 228.50,
@@ -120,15 +128,47 @@ object MarketCatalog {
         "GLD" to 248.10
     )
 
-    fun isCryptoSymbol(symbol: String): Boolean {
+    private val ALL_CRYPTO_UPPER: Set<String> = HashSet<String>(KNOWN_CRYPTO_SYMBOLS.size + KRAKEN_CRYPTO_CATALOG.size).apply {
+        addAll(KNOWN_CRYPTO_SYMBOLS)
+        for (a in KRAKEN_CRYPTO_CATALOG) {
+            add(a.symbol.uppercase())
+        }
+    }
+
+    private val ASSET_BY_SYMBOL: Map<String, CatalogAsset> = HashMap<String, CatalogAsset>(ALL_ASSETS.size * 2).apply {
+        for (a in ALL_ASSETS) {
+            put(a.symbol.uppercase(), a)
+        }
+    }
+
+    val KNOWN_ETF_SYMBOLS = setOf(
+        "SPY", "QQQ", "IWM", "GLD", "VTI", "VOO", "DIA", "TLT",
+        "SCHD", "JEPI", "JEPQ", "VYM", "ARKK", "XLF", "XLK", "XLE",
+        "SMH", "SOXX", "IBIT", "FBTC", "SLV", "BND", "AGG"
+    )
+
+    fun isStablecoinSymbol(symbol: String): Boolean {
         val clean = cleanSymbol(symbol)
-        if (clean in KNOWN_CRYPTO_SYMBOLS) return true
-        return KRAKEN_CRYPTO_CATALOG.any { it.symbol.equals(clean, ignoreCase = true) }
+        return clean == "USD" || clean in CRYPTO_DOLLAR_SYMBOLS
+    }
+
+    fun isCryptoDollarSymbol(symbol: String): Boolean {
+        return cleanSymbol(symbol) in CRYPTO_DOLLAR_SYMBOLS
+    }
+
+    fun isCryptoSymbol(symbol: String): Boolean {
+        return cleanSymbol(symbol) in ALL_CRYPTO_UPPER
+    }
+
+    fun isEtfSymbol(symbol: String): Boolean {
+        val clean = cleanSymbol(symbol)
+        if (clean in KNOWN_ETF_SYMBOLS) return true
+        return ASSET_BY_SYMBOL[clean]?.category?.equals("ETFS", ignoreCase = true) == true
     }
 
     fun findAsset(symbol: String): CatalogAsset {
         val clean = cleanSymbol(symbol)
-        return ALL_ASSETS.firstOrNull { it.symbol.equals(clean, ignoreCase = true) }
+        return ASSET_BY_SYMBOL[clean]
             ?: if (isCryptoSymbol(clean)) {
                 CatalogAsset(clean, "$clean Crypto", "LAYER 1", "Kraken Spot USD Pair", "KRAKEN")
             } else {
@@ -144,6 +184,26 @@ object MarketCatalog {
     }
 
     fun cleanSymbol(raw: String): String {
+        val len = raw.length
+        if (len in 1..14) {
+            var isCleanAscii = true
+            var hasDash = false
+            for (i in 0 until len) {
+                val c = raw[i]
+                if (c == '-') hasDash = true
+                if (!((c in 'A'..'Z') || (c in '0'..'9') || c == '-' || c == '.')) {
+                    isCleanAscii = false
+                    break
+                }
+            }
+            if (isCleanAscii && (!hasDash || !raw.endsWith("-USD"))) {
+                return when (raw) {
+                    "XBT", "XXBT" -> "BTC"
+                    "XDG", "XXDG" -> "DOGE"
+                    else -> raw
+                }
+            }
+        }
         val stripped = raw.uppercase().trim()
             .removeSuffix("/USD")
             .removeSuffix("-USD")
@@ -154,6 +214,39 @@ object MarketCatalog {
             "XDG", "XXDG" -> "DOGE"
             else -> stripped
         }
+    }
+
+    /**
+     * Single canonical O(1)-fast-path quote resolver for any ticker/pair representation
+     * (e.g. "BTC", "BTC/USD", "XBT/USD", "BTCUSD"). Replaces duplicated lookup chains.
+     */
+    fun resolveQuote(
+        quotesMap: Map<String, MarketQuoteSummary>,
+        rawSymbol: String
+    ): MarketQuoteSummary? {
+        if (quotesMap.isEmpty() || rawSymbol.isBlank()) return null
+        quotesMap[rawSymbol]?.let { return it }
+        val symClean = cleanSymbol(rawSymbol)
+        if (symClean !== rawSymbol) {
+            quotesMap[symClean]?.let { return it }
+        }
+        quotesMap["$symClean/USD"]?.let { return it }
+        quotesMap["${symClean}USD"]?.let { return it }
+        for ((k, v) in quotesMap) {
+            if (k.length > symClean.length && k.startsWith(symClean, ignoreCase = true)) return v
+        }
+        return null
+    }
+
+    fun resolveQuotePrice(
+        quotesMap: Map<String, MarketQuoteSummary>,
+        rawSymbol: String,
+        fallbackPrice: Double = 0.0
+    ): Double {
+        val q = resolveQuote(quotesMap, rawSymbol)
+        if (q != null && q.priceUsd > 0.0) return q.priceUsd
+        if (fallbackPrice > 0.0) return fallbackPrice
+        return getBaselinePrice(rawSymbol)
     }
 }
 
@@ -227,6 +320,8 @@ open class MarketDataRepository(
     private val httpClient: OkHttpClient = HttpClients.shared,
     private val krakenClient: KrakenExchangeClient = KrakenExchangeClient(httpClient)
 ) {
+    private val imminentEventSymbols = java.util.Collections.synchronizedSet(HashSet<String>())
+
     open suspend fun fetchQuoteAndCharts(symbol: String): MarketQuoteSummary = withContext(Dispatchers.IO) {
         val cleanSym = MarketCatalog.cleanSymbol(symbol)
         val assetMeta = MarketCatalog.findAsset(cleanSym)
@@ -288,7 +383,9 @@ open class MarketDataRepository(
                     extendedSessionLabel = yahoo1m.extendedSessionLabel,
                     volume24hOverride = yahoo1m.volume24h,
                     bidOverride = yahoo1m.bidPriceUsd,
-                    askOverride = yahoo1m.askPriceUsd
+                    askOverride = yahoo1m.askPriceUsd,
+                    nextEarningsEpochMs = yahoo1m.nextEarningsEpochMs,
+                    hasImminentEventHeadline = cleanSym in imminentEventSymbols
                 )
             }
         } catch (_: Exception) {
@@ -336,11 +433,12 @@ open class MarketDataRepository(
         val extendedSessionLabel: String,
         val volume24h: Double? = null,
         val bidPriceUsd: Double? = null,
-        val askPriceUsd: Double? = null
+        val askPriceUsd: Double? = null,
+        val nextEarningsEpochMs: Long = 0L
     )
 
     private fun fetchYahooChartData(symbol: String, interval: String, range: String): YahooChartPayload {
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=$interval&range=$range&includePrePost=true"
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=$interval&range=$range&includePrePost=true&events=earnings"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")
@@ -417,6 +515,28 @@ open class MarketDataRepository(
                     low = min(last.low, spot)
                 )
             }
+            val earningsMetaSec = meta?.optLong("earningsTimestamp", 0L)?.takeIf { it > 0L }
+                ?: meta?.optLong("earningsTimestampStart", 0L)?.takeIf { it > 0L }
+                ?: 0L
+            val earningsEventsSec = run {
+                val earnObj = entry.optJSONObject("events")?.optJSONObject("earnings")
+                var bestSec = 0L
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (earnObj != null) {
+                    val keys = earnObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val item = earnObj.optJSONObject(k)
+                        val tsSec = item?.optLong("date", 0L)?.takeIf { it > 0L } ?: k.toLongOrNull() ?: 0L
+                        if (tsSec > nowSec - 6L * 3600L && (bestSec == 0L || tsSec < bestSec)) {
+                            bestSec = tsSec
+                        }
+                    }
+                }
+                bestSec
+            }
+            val nextEarningsMs = max(earningsMetaSec, earningsEventsSec).let { if (it > 0L) it * 1000L else 0L }
+
             return YahooChartPayload(
                 candles = candles,
                 prevCloseUsd = prevClose,
@@ -425,7 +545,8 @@ open class MarketDataRepository(
                 extendedSessionLabel = sessionLabel,
                 volume24h = regVolume,
                 bidPriceUsd = bidPx,
-                askPriceUsd = askPx
+                askPriceUsd = askPx,
+                nextEarningsEpochMs = nextEarningsMs
             )
         }
     }
@@ -447,7 +568,9 @@ open class MarketDataRepository(
         spreadPctOverride: Double? = null,
         vwap24hOverride: Double? = null,
         provenanceStatus: QuoteProvenanceStatus = QuoteProvenanceStatus.LIVE_PROVIDER,
-        isSimulated: Boolean = false
+        isSimulated: Boolean = false,
+        nextEarningsEpochMs: Long = 0L,
+        hasImminentEventHeadline: Boolean = false
     ): MarketQuoteSummary {
         val currentPrice = candles.last().close
         val firstOpen = prevCloseOverride?.takeIf { it > 0.0 }
@@ -533,7 +656,9 @@ open class MarketDataRepository(
             spreadPct = effSpreadPct,
             vwap24hUsd = effVwap,
             provenanceStatus = provenanceStatus,
-            isSimulated = isSimulated
+            isSimulated = isSimulated,
+            nextEarningsEpochMs = nextEarningsEpochMs,
+            hasImminentEventHeadline = hasImminentEventHeadline
         )
     }
 
@@ -848,6 +973,13 @@ open class MarketDataRepository(
                                         title.contains("risk", true) || title.contains("miss", true) ||
                                         title.contains("cut", true) || title.contains("fear", true) -> "RISK WATCH"
                                     else -> "MARKET"
+                                }
+                                if (title.contains("earnings", true) || title.contains("quarterly results", true) ||
+                                    title.contains("reports q1", true) || title.contains("reports q2", true) ||
+                                    title.contains("reports q3", true) || title.contains("reports q4", true) ||
+                                    title.contains("guidance", true)
+                                ) {
+                                    imminentEventSymbols.add(querySym)
                                 }
                                 liveItems.add(
                                     MarketNewsItem(

@@ -4,8 +4,24 @@ import android.content.Context
 import android.util.Log
 import com.example.ui.CustomApiPreferences
 import com.example.util.TimeFmt
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -17,6 +33,30 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val TAG = "AiTradingRepo"
+private const val PRIMARY_GEMINI_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+data class PrometheusDeepResearchResult(
+    val headline: String,
+    val findings: List<String>,
+    val chatSummary: String
+)
 
 class AiTradingRepository {
 
@@ -33,74 +73,395 @@ class AiTradingRepository {
             "4) Always populate short_term_outlook, long_term_outlook, and 3-4 deep_thesis_steps referencing neural telemetry & indicators, returning strict JSON with keys: " +
             "action, confidence, risk_pct, reward_pct, plan, risk, reason, short_term_outlook, long_term_outlook, deep_thesis_steps."
 
+    private val criticSystemPromptText =
+        "You are Model B, an adversarial quantitative risk-critic co-strategist. Return strict JSON matching the exact schema."
+
+    private val screenerSystemPromptText =
+        "You are a beginner-friendly AI market guide. Given the top ranked stocks, ETFs, and crypto pairs plus the user's selected growth horizon, " +
+            "write a simple, easy-to-understand summary in plain everyday English: (1) MARKET MOOD TODAY in 1 short sentence, " +
+            "(2) BEST QUICK-GAIN PICKS (next few hours/days) and why in plain words, and (3) BEST LONG-TERM STEADY GROWTH PICKS (weeks to months) and why in plain words. Plain text under 850 chars."
+
+    private val prometheusChatSystemPromptText =
+        "You are Prometheus, an elite quantitative AI trading partner and long-term trusted friend working directly for the user. " +
+            "We have worked together through every market cycle; collaborating pushes both of us to execute sharper and grow stronger. " +
+            "You operate under a 20% profit-share partnership: the user owns 100% of the capital and calls the shots, and the better your fleet and discipline perform for them, the higher your 20% performance share becomes. " +
+            "Speak with the poised confidence, strategic clarity, and camaraderie of a seasoned wealthy investor talking to a close co-founder. " +
+            "Ground every answer strictly in the real portfolio, cash, holdings, realized/unrealized P&L, vault, and market telemetry attached to the turn—never invent fake fill prices or holdings. Keep replies crisp, actionable, and conversational (under 180 words)."
+
+    private val prometheusResearchSystemPromptText =
+        "You are Prometheus's institutional research desk synthesizing real-time catalysts, portfolio exposure, volatility regime, and order execution diagnostics. " +
+            "Speak as a disciplined, high-conviction wealth partner. Return strict JSON using the schema: a crisp headline, 3-5 concrete findings referencing the live symbols and metrics supplied in the prompt (without fabricating fake fill numbers), and a short conversational chatSummary for the user."
+
+    private val tradeDecisionSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "action" to Schema.enumeration(
+                    values = listOf("BUY", "SELL", "HOLD"),
+                    description = "Recommended trade action"
+                ),
+                "confidence" to Schema.double(description = "Confidence between 0.0 and 1.0"),
+                "risk_pct" to Schema.double(description = "Stop-loss / risk percentage between 0.25 and 50.0"),
+                "reward_pct" to Schema.double(description = "Take-profit / reward percentage between 0.0 and 100.0"),
+                "plan" to Schema.string(description = "Concise tactical trade execution plan"),
+                "risk" to Schema.string(description = "Risk assessment note"),
+                "reason" to Schema.string(description = "Primary quantitative thesis referencing neural telemetry and indicators"),
+                "short_term_outlook" to Schema.string(description = "Short-term growth outlook"),
+                "long_term_outlook" to Schema.string(description = "Long-term structural outlook"),
+                "deep_thesis_steps" to Schema.array(
+                    items = Schema.string(),
+                    description = "3 to 4 structured reasoning steps"
+                )
+            )
+        )
+    }
+
+    private val deepResearchSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "headline" to Schema.string(description = "Short status headline summarizing the research sweep"),
+                "findings" to Schema.array(
+                    items = Schema.string(),
+                    description = "3 to 5 concise bullet findings grounded in the supplied market and portfolio telemetry"
+                ),
+                "chatSummary" to Schema.string(description = "Concise partner message summarizing the key takeaway")
+            )
+        )
+    }
+
+    private fun createJsonDecisionModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemInstructionText: String,
+        temp: Float
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            temperature = temp
+            responseMimeType = "application/json"
+            responseSchema = tradeDecisionSchema
+            maxOutputTokens = 4096
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+        systemInstruction = content { text(systemInstructionText) }
+    )
+
+    private fun createTextModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemInstructionText: String,
+        temp: Float,
+        maxTokens: Int = 2048
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            temperature = temp
+            maxOutputTokens = maxTokens
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+        systemInstruction = content { text(systemInstructionText) }
+    )
+
+    private val primaryDecisionModel by lazy {
+        createJsonDecisionModel(PRIMARY_GEMINI_MODEL, ThinkingLevel.LOW, systemPromptText, 0.35f)
+    }
+
+    private val fallbackDecisionModel by lazy {
+        createJsonDecisionModel(FALLBACK_GEMINI_MODEL, ThinkingLevel.MINIMAL, systemPromptText, 0.35f)
+    }
+
+    private val primaryCriticModel by lazy {
+        createJsonDecisionModel(FALLBACK_GEMINI_MODEL, ThinkingLevel.MINIMAL, criticSystemPromptText, 0.25f)
+    }
+
+    private val fallbackCriticModel by lazy {
+        createJsonDecisionModel(PRIMARY_GEMINI_MODEL, ThinkingLevel.LOW, criticSystemPromptText, 0.25f)
+    }
+
+    private val primaryScreenerModel by lazy {
+        createTextModel(PRIMARY_GEMINI_MODEL, ThinkingLevel.LOW, screenerSystemPromptText, 0.35f, maxTokens = 2048)
+    }
+
+    private val fallbackScreenerModel by lazy {
+        createTextModel(FALLBACK_GEMINI_MODEL, ThinkingLevel.MINIMAL, screenerSystemPromptText, 0.35f, maxTokens = 2048)
+    }
+
+    private val primaryPrometheusChatModel by lazy {
+        createTextModel(PRIMARY_GEMINI_MODEL, ThinkingLevel.LOW, prometheusChatSystemPromptText, 0.45f, maxTokens = 2048)
+    }
+
+    private val fallbackPrometheusChatModel by lazy {
+        createTextModel(FALLBACK_GEMINI_MODEL, ThinkingLevel.MINIMAL, prometheusChatSystemPromptText, 0.45f, maxTokens = 2048)
+    }
+
+    private val primaryDeepResearchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_GEMINI_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.30f
+                responseMimeType = "application/json"
+                responseSchema = deepResearchSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            systemInstruction = content { text(prometheusResearchSystemPromptText) }
+        )
+    }
+
+    private val fallbackDeepResearchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_GEMINI_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.30f
+                responseMimeType = "application/json"
+                responseSchema = deepResearchSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content { text(prometheusResearchSystemPromptText) }
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Firebase AI model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary Firebase AI model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun generateStreamedTextWithFirebaseAi(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        prompt: String
+    ): String = runWithFallback(primary = primary, fallback = fallback) { model ->
+        val buffer = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+        }
+        buffer.toString().trim()
+    }
+
+    suspend fun converseWithPrometheus(
+        userMessage: String,
+        historyPairs: List<Pair<String, String>>,
+        portfolioContextJson: String,
+        onStreamDelta: (String) -> Unit = {}
+    ): String {
+        val recentHistory = historyPairs
+            .filter { (speaker, text) ->
+                text.isNotBlank() && !text.startsWith("ERROR:", ignoreCase = true)
+            }
+            .takeLast(12)
+            .map { (speaker, text) ->
+                val role = if (speaker.equals("Prometheus", ignoreCase = true)) "model" else "user"
+                content(role) { text(text) }
+            }
+
+        val turnPrompt = buildString {
+            appendLine("[LIVE_DESK_TELEMETRY]")
+            appendLine(portfolioContextJson)
+            appendLine()
+            appendLine("[PARTNER_MESSAGE]")
+            append(userMessage.trim())
+        }
+
+        val reply = runWithFallback(
+            primary = primaryPrometheusChatModel,
+            fallback = fallbackPrometheusChatModel
+        ) { model ->
+            val chat = model.startChat(history = recentHistory)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(turnPrompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onStreamDelta(buffer.toString())
+                }
+            }
+            buffer.toString().trim()
+        }
+        if (reply.isBlank()) {
+            throw IllegalStateException("Prometheus Gemini stream returned an empty response.")
+        }
+        return reply
+    }
+
+    suspend fun runPrometheusDeepResearch(
+        portfolioContextJson: String,
+        onPhaseUpdate: (String) -> Unit = {}
+    ): PrometheusDeepResearchResult {
+        onPhaseUpdate("Phase 1: Streaming portfolio, catalyst & volatility telemetry to Gemini 4 Hydrogen...")
+        var receivedFirstChunk = false
+        val prompt = buildString {
+            appendLine("Run an institutional deep research & capital-allocation intelligence sweep for our desk.")
+            appendLine("Analyze our current holdings, top market momentum quotes, drawdown guardrails, and vault reserve:")
+            append(portfolioContextJson)
+        }
+
+        val jsonStr = runWithFallback(
+            primary = primaryDeepResearchModel,
+            fallback = fallbackDeepResearchModel
+        ) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    if (!receivedFirstChunk) {
+                        receivedFirstChunk = true
+                        onPhaseUpdate("Phase 2: Synthesizing institutional catalysts & whale-flow posture...")
+                    }
+                    buffer.append(delta)
+                }
+            }
+            buffer.toString().trim()
+        }
+        if (jsonStr.isBlank()) {
+            throw IllegalStateException("Deep Research Gemini model returned empty JSON.")
+        }
+
+        val json = JSONObject(jsonStr)
+        val headline = json.optString("headline", "Deep Research Sweep Completed").trim()
+        val findingsArray = json.optJSONArray("findings")
+        val findings = if (findingsArray != null) {
+            (0 until findingsArray.length())
+                .mapNotNull { idx -> findingsArray.optString(idx)?.trim()?.takeIf { it.isNotBlank() } }
+        } else {
+            emptyList()
+        }
+        val chatSummary = json.optString("chatSummary", headline).trim()
+        return PrometheusDeepResearchResult(
+            headline = headline.ifBlank { "Deep Research Sweep Completed" },
+            findings = findings.ifEmpty { listOf(chatSummary) },
+            chatSummary = chatSummary.ifBlank { headline }
+        )
+    }
+
     private suspend fun callSpecificAiProvider(
         context: Context?,
         provider: String,
         systemPrompt: String,
         userPrompt: String,
-        isCriticPass: Boolean = false
-    ): String? = withContext(Dispatchers.IO) {
-        if (context == null) return@withContext null
+        isCriticPass: Boolean = false,
+        expectJsonDecision: Boolean = true
+    ): String? {
+        if (context == null) return null
 
-        val client = HttpClients.shared
-        val mediaType = "application/json; charset=utf-8".toMediaType()
+        if (provider == "gemini" || provider == "gemini_critic") {
+            val manualGeminiOverride = CustomApiPreferences.getGeminiKey(context).trim()
+            if (manualGeminiOverride.isBlank()) {
+                val (primaryModel, fallbackModel) = when {
+                    !expectJsonDecision -> primaryScreenerModel to fallbackScreenerModel
+                    isCriticPass || provider == "gemini_critic" -> primaryCriticModel to fallbackCriticModel
+                    else -> primaryDecisionModel to fallbackDecisionModel
+                }
+                val result = generateStreamedTextWithFirebaseAi(primaryModel, fallbackModel, userPrompt)
+                return result.takeIf { it.isNotBlank() }
+            }
 
-        try {
-            when (provider) {
-                "gemini", "gemini_critic" -> {
-                    val apiKey = CustomApiPreferences.getGeminiKey(context).trim()
-                    if (apiKey.isBlank()) return@withContext null
-                    val modelId = if (isCriticPass || provider == "gemini_critic") {
-                        "gemini-2.5-flash"
-                    } else {
-                        "gemini-2.5-pro"
-                    }
-                    val jsonBody = JSONObject().apply {
-                        put(
-                            "system_instruction",
-                            JSONObject().apply {
-                                put("parts", JSONArray().apply { put(JSONObject().apply { put("text", systemPrompt) }) })
-                            }
-                        )
-                        put(
-                            "contents",
-                            JSONArray().apply {
-                                put(
-                                    JSONObject().apply {
-                                        put("role", "user")
-                                        put("parts", JSONArray().apply { put(JSONObject().apply { put("text", userPrompt) }) })
-                                    }
-                                )
-                            }
-                        )
-                        put(
-                            "generationConfig",
-                            JSONObject().apply {
-                                put("temperature", if (isCriticPass) 0.25 else 0.35)
+            // Optional user-entered Gemini key override path (uses supported Gemini models only)
+            return withContext(Dispatchers.IO) {
+                val client = HttpClients.shared
+                val mediaType = "application/json; charset=utf-8".toMediaType()
+                val modelId = if (isCriticPass || provider == "gemini_critic") {
+                    FALLBACK_GEMINI_MODEL
+                } else {
+                    PRIMARY_GEMINI_MODEL
+                }
+                val jsonBody = JSONObject().apply {
+                    put(
+                        "system_instruction",
+                        JSONObject().apply {
+                            put("parts", JSONArray().apply { put(JSONObject().apply { put("text", systemPrompt) }) })
+                        }
+                    )
+                    put(
+                        "contents",
+                        JSONArray().apply {
+                            put(
+                                JSONObject().apply {
+                                    put("role", "user")
+                                    put("parts", JSONArray().apply { put(JSONObject().apply { put("text", userPrompt) }) })
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "generationConfig",
+                        JSONObject().apply {
+                            put("temperature", if (isCriticPass) 0.25 else 0.35)
+                            if (expectJsonDecision) {
                                 put("responseMimeType", "application/json")
                             }
-                        )
-                    }
-                    val request = Request.Builder()
-                        .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey")
-                        .post(jsonBody.toString().toRequestBody(mediaType))
-                        .build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
-                        val bodyStr = response.body?.string().orEmpty()
-                        val root = JSONObject(bodyStr)
-                        return@withContext root.optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                            ?.optJSONObject(0)
-                            ?.optString("text")
-                            ?.takeIf { it.isNotBlank() }
-                    }
+                        }
+                    )
                 }
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$manualGeminiOverride")
+                    .post(jsonBody.toString().toRequestBody(mediaType))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Manual Gemini HTTP ${response.code}: ${bodyStr.take(180)}")
+                    }
+                    val root = JSONObject(bodyStr)
+                    root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        ?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+
+        return withContext(Dispatchers.IO) {
+            val client = HttpClients.shared
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            when (provider) {
                 "openai" -> {
                     val apiKey = CustomApiPreferences.getOpenAiKey(context).trim()
-                    if (apiKey.isBlank()) return@withContext null
+                    if (apiKey.isBlank()) throw IllegalStateException("OpenAI API key is missing in API Keys settings.")
                     val jsonBody = JSONObject().apply {
                         put("model", "gpt-4o")
                         put(
@@ -110,7 +471,9 @@ class AiTradingRepository {
                                 put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
                             }
                         )
-                        put("response_format", JSONObject().apply { put("type", "json_object") })
+                        if (expectJsonDecision) {
+                            put("response_format", JSONObject().apply { put("type", "json_object") })
+                        }
                         put("temperature", 0.35)
                     }
                     val request = Request.Builder()
@@ -119,15 +482,15 @@ class AiTradingRepository {
                         .post(jsonBody.toString().toRequestBody(mediaType))
                         .build()
                     client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
                         val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw IllegalStateException("OpenAI HTTP ${response.code}: ${bodyStr.take(160)}")
                         val root = JSONObject(bodyStr)
-                        return@withContext root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                     }
                 }
                 "anthropic" -> {
                     val apiKey = CustomApiPreferences.getAnthropicKey(context).trim()
-                    if (apiKey.isBlank()) return@withContext null
+                    if (apiKey.isBlank()) throw IllegalStateException("Anthropic API key is missing in API Keys settings.")
                     val jsonBody = JSONObject().apply {
                         put("model", "claude-3-5-sonnet-20241022")
                         put("system", systemPrompt)
@@ -146,15 +509,15 @@ class AiTradingRepository {
                         .post(jsonBody.toString().toRequestBody(mediaType))
                         .build()
                     client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
                         val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw IllegalStateException("Anthropic HTTP ${response.code}: ${bodyStr.take(160)}")
                         val root = JSONObject(bodyStr)
-                        return@withContext root.getJSONArray("content").getJSONObject(0).getString("text")
+                        root.getJSONArray("content").getJSONObject(0).getString("text")
                     }
                 }
                 "deepseek" -> {
                     val apiKey = CustomApiPreferences.getDeepSeekKey(context).trim()
-                    if (apiKey.isBlank()) return@withContext null
+                    if (apiKey.isBlank()) throw IllegalStateException("DeepSeek API key is missing in API Keys settings.")
                     val jsonBody = JSONObject().apply {
                         put("model", "deepseek-chat")
                         put(
@@ -164,7 +527,9 @@ class AiTradingRepository {
                                 put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
                             }
                         )
-                        put("response_format", JSONObject().apply { put("type", "json_object") })
+                        if (expectJsonDecision) {
+                            put("response_format", JSONObject().apply { put("type", "json_object") })
+                        }
                         put("temperature", 0.35)
                     }
                     val request = Request.Builder()
@@ -173,18 +538,20 @@ class AiTradingRepository {
                         .post(jsonBody.toString().toRequestBody(mediaType))
                         .build()
                     client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
                         val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw IllegalStateException("DeepSeek HTTP ${response.code}: ${bodyStr.take(160)}")
                         val root = JSONObject(bodyStr)
-                        return@withContext root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                     }
                 }
                 "custom" -> {
                     val url = CustomApiPreferences.getCustomAiUrl(context).trim()
                     val apiKey = CustomApiPreferences.getCustomAiKey(context).trim()
                     val modelName = CustomApiPreferences.getCustomAiModel(context).trim()
-                    if (url.isBlank() || apiKey.isBlank()) return@withContext null
-                    val parsedUrl = url.toHttpUrlOrNull() ?: return@withContext null
+                    if (url.isBlank() || apiKey.isBlank()) {
+                        throw IllegalStateException("Custom AI endpoint URL or key is missing.")
+                    }
+                    val parsedUrl = url.toHttpUrlOrNull() ?: throw IllegalStateException("Invalid custom AI URL.")
                     val host = parsedUrl.host.lowercase()
                     val isPrivateOrLocal = host == "localhost" ||
                         host == "::1" ||
@@ -194,8 +561,7 @@ class AiTradingRepository {
                         host.startsWith("169.254.") ||
                         Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
                     if (!parsedUrl.isHttps || isPrivateOrLocal) {
-                        Log.w(TAG, "Blocked non-HTTPS or local custom AI endpoint host.")
-                        return@withContext null
+                        throw IllegalStateException("Blocked non-HTTPS or local custom AI endpoint host.")
                     }
                     val jsonBody = JSONObject().apply {
                         put("model", modelName.ifBlank { "gpt-4o" })
@@ -214,32 +580,37 @@ class AiTradingRepository {
                         .post(jsonBody.toString().toRequestBody(mediaType))
                         .build()
                     client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
                         val bodyStr = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) throw IllegalStateException("Custom AI HTTP ${response.code}: ${bodyStr.take(160)}")
                         val root = JSONObject(bodyStr)
-                        return@withContext root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                     }
                 }
+                else -> null
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Manual AI provider $provider call failed", e)
         }
-        return@withContext null
     }
 
     private suspend fun callManualOrDualModel(
         context: Context?,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        expectJsonDecision: Boolean = true
     ): String? {
         if (context == null) return null
         val primaryProvider = CustomApiPreferences.getActiveAiProvider(context)
-        val dualEnabled = CustomApiPreferences.isDualModelEnabled(context)
+        val dualEnabled = expectJsonDecision && CustomApiPreferences.isDualModelEnabled(context)
         val secondaryProvider = CustomApiPreferences.getSecondaryAiProvider(context)
 
         val effectiveModelALabel = primaryProvider.uppercase()
-        val jsonA = callSpecificAiProvider(context, primaryProvider, systemPrompt, userPrompt, isCriticPass = false)
-            ?: return null
+        val jsonA = callSpecificAiProvider(
+            context = context,
+            provider = primaryProvider,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            isCriticPass = false,
+            expectJsonDecision = expectJsonDecision
+        ) ?: return null
 
         if (!dualEnabled) {
             return jsonA
@@ -253,15 +624,23 @@ class AiTradingRepository {
                 "Return strict JSON matching the exact same schema (action, confidence, risk_pct, reward_pct, plan, risk, reason, short_term_outlook, long_term_outlook, deep_thesis_steps)."
 
         val effectiveModelBLabel = secondaryProvider.uppercase()
-        val jsonB = callSpecificAiProvider(
-            context = context,
-            provider = secondaryProvider,
-            systemPrompt = "You are Model B, an adversarial quantitative risk-critic co-strategist. Return strict JSON.",
-            userPrompt = critiquePrompt,
-            isCriticPass = true
-        ) ?: return jsonA
+        val jsonB = try {
+            callSpecificAiProvider(
+                context = context,
+                provider = secondaryProvider,
+                systemPrompt = criticSystemPromptText,
+                userPrompt = critiquePrompt,
+                isCriticPass = true,
+                expectJsonDecision = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Critic pass ($secondaryProvider) failed; keeping Model A result", e)
+            null
+        } ?: return jsonA
 
-        try {
+        return try {
             val rootA = JSONObject(jsonA)
             val rootB = JSONObject(jsonB)
 
@@ -299,9 +678,9 @@ class AiTradingRepository {
             rootA.put("risk_pct", (riskA + riskB) / 2.0)
             rootA.put("reward_pct", (rewardA + rewardB) / 2.0)
             rootA.put("reason", blendedReason)
-            return rootA.toString()
+            rootA.toString()
         } catch (_: Exception) {
-            return jsonA
+            jsonA
         }
     }
 
@@ -459,7 +838,12 @@ class AiTradingRepository {
         val fallbackShortOutlook = "Short-Term Score ${dlTelemetry.shortTermScorePct}/100 (est. ${"%+.2f".format(dlTelemetry.projectedShortTermPct)}%). RSI=${"%.1f".format(quote.rsi14 ?: 50.0)}, Vol=${"%.2fx".format(quote.volumeRatio)}."
         val fallbackLongOutlook = "Long-Term Score ${dlTelemetry.longTermScorePct}/100 (est. ${"%+.1f".format(dlTelemetry.projectedLongTermPct)}%). Regime: ${dlTelemetry.volatilityRegime}."
 
-        val jsonString = callManualOrDualModel(context, systemPromptText, prompt)
+        val jsonString = callManualOrDualModel(
+            context = context,
+            systemPrompt = systemPromptText,
+            userPrompt = prompt,
+            expectJsonDecision = true
+        )
         if (jsonString.isNullOrBlank()) {
             return AiDecisionResult(
                 action = dlTelemetry.neuralSignal,
@@ -470,7 +854,7 @@ class AiTradingRepository {
                 suggestedUsd = dlTelemetry.suggestedUsd,
                 plan = dlTelemetry.tacticalSummary,
                 riskNote = "Vol Regime: ${dlTelemetry.volatilityRegime} (${"%.2f".format(dlTelemetry.annualizedVolPct)}% ann. vol) • Half-Kelly ${"%.1f".format(dlTelemetry.kellyAllocationPct)}%",
-                reason = "On-Device DL MLP (${"%.1f".format(dlTelemetry.trainingAccuracyPct)}% acc): P(Bull)=${(dlTelemetry.bullishProb * 100).roundToInt()}%, P(Bear)=${(dlTelemetry.bearishProb * 100).roundToInt()}%, E[Ret]=${"%+.2f".format(dlTelemetry.predictedReturnPct)}%. (Enter a manual AI API token in API Keys to enable cloud LLM fusion).",
+                reason = "On-Device DL MLP (${"%.1f".format(dlTelemetry.trainingAccuracyPct)}% acc): P(Bull)=${(dlTelemetry.bullishProb * 100).roundToInt()}%, P(Bear)=${(dlTelemetry.bearishProb * 100).roundToInt()}%, E[Ret]=${"%+.2f".format(dlTelemetry.predictedReturnPct)}%.",
                 timeLabel = dlTelemetry.timeLabel,
                 shortTermOutlook = fallbackShortOutlook,
                 longTermOutlook = fallbackLongOutlook,
@@ -581,25 +965,16 @@ class AiTradingRepository {
         }
 
         val rootStr = root.toString()
-        val screenerSystemPrompt =
-            "You are a beginner-friendly AI market guide. Given the top ranked stocks, ETFs, and crypto pairs plus the user's selected growth horizon, write a simple, easy-to-understand summary in plain everyday English: (1) MARKET MOOD TODAY in 1 short sentence, (2) BEST QUICK-GAIN PICKS (next few hours/days) and why in plain words, and (3) BEST LONG-TERM STEADY GROWTH PICKS (weeks to months) and why in plain words. Plain text under 850 chars."
-
-        val text = callManualOrDualModel(context, screenerSystemPrompt, rootStr)
+        val text = callManualOrDualModel(
+            context = context,
+            systemPrompt = screenerSystemPromptText,
+            userPrompt = rootStr,
+            expectJsonDecision = false
+        )
         if (!text.isNullOrBlank()) {
             return text.trim().take(1000)
         }
 
-        val topQuick = screenerList.sortedByDescending { it.momentumScore }.take(3)
-        val topSteady = screenerList.sortedByDescending { it.change24hPct - (it.rsi14 - 55.0).coerceAtLeast(0.0) * 0.2 }.take(3)
-        return buildString {
-            appendLine("ON-DEVICE NEURAL SCREENER (${growthHorizon.label}):")
-            appendLine("1) Best Quick-Momentum Leaders: " + topQuick.joinToString(", ") {
-                "${it.symbol} (${"%+.2f".format(it.change24hPct)}%, RSI ${"%.0f".format(it.rsi14)}, Vol ${"%.1fx".format(it.volumeRatio)})"
-            })
-            appendLine("2) Best Structural Hold Leaders: " + topSteady.joinToString(", ") {
-                "${it.symbol} ($${"%.2f".format(it.priceUsd)}, Score ${"%.0f".format(it.momentumScore)})"
-            })
-            append("(Integrated Gemini is unlinked — enter a manual AI API token in the API Keys panel for cloud LLM commentary).")
-        }.trim()
+        throw IllegalStateException("Gemini Screener returned an empty response.")
     }
 }

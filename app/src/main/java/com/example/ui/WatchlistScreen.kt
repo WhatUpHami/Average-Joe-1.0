@@ -20,10 +20,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -140,11 +140,11 @@ fun WebullWatchlistScreen(
             // 1. Webull-Style Watchlist Top Header & Quick Add Bar
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = OceanBgCard,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
+                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(
@@ -154,7 +154,7 @@ fun WebullWatchlistScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Filled.ShowChart,
+                                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
                                     contentDescription = "Live Watchlist",
                                     tint = SeafoamCyan,
                                     modifier = Modifier.size(18.dp)

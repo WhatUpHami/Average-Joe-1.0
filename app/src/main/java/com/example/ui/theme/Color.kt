@@ -2,27 +2,38 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brighter, Inviting Modern Fintech Palette (vibrant sapphire surfaces, luminous accents, crisp readable text)
-val OceanBgApp = Color(0xFF142038)         // Brighter Inviting Sapphire-Navy App Background
-val OceanBgCard = Color(0xFF1E2E4F)        // Brighter Elevated Coastal-Blue Card Surface
-val OceanBgCardAlt = Color(0xFF273B63)     // Vibrant Secondary Chip & Mainstream Table Row Surface
-val OceanBgDock = Color(0xFF182642)        // Brighter Bottom Navigation Dock Surface
-val OceanBgInput = Color(0xFF223458)       // Brighter Chart Canvas & Inset Input Field
-val OceanBorderSubtle = Color(0x667FA6DC)  // Luminous Crisp Hairline Divider Border
+// Playful Deep-Ocean Bubbles Dark Palette
+val OceanBgApp = Color(0xFF070D1B)         // Deep-Ocean Midnight Navy Canvas
+val OceanBgCard = Color(0xFF111B30)        // Translucent Bubble Surface
+val OceanBgCardAlt = Color(0xFF182540)     // Elevated Bubble Row & Interactive Pill Surface
+val OceanBgDock = Color(0xFF0D1526)        // Floating Pill Dock Surface
+val OceanBgInput = Color(0xFF0B1222)       // Inset Chart & Input Well
+val OceanBorderSubtle = Color(0x5256E0FF)  // Soft Cyan-Pearl Hairline Glow
+val BubblePearlHighlight = Color(0x28FFFFFF) // Specular bubble rim highlight
 
-val IndigoPrimary = Color(0xFF3B82F6)      // Bright Inviting Royal-Sky Blue (Primary CTA & Brand)
-val IndigoDark = Color(0xFF2563EB)         // Rich Sapphire Container Fill
-val IndigoSoft = Color(0x3D3B82F6)         // Soft Luminous Blue Tint
+val IndigoPrimary = Color(0xFF6B5BFF)      // Luminous Deep-Ocean Violet Primary CTA
+val IndigoDark = Color(0xFF3E359B)         // Deep Bubble Violet Container
+val IndigoSoft = Color(0x386B5BFF)         // Soft Violet Bubble Tint
 
-val EmeraldGreen = Color(0xFF12E8A3)       // Bright Mint-Emerald Green (Bullish Gain & Buy)
-val CoralRed = Color(0xFFFF5C77)           // Bright Warm Coral-Rose (Bearish Loss & Sell)
-val HoneyAmber = Color(0xFFFFCA2C)         // Warm Sunny Gold Accent (Highlights & Targets)
-val SeafoamCyan = Color(0xFF2CE8FF)        // Luminous Aqua-Cyan Accent (AI & Extended Hours)
+val EmeraldGreen = Color(0xFF16E0AC)       // Seafoam Mint / Gain Glow
+val CoralRed = Color(0xFFFF5C7C)           // Reef Coral / Loss Accent
+val HoneyAmber = Color(0xFFFFB547)         // Warm Sunbeam Amber Accent
+val SeafoamCyan = Color(0xFF5CE1FF)        // Bright Pearl Cyan Glow
 
-val SnowTextPrimary = Color(0xFFF8FAFC)    // Pure Crisp High-Contrast White Text
-val SlateTextSecondary = Color(0xFFBDD0EA) // Brighter Inviting Periwinkle-Slate Secondary Text
+val SnowTextPrimary = Color(0xFFF6FAFF)    // Crisp Ocean Pearl White
+val SlateTextSecondary = Color(0xFFA0B3D1) // Soft Mist-Blue Secondary Copy
 
-// Direct Brand Aliases
+// Semantic Kraken & Dual-Venue Aliases
+val KrakenObsidian = OceanBgApp
+val KrakenSurface = OceanBgCard
+val KrakenSurfaceAlt = OceanBgCardAlt
+val KrakenPurple = IndigoPrimary
+val KrakenPurpleBright = Color(0xFF8375FF)
+val KrakenLavender = Color(0xFFB3A9FF)
+val KrakenMint = EmeraldGreen
+val KrakenCrimson = CoralRed
+
+// Legacy Brand Aliases
 val WebullBlue = IndigoPrimary
 val WebullGreen = EmeraldGreen
 val WebullRed = CoralRed

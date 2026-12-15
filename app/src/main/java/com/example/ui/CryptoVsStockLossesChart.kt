@@ -674,11 +674,25 @@ internal fun buildLossChartPoints(
     val currentCryptoTrades = trades.filter { MarketCatalog.isCryptoSymbol(it.symbol) }
     val currentStockTrades = trades.filter { !MarketCatalog.isCryptoSymbol(it.symbol) }
 
-    val cryptoRealized = currentCryptoTrades.sumOf { it.realizedPnlUsd } + account.cryptoBotIncomeUsd
-    val stockRealized = currentStockTrades.sumOf { it.realizedPnlUsd } + account.expertBotIncomeUsd
+    val tradeCryptoRealized = currentCryptoTrades.sumOf { it.realizedPnlUsd }
+    val tradeStockRealized = currentStockTrades.sumOf { it.realizedPnlUsd }
+    val extraCryptoRealized = if (abs(account.cryptoBotIncomeUsd) > 0.001 && currentCryptoTrades.isEmpty()) {
+        account.cryptoBotIncomeUsd
+    } else if (abs(account.cryptoBotIncomeUsd) > abs(tradeCryptoRealized) + 0.01 &&
+        (account.masterLiveRealMoney || account.cryptoBotLiveRealMoney)
+    ) {
+        account.cryptoBotIncomeUsd - tradeCryptoRealized
+    } else {
+        0.0
+    }
+    val extraStockRealized = if (abs(account.expertBotIncomeUsd) > 0.001 && currentStockTrades.isEmpty()) {
+        account.expertBotIncomeUsd
+    } else {
+        0.0
+    }
 
-    val cryptoPositions = positions.filter { MarketCatalog.isCryptoSymbol(it.symbol) }
-    val stockPositions = positions.filter { !MarketCatalog.isCryptoSymbol(it.symbol) }
+    val cryptoPositions = positions.filter { MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 && it.entryPriceUsd > 0.0 }
+    val stockPositions = positions.filter { !MarketCatalog.isCryptoSymbol(it.symbol) && it.quantity > 0.0 && it.entryPriceUsd > 0.0 }
 
     val cryptoUnrealized = cryptoPositions.sumOf { p ->
         val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
@@ -689,8 +703,9 @@ internal fun buildLossChartPoints(
         (px - p.entryPriceUsd) * p.quantity
     }
 
-    val finalCryptoNet = cryptoRealized + cryptoUnrealized
-    val finalStockNet = stockRealized + stockUnrealized
+    val finalCryptoNet = tradeCryptoRealized + extraCryptoRealized + cryptoUnrealized
+    val finalStockNet = tradeStockRealized + extraStockRealized + stockUnrealized
+    val isLiveModeAccount = account.masterLiveRealMoney || account.cryptoBotLiveRealMoney || account.expertBotLiveRealMoney
 
     val timeFormat = when (timeframe) {
         LossChartTimeframe.MIN_1,
@@ -704,6 +719,7 @@ internal fun buildLossChartPoints(
     }
 
     val points = mutableListOf<LossChartPoint>()
+    val denomBase = max(200.0, account.startingBalanceUsd / 2.0)
 
     for (i in 0 until count) {
         val tMs = startMs + (i * stepMs)
@@ -719,28 +735,29 @@ internal fun buildLossChartPoints(
             tm <= tMs
         }
 
-        val hasTradeData = currentCryptoTrades.isNotEmpty() || currentStockTrades.isNotEmpty()
+        val hasTradeData = currentCryptoTrades.isNotEmpty() || currentStockTrades.isNotEmpty() ||
+            cryptoPositions.isNotEmpty() || stockPositions.isNotEmpty() || abs(extraCryptoRealized) > 0.001
 
         val cryptoPnl: Double
         val stockPnl: Double
 
         if (hasTradeData) {
-            val cReal = cryptoTradesAtT.sumOf { it.realizedPnlUsd } + (account.cryptoBotIncomeUsd * progress)
-            val sReal = stockTradesAtT.sumOf { it.realizedPnlUsd } + (account.expertBotIncomeUsd * progress)
-            // Weight unrealized progressively to current moment
+            val cReal = cryptoTradesAtT.sumOf { it.realizedPnlUsd } + (extraCryptoRealized * progress)
+            val sReal = stockTradesAtT.sumOf { it.realizedPnlUsd } + (extraStockRealized * progress)
             cryptoPnl = cReal + (cryptoUnrealized * progress)
             stockPnl = sReal + (stockUnrealized * progress)
+        } else if (isLiveModeAccount || account.startingBalanceUsd <= 0.0) {
+            cryptoPnl = finalCryptoNet * progress
+            stockPnl = finalStockNet * progress
         } else {
-            // Smooth realistic drift for fresh paper portfolios matching market volatility
             val cryptoWave = sin(progress * Math.PI * 2.4 + 0.4) * 14.5
             val stockWave = sin(progress * Math.PI * 1.8 + 1.2) * 8.2
             cryptoPnl = (finalCryptoNet * progress) + (cryptoWave * (1.0 - progress))
             stockPnl = (finalStockNet * progress) + (stockWave * (1.0 - progress))
         }
 
-        val denom = max(200.0, account.startingBalanceUsd / 2.0)
-        val cryptoPct = (cryptoPnl / denom) * 100.0
-        val stockPct = (stockPnl / denom) * 100.0
+        val cryptoPct = (cryptoPnl / denomBase) * 100.0
+        val stockPct = (stockPnl / denomBase) * 100.0
 
         points.add(
             LossChartPoint(

@@ -53,6 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.DeepLearningTelemetry
 import com.example.data.FormatUtils
+import com.example.data.KrakenExchangeClient
 import com.example.data.LimitOrder
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
@@ -64,6 +65,7 @@ import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.IndigoSoft
 import com.example.ui.theme.OceanBgCard
 import com.example.ui.theme.OceanBgCardAlt
 import com.example.ui.theme.OceanBgInput
@@ -109,7 +111,8 @@ fun StockDetailWindowDialog(
     onArmTrailingStop: ((Double) -> Unit)? = null,
     onDisarmTrailingStop: (() -> Unit)? = null,
     onToggleUserManualOnly: (() -> Unit)? = null,
-    onToggleAiBotWatchlist: (() -> Unit)? = null
+    onToggleAiBotWatchlist: (() -> Unit)? = null,
+    feePercent: Double = 0.0
 ) {
     val asset = remember(symbol) { MarketCatalog.findAsset(symbol) }
     val hasLiveQuote = SyncDiagnostics.isProviderQuote(quote)
@@ -686,7 +689,7 @@ fun StockDetailWindowDialog(
                                 modifier = Modifier
                                     .weight(0.6f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                                    .background(if (showVolumePanel) IndigoSoft else OceanBgCardAlt)
                                     .border(
                                         1.dp,
                                         if (showVolumePanel) SeafoamCyan else OceanBorderSubtle,
@@ -793,7 +796,7 @@ fun StockDetailWindowDialog(
                             for (frac in listOf(0.25f, 0.5f, 0.75f)) {
                                 val y = padY + plotH * frac
                                 drawLine(
-                                    color = Color(0x30496A8E),
+                                    color = OceanBorderSubtle.copy(alpha = 0.45f),
                                     start = Offset(padX, y),
                                     end = Offset(w - padX, y),
                                     strokeWidth = 1.dp.toPx()
@@ -1140,7 +1143,7 @@ fun StockDetailWindowDialog(
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = if (isArmed) "ARMED (-${"%.1f".format(position?.trailingPct ?: 2.0)}%)" else "UNARMED",
+                                    text = if (isArmed) "ARMED (-${"%.1f".format(position.trailingPct)}%)" else "UNARMED",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isArmed) SeafoamCyan else SlateTextSecondary,
                                     fontWeight = FontWeight.Bold
@@ -1416,6 +1419,35 @@ fun StockDetailWindowDialog(
                             }
                         }
                     }
+                    val enteredSellPct = (sellPercentInput.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+                    val unitsToPreview = if (enteredSellPct > 0.0) {
+                        heldUnits * (enteredSellPct / 100.0)
+                    } else {
+                        min(heldUnits, chosenUnits)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ExecutionEdgeNetProceedsCard(
+                        symbol = symbol,
+                        sellUnits = unitsToPreview,
+                        livePriceUsd = livePrice,
+                        quote = quote,
+                        entryPriceUsd = entryPriceUsd,
+                        feePercent = feePercent,
+                        displayCurrency = displayCurrency,
+                        fxRates = fxRates
+                    )
+                } else if (heldShares > 0.0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ExecutionEdgeNetProceedsCard(
+                        symbol = symbol,
+                        sellUnits = min(heldShares, chosenUnits),
+                        livePriceUsd = livePrice,
+                        quote = quote,
+                        entryPriceUsd = entryPriceUsd,
+                        feePercent = feePercent,
+                        displayCurrency = displayCurrency,
+                        fxRates = fxRates
+                    )
                 }
 
                 if (onSetTargetGain != null && (position?.quantity ?: 0.0) > 0.0) {
@@ -1610,6 +1642,48 @@ fun StockDetailWindowDialog(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
+                                val isCryptoBook = MarketCatalog.isCryptoSymbol(symbol)
+                                val bookBid = quote?.bidPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCryptoBook) 0.9994 else 0.9996)
+                                val bookAsk = quote?.askPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCryptoBook) 1.0006 else 1.0004)
+                                val bookMid = ((bookBid + bookAsk) / 2.0).takeIf { it > 0.0 } ?: livePrice
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Book:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateTextSecondary
+                                    )
+                                    listOf(
+                                        Triple("BID", bookBid, EmeraldGreen),
+                                        Triple("MID", bookMid, SeafoamCyan),
+                                        Triple("ASK", bookAsk, HoneyAmber)
+                                    ).forEach { (snapLbl, snapPx, snapCol) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(OceanBgCardAlt)
+                                                .border(1.dp, snapCol.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    targetPriceInput = formatEditablePrice(snapPx)
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                                .testTag("dialog_target_snap_${snapLbl.lowercase()}")
+                                        ) {
+                                            Text(
+                                                text = snapLbl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = snapCol,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(5.dp))
+
                                 val offsets = if (targetSide == "BUY") listOf(-10.0, -5.0, -2.0, -1.0) else listOf(1.0, 2.0, 5.0, 10.0)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1780,6 +1854,141 @@ fun WebullLevel2DepthWidget(
                         color = SnowTextPrimary,
                         fontSize = 10.sp,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExecutionEdgeNetProceedsCard(
+    symbol: String,
+    sellUnits: Double,
+    livePriceUsd: Double,
+    quote: MarketQuoteSummary?,
+    entryPriceUsd: Double,
+    feePercent: Double,
+    displayCurrency: SupportedCurrency,
+    fxRates: Map<String, Double>
+) {
+    val cleanSym = MarketCatalog.cleanSymbol(symbol)
+    val isCrypto = MarketCatalog.isCryptoSymbol(cleanSym)
+    val bidPx = quote?.bidPriceUsd?.takeIf { it > 0.0 } ?: (livePriceUsd * if (isCrypto) 0.9994 else 0.9996)
+    val askPx = quote?.askPriceUsd?.takeIf { it > 0.0 } ?: (livePriceUsd * if (isCrypto) 1.0006 else 1.0004)
+    val midPx = ((bidPx + askPx) / 2.0).takeIf { it > 0.0 } ?: livePriceUsd
+    val spreadBps = when {
+        quote != null && quote.bidPriceUsd > 0.0 && quote.askPriceUsd > quote.bidPriceUsd ->
+            ((quote.askPriceUsd - quote.bidPriceUsd) / ((quote.bidPriceUsd + quote.askPriceUsd) / 2.0)) * 10_000.0
+        quote != null && quote.spreadPct > 0.0 -> quote.spreadPct * 100.0
+        midPx > 0.0 -> ((askPx - bidPx) / midPx) * 10_000.0
+        else -> 0.0
+    }.coerceAtLeast(0.0)
+    val spreadColor = when {
+        spreadBps <= 15.0 -> EmeraldGreen
+        spreadBps <= 45.0 -> HoneyAmber
+        else -> CoralRed
+    }
+    val venueLabel = when {
+        isCrypto -> "Kraken Spot"
+        KrakenExchangeClient.supportsTokenizedEquity(cleanSym) -> "xStocks / Alpaca"
+        else -> "Alpaca Equities"
+    }
+    val grossUsd = sellUnits.coerceAtLeast(0.0) * bidPx
+    val feeUsd = grossUsd * (feePercent.coerceAtLeast(0.0) / 100.0)
+    val halfSpreadUsd = grossUsd * (spreadBps / 20_000.0)
+    val netProceedsUsd = (grossUsd - feeUsd).coerceAtLeast(0.0)
+    val unrealizedPnlUsd = if (entryPriceUsd > 0.0) {
+        ((bidPx - entryPriceUsd) * sellUnits.coerceAtLeast(0.0)) - feeUsd
+    } else 0.0
+    val pnlColor = if (unrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = OceanBgInput,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SeafoamCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .testTag("execution_edge_net_proceeds_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "EXECUTION EDGE & NET PROCEEDS ($cleanSym)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SeafoamCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${"%.1f".format(Locale.US, spreadBps)} bps • $venueLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = spreadColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Bid ${FormatUtils.formatPriceUsd(bidPx)} • Ask ${FormatUtils.formatPriceUsd(askPx)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "Slice: ${FormatUtils.formatUnits(sellUnits)} $cleanSym",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SnowTextPrimary
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "Est. Net Proceeds",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(netProceedsUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Fee + ½Spread",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    Text(
+                        text = "-${FormatUtils.formatCurrency(feeUsd + halfSpreadUsd, displayCurrency, fxRates)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HoneyAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "Est. Slice P&L",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateTextSecondary
+                    )
+                    Text(
+                        text = FormatUtils.formatSignedCurrency(unrealizedPnlUsd, displayCurrency, fxRates),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = pnlColor,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }

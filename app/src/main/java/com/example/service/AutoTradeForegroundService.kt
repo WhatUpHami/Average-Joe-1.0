@@ -20,16 +20,24 @@ import com.example.data.AiFullControlPreferences
 import com.example.data.AiPreAssessmentAutopilotEngine
 import com.example.data.AiTradingRepository
 import com.example.data.AlertNotificationHelper
+import com.example.data.AlpacaBrokerClient
 import com.example.data.BotAccountLedger
 import com.example.data.BotFundingSource
 import com.example.data.CryptoFastBotEngine
 import com.example.data.CryptoFastBotPreferences
+import com.example.data.CryptoToStockRotationEngine
+import com.example.data.CryptoToStockRotationPreferences
 import com.example.data.DeepLearningAnalyticsExportManager
 import com.example.data.DeepLearningTradingAgent
+import com.example.data.DrawdownCircuitBreaker
+import com.example.data.DrawdownCircuitBreakerPreferences
+import com.example.data.DualVenueExecutionAndTransferEngine
+import com.example.data.ExecutionBrokerVenue
 import com.example.data.FirestoreRepository
 import com.example.data.FormatUtils
 import com.example.data.GrowthHorizonPreferences
 import com.example.data.InvestorPortfoliosCatalog
+import com.example.data.KrakenBalanceSnapshot
 import com.example.data.KrakenExchangeClient
 import com.example.data.KrakenPairSpec
 import com.example.data.MarketCatalog
@@ -40,9 +48,16 @@ import com.example.data.PortfolioPosition
 import com.example.data.PreTradeFundsGuard
 import com.example.data.ProfitFirstBotPreferences
 import com.example.data.ProfitFirstDlBotEngine
+import com.example.data.CrossAssetVolatilityAssessment
+import com.example.data.PrometheusDisciplinedAllocator
+import com.example.data.PrometheusPersonalityEngine
+import com.example.data.PrometheusPersonalityStore
+import com.example.data.PrometheusTranchePreferences
 import com.example.data.SlippageAndAuditTracker
+import com.example.data.StockExecutionSessionRouter
 import com.example.data.SupportedCurrency
 import com.example.data.SyncDiagnostics
+import com.example.data.TradeRecord
 import com.example.data.TradingCloudRepository
 import com.example.data.UserAccount
 import com.google.firebase.Firebase
@@ -58,10 +73,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
@@ -174,11 +191,18 @@ class AutoTradeForegroundService : Service() {
     private val marketRepo = MarketDataRepository()
     private val aiRepo = AiTradingRepository()
     private val krakenClient = KrakenExchangeClient()
+    private val alpacaClient = AlpacaBrokerClient()
     @Volatile
     private var latestBgQuotesMap: Map<String, MarketQuoteSummary> = emptyMap()
+    @Volatile
+    private var latestBgTrades: List<TradeRecord> = emptyList()
+    @Volatile
+    private var lastBgAlpacaReconcileMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
+        KrakenExchangeClient.syncFromPreferences(applicationContext)
+        AlpacaBrokerClient.syncFromPreferences(applicationContext)
         firestoreRepo = FirestoreRepository(applicationContext)
         ensureServiceChannel()
     }
@@ -301,15 +325,16 @@ class AutoTradeForegroundService : Service() {
                 return@withLock
             }
 
+            val activeUid = firestoreRepo.boundUid
             val notifPrefs = NotificationPreferencesStore.load(applicationContext)
-            val profitBotOn = ProfitFirstBotPreferences.isBotEnabled(applicationContext)
-            val activeInvestorId = ProfitFirstBotPreferences.getActiveInvestorId(applicationContext)
+            val profitBotOn = ProfitFirstBotPreferences.isBotEnabled(applicationContext, activeUid)
+            val activeInvestorId = ProfitFirstBotPreferences.getActiveInvestorId(applicationContext, activeUid)
             val activeProfile = InvestorPortfoliosCatalog.findProfile(activeInvestorId)
-            val unconstrained = ProfitFirstBotPreferences.isUnconstrainedMode(applicationContext)
-            val profitAggression = ProfitFirstBotPreferences.getAggression(applicationContext)
-            val profitMode = ProfitFirstBotPreferences.getBotMode(applicationContext)
+            val unconstrained = ProfitFirstBotPreferences.isUnconstrainedMode(applicationContext, activeUid)
+            val profitAggression = ProfitFirstBotPreferences.getAggression(applicationContext, activeUid)
+            val profitMode = ProfitFirstBotPreferences.getBotMode(applicationContext, activeUid)
 
-            val cryptoConfig = CryptoFastBotPreferences.load(applicationContext)
+            val cryptoConfig = CryptoFastBotPreferences.load(applicationContext, activeUid)
             val trackedSyms = positions.map { it.symbol }
             val limitSyms = limitOrders.map { it.symbol }
             val profileSyms = activeProfile.holdings.map { it.symbol }
@@ -328,6 +353,14 @@ class AutoTradeForegroundService : Service() {
                 return@withLock
             }
             latestBgQuotesMap = quotesMap
+            if (AlpacaBrokerClient.isCredentialsConfigured()) {
+                try {
+                    alpacaClient.fetchClock(AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
             if (System.currentTimeMillis() - AutoTradeCoordinator.lastForegroundHeartbeatMs < 15_000L) {
                 return@withLock
             }
@@ -336,6 +369,16 @@ class AutoTradeForegroundService : Service() {
             account = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return@withLock
             positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { return@withLock }
             if (account.killSwitchActive || !firestoreRepo.isSessionCurrent()) return@withLock
+
+            if (AlpacaBrokerClient.isCredentialsConfigured() &&
+                (AlpacaBrokerClient.isPaperAutoRoutingEnabled(applicationContext) ||
+                    AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext)) &&
+                System.currentTimeMillis() - lastBgAlpacaReconcileMs >= 60_000L
+            ) {
+                val (recAccount, recPositions) = reconcileBgAlpacaOrdersAndPositions(account, positions)
+                account = recAccount
+                positions = recPositions
+            }
 
             val fxRates = marketRepo.fetchFxRates()
             val totalCash = computeCashUsd(account, fxRates)
@@ -364,7 +407,7 @@ class AutoTradeForegroundService : Service() {
                 val dailyLoss = max(0.0, account.dailyStartEquityUsd - equityUsd)
                 if ((account.autoTradeEnabled || profitBotOn) && dailyLoss >= account.dailyLossLimit) {
                     firestoreRepo.updateAccountFields(mapOf("autoTradeEnabled" to false))
-                    ProfitFirstBotPreferences.setBotEnabled(applicationContext, false)
+                    ProfitFirstBotPreferences.setBotEnabled(applicationContext, false, firestoreRepo.boundUid)
                     val formattedLoss = "%.2f".format(dailyLoss)
                     val msg = "DAILY LOSS CAP HIT (-\$$formattedLoss): 24/7 bots paused."
                     AutoTradeCoordinator.updateStatus(msg)
@@ -372,6 +415,45 @@ class AutoTradeForegroundService : Service() {
                     if (account.pushAlertsEnabled && notifPrefs.androidPushRiskGuards) {
                         AlertNotificationHelper.sendNotification(applicationContext, "AverageJoeTrading Risk Guard", msg)
                     }
+                    return@withLock
+                }
+            }
+
+            // Check Trailing Equity Drawdown Circuit Breaker
+            if (equityUsd > 0.0) {
+                val curDd = DrawdownCircuitBreakerPreferences.load(applicationContext, firestoreRepo.boundUid)
+                val ddOutcome = DrawdownCircuitBreaker.evaluateEquity(
+                    current = curDd,
+                    equityUsd = equityUsd,
+                    nowEpochMs = System.currentTimeMillis(),
+                    nowLabel = TimeFmt.dateTime()
+                )
+                val savedDd = DrawdownCircuitBreakerPreferences.save(applicationContext, firestoreRepo.boundUid, ddOutcome.state)
+                if (DrawdownCircuitBreaker.blocksBuyOrders(savedDd)) {
+                    if (ddOutcome.newlyTripped) {
+                        firestoreRepo.updateAccountFields(
+                            mapOf("autoTradeEnabled" to false, "killSwitchActive" to true)
+                        )
+                        ProfitFirstBotPreferences.setBotEnabled(applicationContext, false, firestoreRepo.boundUid)
+                        firestoreRepo.logAuditEvent(
+                            eventType = "KILL_SWITCH",
+                            actor = "PHONE_BG_SERVICE",
+                            symbol = "PORTFOLIO",
+                            summary = "BG DRAWDOWN BREAKER TRIPPED (-${"%.2f".format(Locale.US, savedDd.drawdownPct)}%)",
+                            detail = savedDd.tripReason,
+                            timeLabel = TimeFmt.dateTime()
+                        )
+                        if (account.pushAlertsEnabled && notifPrefs.androidPushRiskGuards) {
+                            AlertNotificationHelper.sendNotification(
+                                applicationContext,
+                                "AverageJoeTrading Drawdown Breaker",
+                                savedDd.tripReason
+                            )
+                        }
+                    }
+                    val ddMsg = "DRAWDOWN BREAKER (-${"%.2f".format(Locale.US, savedDd.drawdownPct)}%) • 24/7 Bots Halted"
+                    AutoTradeCoordinator.updateStatus(ddMsg)
+                    updateOngoingNotification("AverageJoeTrading • Drawdown Halted", ddMsg)
                     return@withLock
                 }
             }
@@ -387,29 +469,40 @@ class AutoTradeForegroundService : Service() {
                 if (!SyncDiagnostics.isProviderQuote(quote)) continue
                 val px = quote.priceUsd
 
+                var activePos = pos
                 if (pos.trailingArmed && pos.trailingPct > 0.0) {
-                    var hwm = pos.trailingHwmUsd.takeIf { it > 0.0 } ?: px
-                    var trig = pos.trailingTriggerUsd
-                    if (px > hwm) {
-                        hwm = px
-                        trig = hwm * (1.0 - (pos.trailingPct / 100.0))
+                    val adaptive = PrometheusDisciplinedAllocator.evaluateAdaptiveTrailingStop(
+                        pos = pos,
+                        currentPriceUsd = px,
+                        quote = quote,
+                        account = account
+                    )
+                    if (adaptive.didUpdateFields) {
+                        activePos = pos.copy(
+                            trailingPct = adaptive.effectiveTrailPct,
+                            trailingHwmUsd = adaptive.newHwmUsd,
+                            trailingTriggerUsd = adaptive.newTriggerUsd
+                        )
+                        mutablePositions[i] = activePos
                         firestoreRepo.updatePositionFields(
                             pos.symbol,
-                            mapOf("trailingHwmUsd" to hwm, "trailingTriggerUsd" to trig)
+                            mapOf(
+                                "trailingPct" to adaptive.effectiveTrailPct,
+                                "trailingHwmUsd" to adaptive.newHwmUsd,
+                                "trailingTriggerUsd" to adaptive.newTriggerUsd
+                            )
                         )
-                    } else if (trig <= 0.0) {
-                        trig = hwm * (1.0 - (pos.trailingPct / 100.0))
                     }
-                    if (trig > 0.0 && px <= trig) {
+                    if (adaptive.shouldTriggerSell) {
                         val sold = performBgSell(
                             account = account,
-                            position = pos,
+                            position = activePos,
                             priceUsd = px,
                             customUsd = null,
                             sellAll = true,
                             orderType = "TRAILING_STOP",
                             confidence = pos.aiConfidence,
-                            reason = "[24/7 BG] Trailing Stop triggered (-${"%.2f".format(pos.trailingPct)}%)"
+                            reason = "[24/7 BG] ${adaptive.reason}"
                         )
                         if (sold != null) {
                             account = sold.first
@@ -445,6 +538,89 @@ class AutoTradeForegroundService : Service() {
 
                 if (pos.entryPriceUsd > 0.0) {
                     val pnlPct = ((px - pos.entryPriceUsd) / pos.entryPriceUsd) * 100.0
+                    val uidBg = firestoreRepo.boundUid
+                    val isLivePosSymbol = KrakenExchangeClient.isLiveModeEnabled(applicationContext) &&
+                        MarketCatalog.isCryptoSymbol(pos.symbol)
+                    val bgPairSpec = if (isLivePosSymbol && pnlPct >= 1.2) {
+                        try {
+                            krakenClient.getOrFetchPairSpec(pos.symbol)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val trancheTaken = PrometheusTranchePreferences.isTrancheTakenForEntry(
+                        applicationContext,
+                        uidBg,
+                        pos.symbol,
+                        pos.entryPriceUsd
+                    ) || PrometheusDisciplinedAllocator.hasTakenStagedTrancheInTrades(pos.symbol, latestBgTrades)
+                    val trancheDecision = PrometheusDisciplinedAllocator.evaluateStagedProfitTranche(
+                        pos = activePos,
+                        currentPriceUsd = px,
+                        account = account,
+                        trancheAlreadyTaken = trancheTaken,
+                        isLiveExchangeOrder = isLivePosSymbol,
+                        krakenOrderMinUnits = bgPairSpec?.orderMin ?: 0.0,
+                        krakenCostMinUsd = bgPairSpec?.costMin ?: 0.0
+                    )
+                    if (trancheDecision.shouldExecuteTrancheSell) {
+                        val soldTranche = performBgSell(
+                            account = account,
+                            position = pos,
+                            priceUsd = px,
+                            customUsd = trancheDecision.sellNotionalUsd,
+                            sellAll = false,
+                            orderType = "TAKE_PROFIT",
+                            confidence = pos.aiConfidence,
+                            reason = trancheDecision.reason
+                        )
+                        if (soldTranche != null) {
+                            PrometheusTranchePreferences.markTrancheTaken(applicationContext, uidBg, pos.symbol, pos.entryPriceUsd)
+                            account = soldTranche.first
+                            var runnerPos = soldTranche.second
+                            if (runnerPos.quantity > 0.0) {
+                                runnerPos = runnerPos.copy(
+                                    trailingArmed = true,
+                                    trailingPct = trancheDecision.recommendedRunnerTrailPct,
+                                    trailingHwmUsd = trancheDecision.recommendedRunnerHwmUsd,
+                                    trailingTriggerUsd = trancheDecision.recommendedRunnerTriggerUsd
+                                )
+                                firestoreRepo.updatePositionFields(
+                                    pos.symbol,
+                                    mapOf(
+                                        "trailingArmed" to true,
+                                        "trailingPct" to runnerPos.trailingPct,
+                                        "trailingHwmUsd" to runnerPos.trailingHwmUsd,
+                                        "trailingTriggerUsd" to runnerPos.trailingTriggerUsd
+                                    )
+                                )
+                            }
+                            mutablePositions[i] = runnerPos
+                            executedEvents.add("TRANCHE-50% ${pos.symbol}")
+                            continue
+                        }
+                    } else if (trancheDecision.armRunnerStopOnly) {
+                        PrometheusTranchePreferences.markTrancheTaken(applicationContext, uidBg, pos.symbol, pos.entryPriceUsd)
+                        val armedRunner = pos.copy(
+                            trailingArmed = true,
+                            trailingPct = trancheDecision.recommendedRunnerTrailPct,
+                            trailingHwmUsd = trancheDecision.recommendedRunnerHwmUsd,
+                            trailingTriggerUsd = trancheDecision.recommendedRunnerTriggerUsd
+                        )
+                        firestoreRepo.updatePositionFields(
+                            pos.symbol,
+                            mapOf(
+                                "trailingArmed" to true,
+                                "trailingPct" to armedRunner.trailingPct,
+                                "trailingHwmUsd" to armedRunner.trailingHwmUsd,
+                                "trailingTriggerUsd" to armedRunner.trailingTriggerUsd
+                            )
+                        )
+                        mutablePositions[i] = armedRunner
+                    }
+
                     val effTargetGain = when {
                         pos.targetGainPct > 0.0 -> pos.targetGainPct
                         account.autoSellEnabled && account.autoSellTargetPct > 0.0 -> account.autoSellTargetPct
@@ -587,13 +763,24 @@ class AutoTradeForegroundService : Service() {
             positions = firestoreRepo.fetchPositionsOnce()
             val refreshedEquity = computeCashUsd(account, fxRates) + computeHoldingsUsd(positions, quotesMap)
 
-            val fullAiControl = AiFullControlPreferences.isFullControlEnabled(applicationContext)
+            val bgTrades = withTimeoutOrNull(2_000L) { firestoreRepo.observeTrades().first() } ?: latestBgTrades
+            latestBgTrades = bgTrades
+            val bgBreakerNow = DrawdownCircuitBreakerPreferences.load(applicationContext, firestoreRepo.boundUid)
+
+            val bgResetEpochMs = applicationContext
+                .getSharedPreferences("alphanode_prometheus_prefs", Context.MODE_PRIVATE)
+                .getLong("report_reset_epoch_ms", 0L)
+            val fullAiControl = AiFullControlPreferences.isFullControlEnabled(applicationContext, firestoreRepo.boundUid)
             val preAssessment = if (fullAiControl) {
                 AiPreAssessmentAutopilotEngine.evaluatePreAssessment(
                     account = account,
                     positions = positions,
                     quotesMap = quotesMap,
-                    fullControlActive = true
+                    fullControlActive = true,
+                    trades = bgTrades,
+                    drawdownBreaker = bgBreakerNow,
+                    isLiveMode = KrakenExchangeClient.isLiveModeEnabled(applicationContext),
+                    liveSessionResetEpochMs = bgResetEpochMs
                 )
             } else {
                 null
@@ -624,7 +811,14 @@ class AutoTradeForegroundService : Service() {
 
             // 3. Execute Autonomous Bot Decisions (Profit-First Bot & Portfolio Auto-Trade Bot)
             if (profitBotOn || fullAiControl) {
-                val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
+                val expertPoolUsd = BotAccountLedger.computeFundingAvailability(
+                    account = account,
+                    source = BotFundingSource.EXPERT_BOT,
+                    positions = positions,
+                    quotesMap = quotesMap,
+                    reserveUsdBuffer = true,
+                    alpacaSnapshot = AlpacaBrokerClient.accountSnapshotFlow.value
+                ).activePoolUsd
                 val report = ProfitFirstDlBotEngine.generateProfitMaximizationPlan(
                     profile = effProfile,
                     allowCrossMarketAlpha = effUnconstrained,
@@ -635,7 +829,8 @@ class AutoTradeForegroundService : Service() {
                     availableCashUsd = expertPoolUsd,
                     aggression = effProfitAggression,
                     botMode = effProfitMode,
-                    growthHorizon = expertHorizon
+                    growthHorizon = expertHorizon,
+                    trades = bgTrades
                 )
                 for (plan in report.plans.filter { it.action == "SELL" }) {
                     val quote = quotesMap[plan.symbol]
@@ -666,6 +861,11 @@ class AutoTradeForegroundService : Service() {
                     firestoreRepo.upsertPositionIfAbsent(plan.symbol, asset.name, asset.category)
                     positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
                     val pos = positions.firstOrNull { it.symbol == plan.symbol }
+                    val bgFundingSource = if (plan.usedCryptoFunds || MarketCatalog.isCryptoSymbol(plan.symbol)) {
+                        BotFundingSource.EXPERT_CRYPTO_BOT
+                    } else {
+                        BotFundingSource.EXPERT_BOT
+                    }
                     val bought = performBgBuy(
                         account = account,
                         symbol = plan.symbol,
@@ -675,7 +875,7 @@ class AutoTradeForegroundService : Service() {
                         trailPctOverride = plan.trailStopPct,
                         confidence = plan.confidence,
                         reason = "[24/7 PROFIT-BOT • ${activeProfile.investorName}] ${plan.reason}",
-                        fundingSource = BotFundingSource.EXPERT_BOT,
+                        fundingSource = bgFundingSource,
                         stockGainPotentialPct = plan.gainPotentialPct.toDouble()
                     )
                     if (bought != null) {
@@ -688,7 +888,14 @@ class AutoTradeForegroundService : Service() {
                 for (pos in positions) {
                     val quote = quotesMap[pos.symbol] ?: continue
                     if (!SyncDiagnostics.isProviderQuote(quote)) continue
-                    val expertPoolUsd = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.EXPERT_BOT).activePoolUsd
+                    val expertPoolUsd = BotAccountLedger.computeFundingAvailability(
+                        account = account,
+                        source = BotFundingSource.EXPERT_BOT,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        reserveUsdBuffer = true,
+                        alpacaSnapshot = AlpacaBrokerClient.accountSnapshotFlow.value
+                    ).activePoolUsd
                     val dl = DeepLearningTradingAgent.runOnlineTrainingAndInference(
                         quote = quote,
                         position = pos,
@@ -773,9 +980,12 @@ class AutoTradeForegroundService : Service() {
                     positions = positions,
                     account = account,
                     totalEquityUsd = cryptoEquity,
-                    growthHorizon = cryptoHorizon
+                    growthHorizon = cryptoHorizon,
+                    trades = bgTrades
                 )
-                for (sig in cryptoSignals.filter { it.action == "TAKE_PROFIT" || it.action == "STOP_LOSS" }.take(2)) {
+                for (sig in cryptoSignals.filter {
+                    it.action in listOf("TAKE_PROFIT", "STOP_LOSS", "LONG_TARGET_SELL", "QUICK_PROFIT_SELL")
+                }.take(2)) {
                     if (!SyncDiagnostics.isProviderQuote(quotesMap[sig.symbol])) continue
                     val pos = positions.firstOrNull { it.symbol == sig.symbol && it.quantity > 0.0 } ?: continue
                     if (pos.isUserManualOnly) continue
@@ -787,7 +997,7 @@ class AutoTradeForegroundService : Service() {
                         sellAll = true,
                         orderType = sig.action,
                         confidence = 0.72,
-                        reason = "[CRYPTO-BOT • ${cryptoConfig.strategy.label}] ${sig.reason}"
+                        reason = "[CRYPTO-BOT • ${effCryptoConfig.strategy.label}] ${sig.reason}"
                     )
                     if (sold != null) {
                         account = sold.first
@@ -795,12 +1005,21 @@ class AutoTradeForegroundService : Service() {
                         executedEvents.add("CRYPTO-EXIT ${sig.symbol}")
                     }
                 }
-                val sweepLimit = cryptoConfig.aggression.maxTradesPerSweep.coerceIn(1, 3)
-                for (sig in cryptoSignals.filter { it.action in listOf("SCALP_BUY", "SWING_BUY", "LONG_BUY") }.take(sweepLimit)) {
+                val sweepLimit = effCryptoConfig.aggression.maxTradesPerSweep.coerceIn(1, 3)
+                for (sig in cryptoSignals.filter {
+                    it.action in listOf("LONG_HOLD_BUY", "QUICK_SELL_BUY", "SCALP_BUY", "SWING_BUY", "LONG_BUY")
+                }.take(sweepLimit)) {
                     if (!SyncDiagnostics.isProviderQuote(quotesMap[sig.symbol])) continue
                     val existingPos = positions.firstOrNull { it.symbol == sig.symbol }
                     if (existingPos?.isUserManualOnly == true) continue
-                    val botCashLeft = BotAccountLedger.computeFundingAvailability(account, BotFundingSource.CRYPTO_BOT).activePoolUsd
+                    val botCashLeft = BotAccountLedger.computeFundingAvailability(
+                        account = account,
+                        source = BotFundingSource.CRYPTO_BOT,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        excludeSymbol = sig.symbol,
+                        reserveUsdBuffer = true
+                    ).activePoolUsd
                     if (botCashLeft < 1.0) break
                     val orderUsd = min(sig.suggestedUsd, botCashLeft)
                     val asset = MarketCatalog.findAsset(sig.symbol)
@@ -826,6 +1045,80 @@ class AutoTradeForegroundService : Service() {
                 }
             }
 
+            // 3C. Autonomous Crypto -> Stock Profit Rotation (HIFO Lots • xStocks & Alpaca • Stock Wash-Lock)
+            if ((profitBotOn || fullAiControl || account.autoTradeEnabled) &&
+                CryptoToStockRotationPreferences.isRotationEnabled(applicationContext, activeUid) &&
+                !CryptoToStockRotationPreferences.isCooldownActive(applicationContext, activeUid)
+            ) {
+                account = firestoreRepo.fetchAccountOnce() ?: account
+                positions = firestoreRepo.fetchPositionsOnce()
+                val rotationPlan = CryptoToStockRotationEngine.evaluateBestRotation(
+                    account = account,
+                    positions = positions,
+                    quotesMap = quotesMap,
+                    trades = bgTrades,
+                    krakenLiveMode = KrakenExchangeClient.isLiveModeEnabled(applicationContext),
+                    krakenConfigured = KrakenExchangeClient.isCredentialsConfigured(),
+                    alpacaConfigured = AlpacaBrokerClient.isCredentialsConfigured(),
+                    alpacaLiveEnabled = AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext),
+                    krakenXStocksEnabled = KrakenExchangeClient.isXStocksEnabled(applicationContext)
+                )
+                if (rotationPlan != null) {
+                    val srcPos = positions.firstOrNull {
+                        MarketCatalog.cleanSymbol(it.symbol) == rotationPlan.sourceCryptoSymbol && it.quantity > 0.0
+                    }
+                    val srcQuote = quotesMap[rotationPlan.sourceCryptoSymbol]
+                    val tgtQuote = quotesMap[rotationPlan.targetStockSymbol]
+                    if (srcPos != null &&
+                        SyncDiagnostics.isProviderQuote(srcQuote) &&
+                        SyncDiagnostics.isProviderQuote(tgtQuote)
+                    ) {
+                        val sold = performBgSell(
+                            account = account,
+                            position = srcPos,
+                            priceUsd = srcQuote!!.priceUsd,
+                            customUsd = rotationPlan.sellUsd,
+                            sellAll = false,
+                            orderType = "MARKET",
+                            confidence = 0.78,
+                            reason = "[24/7 CRYPTO->STOCK ROTATION] ${rotationPlan.rationale}"
+                        )
+                        if (sold != null) {
+                            account = sold.first
+                            CryptoToStockRotationPreferences.markRotationExecuted(applicationContext, uid = activeUid)
+                            val tgtAsset = MarketCatalog.findAsset(rotationPlan.targetStockSymbol)
+                            firestoreRepo.upsertPositionIfAbsent(
+                                rotationPlan.targetStockSymbol,
+                                tgtAsset.name,
+                                tgtAsset.category
+                            )
+                            positions = firestoreRepo.fetchPositionsOnceStrict().getOrElse { positions }
+                            val tgtPos = positions.firstOrNull {
+                                MarketCatalog.cleanSymbol(it.symbol) == rotationPlan.targetStockSymbol
+                            }
+                            val bought = performBgBuy(
+                                account = account,
+                                symbol = rotationPlan.targetStockSymbol,
+                                existingPos = tgtPos,
+                                priceUsd = tgtQuote!!.priceUsd,
+                                usdAmount = rotationPlan.targetBuyUsd,
+                                trailPctOverride = account.trailingStopPct,
+                                confidence = 0.80,
+                                reason = "[24/7 CRYPTO->STOCK ROTATION • ${rotationPlan.targetVenueLabel}] ${rotationPlan.rationale}",
+                                fundingSource = BotFundingSource.EXPERT_BOT
+                            )
+                            if (bought != null) {
+                                account = bought
+                                positions = firestoreRepo.fetchPositionsOnce()
+                                executedEvents.add("ROTATE ${rotationPlan.sourceCryptoSymbol}->${rotationPlan.targetStockSymbol}")
+                            } else {
+                                executedEvents.add("ROTATE-SELL ${rotationPlan.sourceCryptoSymbol}")
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Persist Equity Point & Refresh Ongoing Notification
             val finalAccount = firestoreRepo.fetchAccountOnce() ?: account
             val finalPositions = firestoreRepo.fetchPositionsOnce()
@@ -843,11 +1136,10 @@ class AutoTradeForegroundService : Service() {
                 )
             }
             if (finalAccount.lastDailySnapshotDate != today && finalPositions.isNotEmpty()) {
-                val lossPool = finalPositions.filter { it.quantity > 0.0 && it.entryPriceUsd > 0.0 }
+                val unrealizedPnl = finalPositions.filter { it.quantity > 0.0 && it.entryPriceUsd > 0.0 }
                     .sumOf { p ->
                         val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
-                        val pnl = (px - p.entryPriceUsd) * p.quantity
-                        if (pnl < 0.0) pnl else 0.0
+                        (px - p.entryPriceUsd) * p.quantity
                     }
                 firestoreRepo.logEquityPoint(
                     equityUsd = finalEquity,
@@ -859,19 +1151,18 @@ class AutoTradeForegroundService : Service() {
                     mapOf(
                         "lastDailySnapshotDate" to today,
                         "lastDailySnapshotEpochMs" to System.currentTimeMillis(),
-                        "lastDailySnapshotSource" to "PHONE_BG_SERVICE",
-                        "lastUnrealizedLossesUsd" to lossPool
+                        "lastDailySnapshotSource" to "PHONE_BG_SERVICE"
                     )
                 )
                 firestoreRepo.logAuditEvent(
                     eventType = "DAILY_SNAPSHOT",
                     actor = "PHONE_BG_SERVICE",
                     symbol = "EOD",
-                    summary = "24/7 BG EOD Equity $${"%.2f".format(finalEquity)} • Tax Loss Pool ${FormatUtils.formatSignedCurrency(lossPool, SupportedCurrency.USD, emptyMap())}",
+                    summary = "24/7 BG EOD Equity $${"%.2f".format(finalEquity)} • Open P/L ${FormatUtils.formatSignedCurrency(unrealizedPnl, SupportedCurrency.USD, emptyMap())}",
                     detail = "Scheduled background EOD snapshot for $today",
                     timeLabel = TimeFmt.dateTime()
                 )
-                executedEvents.add("EOD Tax Snapshot ($today)")
+                executedEvents.add("EOD Snapshot ($today)")
             }
 
             // Automatic 24-Hour Deep Learning Telemetry Snapshot (internal private storage, provider quotes only)
@@ -930,6 +1221,184 @@ class AutoTradeForegroundService : Service() {
         }
     }
 
+    private suspend fun reconcileBgAlpacaOrdersAndPositions(
+        initialAccount: UserAccount,
+        initialPositions: List<PortfolioPosition>
+    ): Pair<UserAccount, List<PortfolioPosition>> {
+        lastBgAlpacaReconcileMs = System.currentTimeMillis()
+        val isLive = AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext)
+        val activeUid = firestoreRepo.boundUid
+        var workingAcc = initialAccount
+        val posMap = initialPositions.associateBy { it.symbol }.toMutableMap()
+        return try {
+            val knownTxIds = latestBgTrades
+                .mapNotNull { it.exchangeTxId.takeIf { id -> id.isNotBlank() } }
+                .toSet() + AlpacaBrokerClient.getReconciledOrderIds(applicationContext, activeUid)
+            val rec = alpacaClient.reconcileAccountPositionsAndOrders(
+                knownRecordedTxIds = knownTxIds,
+                isLiveEndpoint = isLive
+            )
+            val recMode = if (rec.isLiveEndpoint) "KRAKEN_LIVE" else "PAPER"
+            val stamp = TimeFmt.dateTime()
+
+            for (ord in rec.newlyFilledOrders) {
+                val qty = ord.filledQty
+                val px = ord.filledAvgPriceUsd
+                if (qty <= 0.0 || px <= 0.0) {
+                    AlpacaBrokerClient.markReconciledOrderId(applicationContext, activeUid, ord.txKey)
+                    continue
+                }
+                val sym = ord.symbol
+                val asset = MarketCatalog.findAsset(sym)
+                firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                val curPos = posMap[sym]
+
+                if (ord.side == "buy") {
+                    val allocUsd = qty * px
+                    val (debitedAcc, accUpdates) = BotAccountLedger.applyBuyDebit(
+                        account = workingAcc,
+                        source = BotFundingSource.EXPERT_BOT,
+                        totalDebitUsd = allocUsd,
+                        isStockPurchase = true
+                    )
+                    workingAcc = debitedAcc
+                    firestoreRepo.updateAccountFields(accUpdates)
+
+                    val prevQty = curPos?.quantity ?: 0.0
+                    val prevEntry = curPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: px
+                    val newQty = prevQty + qty
+                    val newEntry = ((prevQty * prevEntry) + allocUsd) / newQty
+                    val effTrail = if (workingAcc.trailingStopEnabled) workingAcc.trailingStopPct else 0.0
+                    val trailArmed = effTrail > 0.0
+                    val newHwm = if (trailArmed) max(curPos?.trailingHwmUsd ?: 0.0, px) else 0.0
+                    val newTrigger = if (trailArmed) newHwm * (1.0 - effTrail / 100.0) else 0.0
+
+                    val updatedPos = (curPos ?: PortfolioPosition(sym, asset.name, asset.category)).copy(
+                        quantity = newQty,
+                        entryPriceUsd = newEntry,
+                        trailingArmed = trailArmed,
+                        trailingPct = effTrail,
+                        trailingHwmUsd = newHwm,
+                        trailingTriggerUsd = newTrigger
+                    )
+                    posMap[sym] = updatedPos
+                    firestoreRepo.updatePositionFields(
+                        sym,
+                        mapOf(
+                            "quantity" to newQty,
+                            "entryPriceUsd" to newEntry,
+                            "trailingArmed" to trailArmed,
+                            "trailingPct" to effTrail,
+                            "trailingHwmUsd" to newHwm,
+                            "trailingTriggerUsd" to newTrigger
+                        )
+                    )
+                    firestoreRepo.recordTrade(
+                        symbol = sym,
+                        action = "BUY",
+                        orderType = ord.orderType.uppercase(Locale.US),
+                        priceUsd = px,
+                        quantity = qty,
+                        valueUsd = allocUsd,
+                        feeUsd = 0.0,
+                        realizedPnlUsd = 0.0,
+                        trailPct = effTrail,
+                        confidence = 0.0,
+                        reason = "[ALPACA BG RECONCILED] ${rec.endpointLabel} working BUY fill",
+                        timeLabel = stamp,
+                        mode = recMode,
+                        executionVenue = "ALPACA",
+                        exchangeTxId = ord.txKey
+                    )
+                } else if (ord.side == "sell") {
+                    val proceedsUsd = qty * px
+                    val entryBasis = curPos?.entryPriceUsd?.takeIf { it > 0.0 } ?: px
+                    val realizedPnl = (px - entryBasis) * qty
+                    val (creditedAcc, accUpdates) = BotAccountLedger.applySellCredit(
+                        account = workingAcc,
+                        source = BotFundingSource.EXPERT_BOT,
+                        symbol = sym,
+                        tradableProceedsUsd = proceedsUsd,
+                        realizedPnlUsd = realizedPnl,
+                        vaultDivertUsd = 0.0
+                    )
+                    workingAcc = creditedAcc
+                    firestoreRepo.updateAccountFields(accUpdates)
+
+                    val remQty = max(0.0, (curPos?.quantity ?: qty) - qty)
+                    val cleanQty = if (remQty * px < 0.01) 0.0 else remQty
+                    val updatedPos = (curPos ?: PortfolioPosition(sym, asset.name, asset.category)).copy(
+                        quantity = cleanQty,
+                        entryPriceUsd = if (cleanQty > 0.0) entryBasis else 0.0,
+                        trailingArmed = cleanQty > 0.0 && (curPos?.trailingArmed == true)
+                    )
+                    posMap[sym] = updatedPos
+                    firestoreRepo.updatePositionFields(
+                        sym,
+                        mapOf(
+                            "quantity" to cleanQty,
+                            "entryPriceUsd" to updatedPos.entryPriceUsd,
+                            "trailingArmed" to updatedPos.trailingArmed
+                        )
+                    )
+                    firestoreRepo.recordTrade(
+                        symbol = sym,
+                        action = "SELL",
+                        orderType = ord.orderType.uppercase(Locale.US),
+                        priceUsd = px,
+                        quantity = qty,
+                        valueUsd = proceedsUsd,
+                        feeUsd = 0.0,
+                        realizedPnlUsd = realizedPnl,
+                        trailPct = 0.0,
+                        confidence = 0.0,
+                        reason = "[ALPACA BG RECONCILED] ${rec.endpointLabel} working SELL fill",
+                        timeLabel = stamp,
+                        mode = recMode,
+                        executionVenue = "ALPACA",
+                        exchangeTxId = ord.txKey
+                    )
+                }
+                firestoreRepo.logAuditEvent(
+                    eventType = "BROKER_RECONCILED",
+                    actor = "PHONE_BG_SERVICE",
+                    symbol = sym,
+                    summary = "BG ${rec.endpointLabel} reconciled ${ord.side.uppercase(Locale.US)} ${FormatUtils.formatUnits(qty)} $sym",
+                    detail = "Order ${ord.orderId} reconciled from Alpaca /v2/orders.",
+                    timeLabel = stamp,
+                    executedPriceUsd = px,
+                    exchangeTxId = ord.txKey
+                )
+                AlpacaBrokerClient.markReconciledOrderId(applicationContext, activeUid, ord.txKey)
+            }
+
+            for ((sym, brokerQty) in rec.syncedPositionMap) {
+                if (brokerQty <= 0.0) continue
+                val curPos = posMap[sym]
+                val brokerEntry = rec.syncedPositionAvgEntryMap[sym] ?: curPos?.entryPriceUsd ?: MarketCatalog.getBaselinePrice(sym)
+                val qtyDrift = curPos == null || abs(curPos.quantity - brokerQty) > 0.0005
+                val entryDrift = curPos != null && brokerEntry > 0.0 && abs(curPos.entryPriceUsd - brokerEntry) > 0.01
+                if (qtyDrift || entryDrift) {
+                    val asset = MarketCatalog.findAsset(sym)
+                    firestoreRepo.upsertPositionIfAbsent(sym, asset.name, asset.category)
+                    posMap[sym] = (curPos ?: PortfolioPosition(sym, asset.name, asset.category)).copy(
+                        quantity = brokerQty,
+                        entryPriceUsd = brokerEntry
+                    )
+                    firestoreRepo.updatePositionFields(
+                        sym,
+                        mapOf("quantity" to brokerQty, "entryPriceUsd" to brokerEntry)
+                    )
+                }
+            }
+            workingAcc to posMap.values.toList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            initialAccount to initialPositions
+        }
+    }
+
     private suspend fun performBgBuy(
         account: UserAccount,
         symbol: String,
@@ -948,18 +1417,20 @@ class AutoTradeForegroundService : Service() {
         if (!SyncDiagnostics.isProviderQuote(quoteCheck)) return null
         val liveAccount = firestoreRepo.fetchAccountOnceStrict().getOrNull() ?: return null
         if (liveAccount.killSwitchActive) return null
+        val ddState = DrawdownCircuitBreakerPreferences.load(applicationContext, firestoreRepo.boundUid)
+        if (DrawdownCircuitBreaker.blocksBuyOrders(ddState)) return null
         val livePos = firestoreRepo.fetchPositionsOnceStrict().getOrNull()?.firstOrNull { it.symbol == symbol } ?: existingPos
         val isStock = !MarketCatalog.isCryptoSymbol(symbol)
         val isLiveKraken = KrakenExchangeClient.isLiveModeEnabled(applicationContext) && !isStock
 
         var effectiveAccount = liveAccount
         var krakenPairSpec: KrakenPairSpec? = null
-        var liveUsdFree: Double? = null
+        var liveKrakenSnap: KrakenBalanceSnapshot? = null
         if (isLiveKraken) {
             try {
                 val snap = krakenClient.fetchLiveBalances()
                 krakenPairSpec = krakenClient.getOrFetchPairSpec(symbol)
-                liveUsdFree = snap.usdFree
+                liveKrakenSnap = snap
                 effectiveAccount = liveAccount.copy(
                     cashUsd = snap.usdFree,
                     cashEur = snap.eurFree,
@@ -983,32 +1454,123 @@ class AutoTradeForegroundService : Service() {
             }
         }
 
+        val allLivePositions = firestoreRepo.fetchPositionsOnceStrict().getOrNull() ?: listOfNotNull(livePos)
         val effPotential = stockGainPotentialPct ?: (confidence * 100.0)
+        val isLiveAlpacaStock = isStock && AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext)
+        val liveAlpacaSnap = if (isLiveAlpacaStock) {
+            AlpacaBrokerClient.accountSnapshotFlow.value?.takeIf { it.isLiveEndpoint }
+        } else {
+            null
+        }
         val (allowedUsd, _) = BotAccountLedger.allowedUsdForBuy(
             account = effectiveAccount,
             source = fundingSource,
             isStockPurchase = isStock,
-            stockGainPotentialPct = effPotential
+            stockGainPotentialPct = effPotential,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap,
+            excludeSymbol = symbol
         )
-        val availCashForTrade = liveUsdFree ?: allowedUsd
+        val availCashForTrade = BotAccountLedger.computeBrokerExecutionCashCap(
+            account = effectiveAccount,
+            source = fundingSource,
+            symbol = symbol,
+            isKrakenLiveCrypto = isLiveKraken,
+            liveKrakenSnapshot = liveKrakenSnap,
+            isAlpacaLiveStock = isLiveAlpacaStock,
+            alpacaLiveSnap = liveAlpacaSnap,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap
+        ).coerceAtLeast(if (fundingSource == BotFundingSource.DESK) allowedUsd else 0.0)
+        val bgResetEpochMs = applicationContext
+            .getSharedPreferences("alphanode_prometheus_prefs", Context.MODE_PRIVATE)
+            .getLong("report_reset_epoch_ms", 0L)
+        val bgPersonality = PrometheusPersonalityStore.load(applicationContext, firestoreRepo.boundUid)
+        val prometheusAlloc = PrometheusDisciplinedAllocator.evaluateOrderAllocation(
+            symbol = symbol,
+            baseDesiredUsd = usdAmount,
+            fundingSource = fundingSource,
+            account = effectiveAccount,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap,
+            trades = latestBgTrades,
+            drawdownBreaker = ddState,
+            personalityState = bgPersonality,
+            isLiveOrder = isLiveKraken || isLiveAlpacaStock,
+            liveSessionResetEpochMs = bgResetEpochMs
+        )
+        if (prometheusAlloc.isBlockedAny) {
+            val summaryTxt = when {
+                prometheusAlloc.blockedByPrometheusPersonality ->
+                    "BG Prometheus ${prometheusAlloc.personalityMood.shortBadge} Veto held $symbol BUY"
+                prometheusAlloc.blockedByCashBuffer ->
+                    "BG Liquidity Buffer Floor (${prometheusAlloc.requiredCashBufferPct.toInt()}%) held $symbol BUY"
+                prometheusAlloc.blockedBySectorCap ->
+                    "BG Sector Cap (35% on ${prometheusAlloc.sectorName}) held $symbol BUY"
+                prometheusAlloc.blockedByLossCooldown ->
+                    "BG Anti-Whipsaw Cooldown (${prometheusAlloc.lossCooldownRemainingMinutes}m) held $symbol BUY"
+                prometheusAlloc.blockedByEventShield ->
+                    "BG Event Risk Shield (${prometheusAlloc.eventRiskRegime.label}) held $symbol BUY"
+                else ->
+                    "BG 5m + VWAP Gate held $symbol BUY"
+            }
+            firestoreRepo.logAuditEvent(
+                eventType = "ORDER_BLOCKED",
+                actor = "PHONE_BG_SERVICE",
+                symbol = symbol,
+                summary = summaryTxt,
+                detail = prometheusAlloc.explanation,
+                timeLabel = TimeFmt.dateTime(),
+                expectedPriceUsd = priceUsd
+            )
+            return null
+        }
+
+        val krakenFloorUsd = krakenPairSpec?.costMin ?: 0.0
+        var effAvailCash = availCashForTrade
+        if (prometheusAlloc.maxDeployableAboveBufferUsd < Double.MAX_VALUE) {
+            effAvailCash = kotlin.math.min(effAvailCash, prometheusAlloc.maxDeployableAboveBufferUsd)
+        }
+        if (prometheusAlloc.sectorRemainingHeadroomUsd < Double.MAX_VALUE) {
+            effAvailCash = kotlin.math.min(effAvailCash, prometheusAlloc.sectorRemainingHeadroomUsd)
+        }
+        val effMaxBuyLimit = if (
+            prometheusAlloc.inLiveProbation &&
+            prometheusAlloc.probationCapUsd < Double.MAX_VALUE &&
+            effectiveAccount.maxBuyTrade > 0.0
+        ) {
+            kotlin.math.min(
+                effectiveAccount.maxBuyTrade,
+                kotlin.math.max(prometheusAlloc.probationCapUsd, kotlin.math.min(effectiveAccount.maxBuyTrade, krakenFloorUsd))
+            )
+        } else {
+            effectiveAccount.maxBuyTrade
+        }
         val buyGuard = PreTradeFundsGuard.verifyAndSizeBuyOrder(
             symbol = symbol,
             priceUsd = priceUsd,
-            requestedNotionalUsd = usdAmount,
-            availableCashUsd = availCashForTrade,
+            requestedNotionalUsd = prometheusAlloc.adjustedUsd,
+            availableCashUsd = effAvailCash,
             feePercent = effectiveAccount.feePercent,
-            maxBuyTradeLimit = effectiveAccount.maxBuyTrade,
+            maxBuyTradeLimit = effMaxBuyLimit,
             killSwitchActive = effectiveAccount.killSwitchActive,
             isLiveExchangeOrder = isLiveKraken,
             lockedVaultUsd = effectiveAccount.lockedGainsVaultUsd,
             krakenOrderMinUnits = krakenPairSpec?.orderMin ?: 0.0,
-            krakenCostMinUsd = krakenPairSpec?.costMin ?: 0.0,
+            krakenCostMinUsd = krakenFloorUsd,
             lotDecimals = krakenPairSpec?.lotDecimals ?: 6
         )
         if (!buyGuard.approved) return null
 
         val spreadQuote = latestBgQuotesMap[symbol]
         if (orderTypeOverride != "LIMIT_BUY" && spreadQuote != null) {
+            val effectiveMaxSlipBps = if (prometheusAlloc.recommendLimitRouting && fundingSource != BotFundingSource.DESK) {
+                kotlin.math.min(effectiveAccount.maxSlippageBps, 18.0)
+            } else {
+                effectiveAccount.maxSlippageBps
+            }
+            val effectiveLimitFallback = effectiveAccount.slippageLimitFallbackEnabled ||
+                (prometheusAlloc.recommendLimitRouting && fundingSource != BotFundingSource.DESK)
             val breaker = SlippageAndAuditTracker.evaluateSpreadCircuitBreaker(
                 symbol = symbol,
                 side = "BUY",
@@ -1016,8 +1578,8 @@ class AutoTradeForegroundService : Service() {
                 askPriceUsd = spreadQuote.askPriceUsd,
                 spreadPct = spreadQuote.spreadPct,
                 referencePriceUsd = priceUsd,
-                maxSlippageBps = effectiveAccount.maxSlippageBps,
-                limitFallbackEnabled = effectiveAccount.slippageLimitFallbackEnabled
+                maxSlippageBps = effectiveMaxSlipBps,
+                limitFallbackEnabled = effectiveLimitFallback
             )
             if (breaker.tripped) {
                 if (breaker.fallbackAction == "LIMIT_FALLBACK" && breaker.recommendedLimitPriceUsd > 0.0) {
@@ -1046,9 +1608,9 @@ class AutoTradeForegroundService : Service() {
             }
         }
 
-        val allocationUsd = buyGuard.approvedNotionalUsd
-        val feeUsd = buyGuard.estimatedFeeUsd
-        val totalDebitUsd = buyGuard.totalDebitUsd
+        var allocationUsd = buyGuard.approvedNotionalUsd
+        var feeUsd = buyGuard.estimatedFeeUsd
+        var totalDebitUsd = buyGuard.totalDebitUsd
         var filledUnits = allocationUsd / priceUsd
         var execPrice = priceUsd
         var tradeMode = "PAPER"
@@ -1057,6 +1619,27 @@ class AutoTradeForegroundService : Service() {
 
         if (isLiveKraken) {
             try {
+                val liveUsdFree = liveKrakenSnap?.usdFree
+                if (!MarketCatalog.isCryptoDollarSymbol(symbol) &&
+                    liveUsdFree != null &&
+                    totalDebitUsd > liveUsdFree + 0.01
+                ) {
+                    var shortfallUsd = totalDebitUsd - liveUsdFree
+                    for (stableSym in listOf("USDC", "USDT")) {
+                        if (shortfallUsd <= 0.01) break
+                        val availStableQty = allLivePositions.firstOrNull {
+                            MarketCatalog.cleanSymbol(it.symbol) == stableSym && it.quantity > 0.0
+                        }?.quantity ?: 0.0
+                        if (availStableQty <= 0.0) continue
+                        val stablePx = MarketCatalog.resolveQuotePrice(latestBgQuotesMap, stableSym, 1.0).coerceIn(0.95, 1.05)
+                        val convertUsd = kotlin.math.min(availStableQty * stablePx, shortfallUsd * 1.004)
+                        val convertUnits = (convertUsd / stablePx).coerceAtMost(availStableQty)
+                        if (convertUnits * stablePx >= 1.0) {
+                            krakenClient.submitMarketOrder(stableSym, "sell", convertUnits, stablePx)
+                            shortfallUsd = max(0.0, shortfallUsd - convertUnits * stablePx)
+                        }
+                    }
+                }
                 val res = krakenClient.submitMarketOrder(symbol, "buy", filledUnits, priceUsd)
                 filledUnits = res.filledUnits
                 execPrice = res.executionPriceUsd
@@ -1068,6 +1651,104 @@ class AutoTradeForegroundService : Service() {
             } catch (_: Exception) {
                 return null
             }
+        } else if (isStock) {
+            val krakenLiveNow = KrakenExchangeClient.isLiveModeEnabled(applicationContext)
+            val routeDecision = DualVenueExecutionAndTransferEngine.selectBestExecutionVenue(
+                symbol = symbol,
+                quote = spreadQuote,
+                krakenLiveMode = krakenLiveNow,
+                krakenConfigured = KrakenExchangeClient.isCredentialsConfigured(),
+                alpacaConfigured = AlpacaBrokerClient.isCredentialsConfigured(),
+                alpacaLiveEnabled = AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext),
+                krakenXStocksEnabled = KrakenExchangeClient.isXStocksEnabled(applicationContext)
+            )
+            if (routeDecision.selectedVenue == ExecutionBrokerVenue.KRAKEN &&
+                krakenLiveNow &&
+                KrakenExchangeClient.isCredentialsConfigured() &&
+                KrakenExchangeClient.supportsTokenizedEquity(symbol)
+            ) {
+                try {
+                    val xRes = krakenClient.submitMarketOrder(
+                        symbol = routeDecision.executionTicker,
+                        side = "buy",
+                        volume = filledUnits,
+                        referencePriceUsd = priceUsd
+                    )
+                    filledUnits = xRes.filledUnits
+                    if (xRes.executionPriceUsd > 0.0) execPrice = xRes.executionPriceUsd
+                    tradeMode = "KRAKEN_LIVE"
+                    krakenTxId = xRes.txid
+                    krakenTag = " [Kraken xStocks:${xRes.txid}]"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return null
+                }
+            } else {
+                val useLiveAlpaca = AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext)
+                val shouldRouteAlpaca = AlpacaBrokerClient.isCredentialsConfigured() &&
+                    (useLiveAlpaca || AlpacaBrokerClient.isPaperAutoRoutingEnabled(applicationContext))
+                val stockPlan = StockExecutionSessionRouter.buildExecutionPlan(
+                    symbol = symbol,
+                    side = "BUY",
+                    desiredNotionalUsd = allocationUsd,
+                    bidUsd = spreadQuote?.bidPriceUsd ?: 0.0,
+                    askUsd = spreadQuote?.askPriceUsd ?: 0.0,
+                    refPriceUsd = priceUsd,
+                    maxSlippageBps = effectiveAccount.maxSlippageBps,
+                    clockOverride = AlpacaBrokerClient.lastClockFlow.value
+                )
+                if (routeDecision.selectedVenue != ExecutionBrokerVenue.KRAKEN && stockPlan.shouldQueueForNextOpen) {
+                    firestoreRepo.logAuditEvent(
+                        eventType = "ORDER_BLOCKED",
+                        actor = "PHONE_BG_SERVICE",
+                        symbol = symbol,
+                        summary = "BG ${stockPlan.regime.shortBadge} held $symbol BUY",
+                        detail = stockPlan.explanation,
+                        timeLabel = TimeFmt.dateTime(),
+                        expectedPriceUsd = priceUsd
+                    )
+                    return null
+                }
+                if (shouldRouteAlpaca) {
+                    try {
+                        val alpacaRes = alpacaClient.submitEquityOrder(
+                            symbol = symbol,
+                            side = "buy",
+                            notionalUsd = allocationUsd,
+                            requestedUnits = if (stockPlan.extendedHours) stockPlan.wholeShareQty.toDouble() else 0.0,
+                            executionPlan = stockPlan,
+                            isLiveEndpoint = useLiveAlpaca
+                        )
+                        if (!alpacaRes.isFilled) {
+                            firestoreRepo.logAuditEvent(
+                                eventType = "ORDER_ROUTED",
+                                actor = "PHONE_BG_SERVICE",
+                                symbol = symbol,
+                                summary = "BG ${alpacaRes.endpointLabel} working BUY limit ($symbol)",
+                                detail = "${stockPlan.explanation} • Status=${alpacaRes.status} id=${alpacaRes.orderId}",
+                                timeLabel = TimeFmt.dateTime(),
+                                expectedPriceUsd = priceUsd,
+                                exchangeTxId = "${alpacaRes.endpointLabel}:${alpacaRes.orderId}"
+                            )
+                            return null
+                        }
+                        filledUnits = alpacaRes.filledQty
+                        if (alpacaRes.filledAvgPriceUsd > 0.0) execPrice = alpacaRes.filledAvgPriceUsd
+                        allocationUsd = filledUnits * execPrice
+                        feeUsd = allocationUsd * (effectiveAccount.feePercent / 100.0)
+                        totalDebitUsd = allocationUsd + feeUsd
+                        tradeMode = if (useLiveAlpaca) "KRAKEN_LIVE" else "PAPER"
+                        krakenTxId = "${alpacaRes.endpointLabel}:${alpacaRes.orderId}"
+                        krakenTag = " [${alpacaRes.endpointLabel}:${alpacaRes.orderId} • ${stockPlan.regime.shortBadge}]"
+                        AlpacaBrokerClient.markReconciledOrderId(applicationContext, firestoreRepo.boundUid, krakenTxId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        return null
+                    }
+                }
+            }
         }
 
         val prevQty = livePos?.quantity ?: 0.0
@@ -1078,14 +1759,25 @@ class AutoTradeForegroundService : Service() {
         val trailArmed = effTrail > 0.0
         val newHwm = if (trailArmed) max(livePos?.trailingHwmUsd ?: 0.0, execPrice) else 0.0
         val newTrigger = if (trailArmed) newHwm * (1.0 - (effTrail / 100.0)) else 0.0
-        val (updatedAccount, accountUpdates) = BotAccountLedger.applyBuyDebit(
+        val debitRes = BotAccountLedger.applyBuyDebitWithCryptoDollarPool(
             account = effectiveAccount,
             source = fundingSource,
             totalDebitUsd = totalDebitUsd,
-            isStockPurchase = isStock
+            isStockPurchase = isStock,
+            targetBuySymbol = symbol,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap
         )
+        val updatedAccount = debitRes.updatedAccount
+        val accountUpdates = debitRes.accountUpdates
 
         firestoreRepo.updateAccountFields(accountUpdates)
+        for ((stableSym, newStableQty) in debitRes.stablecoinUnitUpdates) {
+            firestoreRepo.updatePositionFields(stableSym, mapOf("quantity" to newStableQty))
+        }
+        if (prevQty <= 0.0) {
+            PrometheusTranchePreferences.clearSymbol(applicationContext, firestoreRepo.boundUid, symbol)
+        }
         firestoreRepo.updatePositionFields(
             symbol,
             mapOf(
@@ -1143,6 +1835,34 @@ class AutoTradeForegroundService : Service() {
                 "$tradeMode BUY ${FormatUtils.formatUnits(filledUnits)} $symbol (\$${"%.2f".format(allocationUsd)}) @ ${FormatUtils.formatPriceUsd(execPrice)}"
             )
         }
+        val bgUid = firestoreRepo.boundUid
+        val discSnap = PrometheusDisciplinedAllocator.evaluatePortfolioDiscipline(
+            account = updatedAccount,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap,
+            trades = latestBgTrades,
+            drawdownBreaker = ddState,
+            personalityState = bgPersonality,
+            isLiveMode = isLiveKraken || isLiveAlpacaStock,
+            liveSessionResetEpochMs = bgResetEpochMs
+        )
+        val evolvedPersonality = PrometheusPersonalityEngine.evolvePersonality(
+            previous = bgPersonality,
+            trades = latestBgTrades,
+            positions = allLivePositions,
+            quotesMap = latestBgQuotesMap,
+            volAssessment = CrossAssetVolatilityAssessment(
+                regime = discSnap.crossAssetVolRegime,
+                cryptoVolIndexPct = discSnap.cryptoVolIndexPct,
+                highBetaTechVolIndexPct = discSnap.highBetaTechVolIndexPct,
+                blendedCrossVolPct = discSnap.crossAssetVolPct,
+                volCapMultiplier = discSnap.volCapMultiplier,
+                maxPositionCapPctOfEquity = discSnap.maxPositionCapPctOfEquity
+            ),
+            selfChallenge = discSnap.selfChallenge,
+            breakerTripped = DrawdownCircuitBreaker.blocksBuyOrders(ddState)
+        )
+        PrometheusPersonalityStore.save(applicationContext, evolvedPersonality, bgUid)
         return updatedAccount
     }
 
@@ -1218,6 +1938,7 @@ class AutoTradeForegroundService : Service() {
         )
         if (!sellGuard.approved) return null
 
+        val isStockSell = !MarketCatalog.isCryptoSymbol(livePos.symbol)
         var qtyToSell = sellGuard.approvedUnits
         var execPrice = priceUsd
         var tradeMode = "PAPER"
@@ -1235,6 +1956,69 @@ class AutoTradeForegroundService : Service() {
                 throw e
             } catch (_: Exception) {
                 return null
+            }
+        } else if (isStockSell) {
+            val useLiveAlpaca = AlpacaBrokerClient.isLiveEndpointEnabled(applicationContext)
+            val shouldRouteAlpaca = AlpacaBrokerClient.isCredentialsConfigured() &&
+                (useLiveAlpaca || AlpacaBrokerClient.isPaperAutoRoutingEnabled(applicationContext))
+            val stockPlan = StockExecutionSessionRouter.buildExecutionPlan(
+                symbol = livePos.symbol,
+                side = "SELL",
+                desiredNotionalUsd = qtyToSell * priceUsd,
+                explicitUnits = qtyToSell,
+                bidUsd = quoteCheck?.bidPriceUsd ?: 0.0,
+                askUsd = quoteCheck?.askPriceUsd ?: 0.0,
+                refPriceUsd = priceUsd,
+                maxSlippageBps = effectiveAccount.maxSlippageBps,
+                clockOverride = AlpacaBrokerClient.lastClockFlow.value
+            )
+            if (stockPlan.shouldQueueForNextOpen) {
+                firestoreRepo.logAuditEvent(
+                    eventType = "ORDER_BLOCKED",
+                    actor = "PHONE_BG_SERVICE",
+                    symbol = livePos.symbol,
+                    summary = "BG ${stockPlan.regime.shortBadge} held ${livePos.symbol} SELL",
+                    detail = stockPlan.explanation,
+                    timeLabel = TimeFmt.dateTime(),
+                    expectedPriceUsd = priceUsd
+                )
+                return null
+            }
+            if (shouldRouteAlpaca) {
+                try {
+                    val alpacaUnits = if (stockPlan.extendedHours) stockPlan.wholeShareQty.toDouble() else qtyToSell
+                    val res = alpacaClient.submitEquityOrder(
+                        symbol = livePos.symbol,
+                        side = "sell",
+                        notionalUsd = alpacaUnits * priceUsd,
+                        requestedUnits = alpacaUnits,
+                        executionPlan = stockPlan,
+                        isLiveEndpoint = useLiveAlpaca
+                    )
+                    if (!res.isFilled) {
+                        firestoreRepo.logAuditEvent(
+                            eventType = "ORDER_ROUTED",
+                            actor = "PHONE_BG_SERVICE",
+                            symbol = livePos.symbol,
+                            summary = "BG ${res.endpointLabel} working SELL limit (${livePos.symbol})",
+                            detail = "${stockPlan.explanation} • Status=${res.status} id=${res.orderId}",
+                            timeLabel = TimeFmt.dateTime(),
+                            expectedPriceUsd = priceUsd,
+                            exchangeTxId = "${res.endpointLabel}:${res.orderId}"
+                        )
+                        return null
+                    }
+                    qtyToSell = res.filledQty
+                    if (res.filledAvgPriceUsd > 0.0) execPrice = res.filledAvgPriceUsd
+                    tradeMode = if (useLiveAlpaca) "KRAKEN_LIVE" else "PAPER"
+                    krakenTxId = "${res.endpointLabel}:${res.orderId}"
+                    krakenTag = " [${res.endpointLabel}:${res.orderId} • ${stockPlan.regime.shortBadge}]"
+                    AlpacaBrokerClient.markReconciledOrderId(applicationContext, firestoreRepo.boundUid, krakenTxId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return null
+                }
             }
         }
 
@@ -1268,6 +2052,9 @@ class AutoTradeForegroundService : Service() {
             trailingHwmUsd = if (cleanedQty > 0.0) livePos.trailingHwmUsd else 0.0,
             trailingTriggerUsd = if (cleanedQty > 0.0) livePos.trailingTriggerUsd else 0.0
         )
+        if (cleanedQty <= 0.0) {
+            PrometheusTranchePreferences.clearSymbol(applicationContext, firestoreRepo.boundUid, livePos.symbol)
+        }
         firestoreRepo.updatePositionFields(
             livePos.symbol,
             mapOf(
@@ -1324,11 +2111,40 @@ class AutoTradeForegroundService : Service() {
                 "$tradeMode $orderType ${FormatUtils.formatUnits(qtyToSell)} ${livePos.symbol} (${"%+.2f".format(realizedPnlUsd)} P/L)$vaultReasonTag"
             )
         }
+        val bgUid = firestoreRepo.boundUid
+        val prevPers = PrometheusPersonalityStore.load(applicationContext, bgUid)
+        val ddNow = DrawdownCircuitBreakerPreferences.load(applicationContext, bgUid)
+        val bgPositionsNow = firestoreRepo.fetchPositionsOnceStrict().getOrNull() ?: listOf(updatedPos)
+        val sellDisc = PrometheusDisciplinedAllocator.evaluatePortfolioDiscipline(
+            account = updatedAccount,
+            positions = bgPositionsNow,
+            quotesMap = latestBgQuotesMap,
+            trades = latestBgTrades,
+            drawdownBreaker = ddNow,
+            personalityState = prevPers
+        )
+        val nextPers = PrometheusPersonalityEngine.evolvePersonality(
+            previous = prevPers,
+            trades = latestBgTrades,
+            positions = bgPositionsNow,
+            quotesMap = latestBgQuotesMap,
+            volAssessment = CrossAssetVolatilityAssessment(
+                regime = sellDisc.crossAssetVolRegime,
+                cryptoVolIndexPct = sellDisc.cryptoVolIndexPct,
+                highBetaTechVolIndexPct = sellDisc.highBetaTechVolIndexPct,
+                blendedCrossVolPct = sellDisc.crossAssetVolPct,
+                volCapMultiplier = sellDisc.volCapMultiplier,
+                maxPositionCapPctOfEquity = sellDisc.maxPositionCapPctOfEquity
+            ),
+            selfChallenge = sellDisc.selfChallenge,
+            breakerTripped = DrawdownCircuitBreaker.blocksBuyOrders(ddNow)
+        )
+        PrometheusPersonalityStore.save(applicationContext, nextPers, bgUid)
         return updatedAccount to updatedPos
     }
 
     private fun computeCashUsd(account: UserAccount, rates: Map<String, Double>): Double {
-        return BotAccountLedger.totalTradableUsdIncludingBots(account)
+        return BotAccountLedger.totalTradableUsdIncludingBots(account, fxRates = rates)
     }
 
     private fun computeHoldingsUsd(
@@ -1388,7 +2204,7 @@ class AutoTradeForegroundService : Service() {
     companion object {
         private const val SERVICE_CHANNEL_ID = "averagejoetrading_247_bots"
         private const val SERVICE_NOTIFICATION_ID = 24701
-        private const val CYCLE_INTERVAL_MS = 30_000L
-        private const val MIN_CYCLE_COOLDOWN_MS = 28_000L
+        private const val CYCLE_INTERVAL_MS = 10_000L
+        private const val MIN_CYCLE_COOLDOWN_MS = 8_000L
     }
 }

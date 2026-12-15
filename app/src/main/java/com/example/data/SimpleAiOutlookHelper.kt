@@ -286,7 +286,7 @@ object SimpleAiOutlookHelper {
     }
 
     /**
-     * Converts any raw Advisor Headline + active symbol telemetry + pre-assessment + 30% Vault state
+     * Converts any raw Advisor Headline + active symbol telemetry + pre-assessment state
      * into a plain-English, easy-to-understand Advisory Outlook.
      */
     fun buildEasyAdvisoryOutlook(
@@ -295,7 +295,7 @@ object SimpleAiOutlookHelper {
         telemetry: DeepLearningTelemetry?,
         quote: MarketQuoteSummary?,
         preAssessment: AiPreAssessmentReport,
-        weeklyVault: WeeklyVaultAiAssessment
+        account: UserAccount = UserAccount()
     ): SimpleAdvisoryOutlookSummary {
         val sym = activeSymbol.ifBlank { preAssessment.topCryptoTargetSymbol }
         val assetSummary = buildFromTelemetry(
@@ -325,15 +325,18 @@ object SimpleAiOutlookHelper {
         val trainingAiStatusLine =
             "What Training AI is Doing: ${preAssessment.trainingAiActionSummary}"
 
-        val weeklyVaultStatusLine =
-            "30% Gains Vault & Weekly Plan: ${weeklyVault.plainEnglishHeadline}"
+        val vaultStatusLine = if (account.lockedGainsVaultUsd >= 1.0) {
+            "Locked Gains Vault: $${"%.2f".format(account.lockedGainsVaultUsd)} secured outside active risk."
+        } else {
+            "Execution Focus: Capital 100% focused on active alpha & trailing-stop defense."
+        }
 
         return SimpleAdvisoryOutlookSummary(
             badgeLabel = "${assetSummary.plainVerdict} • ${preAssessment.marketMoodBadge.substringBefore(" (")}",
             headlinePlain = advisorBottomLine,
             whatToDoNextPlain = assetSummary.simplePlan,
             trainingAiActionPlain = trainingAiStatusLine,
-            vaultWeeklyAdvicePlain = weeklyVaultStatusLine,
+            vaultWeeklyAdvicePlain = vaultStatusLine,
             cleanedAdvisorNote = if (cleanedRaw.isNotBlank()) cleanedRaw.lines().lastOrNull().orEmpty() else assetSummary.whatAiSees
         )
     }

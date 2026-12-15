@@ -37,11 +37,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.FormatUtils
+import com.example.data.KrakenExchangeClient
 import com.example.data.LimitOrder
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
 import com.example.data.PortfolioPosition
 import com.example.data.UserAccount
+import java.util.Locale
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
@@ -81,7 +83,29 @@ fun TargetPriceOrderBuilderCard(
     var triggerCondition by remember { mutableStateOf("AT_OR_BELOW") } // AT_OR_BELOW or AT_OR_ABOVE
 
     val cleanSym = MarketCatalog.cleanSymbol(symbolInput).ifBlank { "NVDA" }
-    val livePrice = quotesMap[cleanSym]?.priceUsd ?: MarketCatalog.getBaselinePrice(cleanSym)
+    val quote = quotesMap[cleanSym]
+    val livePrice = quote?.priceUsd?.takeIf { it > 0.0 } ?: MarketCatalog.getBaselinePrice(cleanSym)
+    val isCryptoSym = MarketCatalog.isCryptoSymbol(cleanSym)
+    val bidPx = quote?.bidPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCryptoSym) 0.9994 else 0.9996)
+    val askPx = quote?.askPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCryptoSym) 1.0006 else 1.0004)
+    val midPx = ((bidPx + askPx) / 2.0).takeIf { it > 0.0 } ?: livePrice
+    val spreadBps = when {
+        quote != null && quote.bidPriceUsd > 0.0 && quote.askPriceUsd > quote.bidPriceUsd ->
+            ((quote.askPriceUsd - quote.bidPriceUsd) / ((quote.bidPriceUsd + quote.askPriceUsd) / 2.0)) * 10_000.0
+        quote != null && quote.spreadPct > 0.0 -> quote.spreadPct * 100.0
+        midPx > 0.0 -> ((askPx - bidPx) / midPx) * 10_000.0
+        else -> 0.0
+    }.coerceAtLeast(0.0)
+    val spreadColor = when {
+        spreadBps <= 15.0 -> EmeraldGreen
+        spreadBps <= 45.0 -> HoneyAmber
+        else -> CoralRed
+    }
+    val venueTag = when {
+        isCryptoSym -> "Kraken Spot"
+        KrakenExchangeClient.supportsTokenizedEquity(cleanSym) -> "xStocks / Alpaca"
+        else -> "Alpaca"
+    }
     val heldPos = positions.firstOrNull { it.symbol == cleanSym }
 
     var targetPriceInput by remember(cleanSym) {
@@ -131,6 +155,27 @@ fun TargetPriceOrderBuilderCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = SnowTextPrimary,
                     fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bid ${FormatUtils.formatPriceUsd(bidPx)} • Ask ${FormatUtils.formatPriceUsd(askPx)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+                Text(
+                    text = "Spread ${"%.1f".format(Locale.US, spreadBps)} bps • $venueTag",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = spreadColor,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("limit_builder_spread_badge")
                 )
             }
 
@@ -261,7 +306,45 @@ fun TargetPriceOrderBuilderCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Quick % Target Offset Pills
+            // Quick Book Snap (BID / MID / ASK) + % Target Offset Pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Book:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextSecondary
+                )
+                listOf(
+                    Triple("BID", bidPx, EmeraldGreen),
+                    Triple("MID", midPx, SeafoamCyan),
+                    Triple("ASK", askPx, HoneyAmber)
+                ).forEach { (snapLabel, snapPx, snapColor) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(OceanBgCardAlt)
+                            .border(1.dp, snapColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .clickable {
+                                targetPriceInput = formatEditablePrice(snapPx)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("limit_snap_${snapLabel.lowercase()}_chip")
+                    ) {
+                        Text(
+                            text = snapLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = snapColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(5.dp))
+
             val offsetPcts = if (triggerCondition == "AT_OR_ABOVE") {
                 listOf(1.0, 2.0, 5.0, 10.0)
             } else {

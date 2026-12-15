@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +51,7 @@ import com.example.data.TradeRecord
 import com.example.data.EquityPoint
 import com.example.data.MarketQuoteSummary
 import com.example.data.BotFundingSource
+import com.example.data.CapitalModeSplits
 import androidx.compose.foundation.clickable
 
 @Composable
@@ -67,9 +69,18 @@ fun BotAccountsLedgerCard(
     onTransferToBot: ((BotFundingSource, Double) -> Unit)? = null,
     onRebalanceEvenly: (() -> Unit)? = null,
     onSetCustomAiBotStartingBalance: ((Double) -> Unit)? = null,
+    capitalSplits: CapitalModeSplits? = null,
     modifier: Modifier = Modifier
 ) {
-    val tradableCashUsd = assetTotals?.cashUsd ?: BotAccountLedger.totalTradableUsdIncludingBots(account)
+    val resolvedSplits = remember(account, positions, quotesMap, capitalSplits) {
+        capitalSplits ?: BotAccountLedger.computeCapitalModeSplits(
+            account = account,
+            positions = positions,
+            quotesMap = quotesMap,
+            krakenLiveMode = account.masterLiveRealMoney || account.cryptoBotLiveRealMoney
+        )
+    }
+    val tradableCashUsd = resolvedSplits.primaryDisplayedWalletCashUsd
 
     val cryptoNetGainUsd = assetTotals?.cryptoNetGainUsd
         ?: cryptoBotPnlSummary?.lifetimeNetPnlUsd
@@ -221,14 +232,21 @@ fun BotAccountsLedgerCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Unified Wallet & Bot Holdings Breakdown (No segregated phantom accounts)
+            // Mode-isolated Live vs Paper capital breakdown
             Text(
-                text = "UNIFIED WALLET & BOT ALLOCATION (100% PROCEEDS STAY IN UNIFIED WALLET • NO PHANTOM ACCOUNTS):",
+                text = "VENUE CAPITAL ALLOCATION (${resolvedSplits.activeRealmLabel} • STRICT LIVE / PAPER ISOLATION):",
                 style = MaterialTheme.typography.labelSmall,
                 color = SeafoamCyan,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(6.dp))
+
+            ModeIsolatedBalancesStrip(
+                splits = resolvedSplits,
+                displayCurrency = displayCurrency,
+                fxRates = fxRates
+            )
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -243,13 +261,13 @@ fun BotAccountsLedgerCard(
                         .padding(8.dp)
                 ) {
                     Text(
-                        text = "WALLET CASH",
+                        text = if (resolvedSplits.krakenLiveActive) "LIVE CASH" else "PAPER CASH",
                         style = MaterialTheme.typography.labelSmall,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = FormatUtils.formatCurrency(account.cashUsd, displayCurrency, fxRates),
+                        text = FormatUtils.formatCurrency(tradableCashUsd, displayCurrency, fxRates),
                         style = MaterialTheme.typography.bodyMedium,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold

@@ -35,83 +35,53 @@ data class AiPreAssessmentReport(
     val weakLaggardSymbols: List<String>,
     val suggestedActionSymbols: List<String>,
     val dualBotValidationStatus: String = "DUAL-BOT VERIFIED (2/2 Consensus Active)",
-    val dualBotPassBadge: String = "2/2 DUAL BOTS APPROVED"
-)
-
-data class WeeklyVaultAiAssessment(
-    val assessedAtLabel: String,
-    val totalVaultUsd: Double,
-    val cryptoVaultContribUsd: Double,
-    val stockVaultContribUsd: Double,
-    val weeklyVaultAddedUsd: Double,
-    val isWeeklyAssessmentDue: Boolean,
-    val nextWeeklyCheckLabel: String,
-    val verdictBadge: String,
-    val recommendedSavePct: Int,
-    val recommendedReinvestPct: Int,
-    val recommendedSaveUsd: Double,
-    val recommendedReinvestUsd: Double,
-    val reinvestCryptoSymbol: String,
-    val reinvestCryptoUsd: Double,
-    val reinvestStockSymbol: String,
-    val reinvestStockUsd: Double,
-    val plainEnglishHeadline: String,
-    val whySimpleExplanation: String,
-    val actionStepsBullets: List<String>
+    val dualBotPassBadge: String = "2/2 DUAL BOTS APPROVED",
+    val disciplineSummary: PrometheusDisciplineSnapshot = PrometheusDisciplineSnapshot()
 )
 
 object AiFullControlPreferences {
     private const val PREFS_NAME = "alphanode_ai_full_control_prefs"
     private const val KEY_FULL_CONTROL_ENABLED = "full_ai_control_enabled"
-    private const val KEY_LAST_WEEKLY_VAULT_ASSESS_EPOCH_SEC = "last_weekly_vault_assess_epoch_sec"
-    private const val KEY_LAST_WEEKLY_VAULT_SUMMARY = "last_weekly_vault_summary"
     private const val KEY_VAULT_RESERVE_PCT = "vault_reserve_rate_pct"
-    var VAULT_RESERVE_RATE = 0.60 // Default 60%, user customizable up to 75%
-    const val WEEKLY_INTERVAL_SEC = 7L * 24L * 3600L // Once a week (7 days)
+    var VAULT_RESERVE_RATE = 0.35 // Default 35% aligned with Crypto & Stock Vault sweep
 
-    fun getVaultReserveRate(context: Context): Double {
-        val pct = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat(KEY_VAULT_RESERVE_PCT, 60.0f).toDouble().coerceIn(10.0, 75.0)
+    private fun prefix(uid: String?): String =
+        if (uid.isNullOrBlank()) "" else "u_${SyncDiagnostics.scopeKeyForUid(uid)}_"
+
+    fun getVaultReserveRate(context: Context, uid: String? = null): Double {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val scopedKey = "${prefix(uid)}$KEY_VAULT_RESERVE_PCT"
+        val pct = if (prefs.contains(scopedKey)) {
+            prefs.getFloat(scopedKey, 35.0f)
+        } else {
+            prefs.getFloat(KEY_VAULT_RESERVE_PCT, 35.0f)
+        }.toDouble().coerceIn(0.0, 75.0)
         VAULT_RESERVE_RATE = pct / 100.0
         return VAULT_RESERVE_RATE
     }
 
-    fun setVaultReserveRate(context: Context, pct: Double) {
-        val clamped = pct.coerceIn(10.0, 75.0)
+    fun setVaultReserveRate(context: Context, pct: Double, uid: String? = null) {
+        val clamped = pct.coerceIn(0.0, 75.0)
         VAULT_RESERVE_RATE = clamped / 100.0
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putFloat(KEY_VAULT_RESERVE_PCT, clamped.toFloat())
+            .putFloat("${prefix(uid)}$KEY_VAULT_RESERVE_PCT", clamped.toFloat())
             .apply()
     }
 
-    fun isFullControlEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_FULL_CONTROL_ENABLED, true)
+    fun isFullControlEnabled(context: Context, uid: String? = null): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val scopedKey = "${prefix(uid)}$KEY_FULL_CONTROL_ENABLED"
+        return if (prefs.contains(scopedKey)) prefs.getBoolean(scopedKey, true)
+        else prefs.getBoolean(KEY_FULL_CONTROL_ENABLED, true)
+    }
 
-    fun setFullControlEnabled(context: Context, enabled: Boolean) {
+    fun setFullControlEnabled(context: Context, enabled: Boolean, uid: String? = null) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_FULL_CONTROL_ENABLED, enabled)
+            .putBoolean("${prefix(uid)}$KEY_FULL_CONTROL_ENABLED", enabled)
             .apply()
     }
-
-    fun getLastWeeklyVaultAssessEpochSec(context: Context): Long =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getLong(KEY_LAST_WEEKLY_VAULT_ASSESS_EPOCH_SEC, 0L)
-
-    fun markWeeklyVaultAssessedNow(context: Context, summary: String, nowEpochSec: Long = System.currentTimeMillis() / 1000L) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_LAST_WEEKLY_VAULT_ASSESS_EPOCH_SEC, nowEpochSec)
-            .putString(KEY_LAST_WEEKLY_VAULT_SUMMARY, summary)
-            .apply()
-    }
-
-    fun getLastWeeklyVaultSummary(context: Context): String =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_WEEKLY_VAULT_SUMMARY, "")
-            .orEmpty()
 }
 
 object AiPreAssessmentAutopilotEngine {
@@ -120,29 +90,59 @@ object AiPreAssessmentAutopilotEngine {
         account: UserAccount,
         positions: List<PortfolioPosition>,
         quotesMap: Map<String, MarketQuoteSummary>,
-        fullControlActive: Boolean = true
+        fullControlActive: Boolean = true,
+        trades: List<TradeRecord> = emptyList(),
+        drawdownBreaker: DrawdownCircuitBreakerState? = null,
+        isLiveMode: Boolean = false,
+        liveSessionResetEpochMs: Long = 0L
     ): AiPreAssessmentReport {
+        val discipline = PrometheusDisciplinedAllocator.evaluatePortfolioDiscipline(
+            account = account,
+            positions = positions,
+            quotesMap = quotesMap,
+            trades = trades,
+            drawdownBreaker = drawdownBreaker,
+            isLiveMode = isLiveMode,
+            liveSessionResetEpochMs = liveSessionResetEpochMs
+        )
+        val penalizedSet = discipline.penalizedSymbols.toSet()
+        val cappedSectorSet = discipline.cappedSectors.toSet()
+
         val cashUsd = BotAccountLedger.totalTradableUsdIncludingBots(account)
         val holdingsUsd = positions.sumOf { p ->
-            val px = quotesMap[p.symbol]?.priceUsd ?: p.entryPriceUsd
+            val px = MarketCatalog.resolveQuotePrice(quotesMap, p.symbol, p.entryPriceUsd)
             max(0.0, p.quantity * px)
         }
         val totalEquityUsd = max(1.0, cashUsd + holdingsUsd + account.lockedGainsVaultUsd)
         val cashPct = ((cashUsd / totalEquityUsd) * 100.0).roundToInt().coerceIn(0, 100)
 
-        // 1. Evaluate Crypto market pulse
-        val cryptoQuotes = MarketCatalog.KRAKEN_CRYPTO_CATALOG.mapNotNull { quotesMap[it.symbol] }
+        // 1. Evaluate Crypto market pulse (prefer liquid non-penalized pairs in under-cap sectors)
+        val cryptoQuotes = MarketCatalog.KRAKEN_CRYPTO_CATALOG.mapNotNull { MarketCatalog.resolveQuote(quotesMap, it.symbol) }
+        val cleanCryptoQuotes = cryptoQuotes
+            .filter { q ->
+                val clean = MarketCatalog.cleanSymbol(q.symbol)
+                val sec = PrometheusDisciplinedAllocator.resolveSectorCategory(clean)
+                clean !in penalizedSet && sec !in cappedSectorSet
+            }
+            .ifEmpty { cryptoQuotes.filter { MarketCatalog.cleanSymbol(it.symbol) !in penalizedSet }.ifEmpty { cryptoQuotes } }
         val avgCryptoChg = if (cryptoQuotes.isNotEmpty()) cryptoQuotes.map { it.change24hPct }.average() else 0.6
         val avgCryptoRsi = if (cryptoQuotes.isNotEmpty()) cryptoQuotes.mapNotNull { it.rsi14 }.average().takeIf { !it.isNaN() } ?: 52.0 else 52.0
         val avgCryptoVol = if (cryptoQuotes.isNotEmpty()) cryptoQuotes.map { it.volumeRatio }.average() else 1.1
-        val bestCryptoQuote = cryptoQuotes.maxByOrNull { (it.change24hPct * 2.2) + ((it.volumeRatio - 1.0) * 12.0) }
+        val bestCryptoQuote = cleanCryptoQuotes.maxByOrNull { (it.change24hPct * 2.2) + ((it.volumeRatio - 1.0) * 12.0) }
         val topCryptoSym = bestCryptoQuote?.symbol ?: "BTC"
 
-        // 2. Evaluate Stock & ETF market pulse
-        val stockQuotes = MarketCatalog.STOCKS_AND_ETFS.mapNotNull { quotesMap[it.symbol] }
+        // 2. Evaluate Stock & ETF market pulse (prefer clean-fill equity leaders in under-cap sectors)
+        val stockQuotes = MarketCatalog.STOCKS_AND_ETFS.mapNotNull { MarketCatalog.resolveQuote(quotesMap, it.symbol) }
+        val cleanStockQuotes = stockQuotes
+            .filter { q ->
+                val clean = MarketCatalog.cleanSymbol(q.symbol)
+                val sec = PrometheusDisciplinedAllocator.resolveSectorCategory(clean)
+                clean !in penalizedSet && sec !in cappedSectorSet
+            }
+            .ifEmpty { stockQuotes.filter { MarketCatalog.cleanSymbol(it.symbol) !in penalizedSet }.ifEmpty { stockQuotes } }
         val avgStockChg = if (stockQuotes.isNotEmpty()) stockQuotes.map { it.change24hPct }.average() else 0.4
         val avgStockRsi = if (stockQuotes.isNotEmpty()) stockQuotes.mapNotNull { it.rsi14 }.average().takeIf { !it.isNaN() } ?: 53.0 else 53.0
-        val bestStockQuote = stockQuotes.maxByOrNull { (it.change24hPct * 2.5) + ((it.volumeRatio - 1.0) * 10.0) }
+        val bestStockQuote = cleanStockQuotes.maxByOrNull { (it.change24hPct * 2.5) + ((it.volumeRatio - 1.0) * 10.0) }
         val topStockSym = bestStockQuote?.symbol ?: "NVDA"
 
         // 3. Evaluate existing open positions (winners vs laggards)
@@ -223,7 +223,8 @@ object AiPreAssessmentAutopilotEngine {
             else -> GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE
         }
         val chosenCryptoCadenceSec = if (chosenCryptoAggression == BotAggressionLevel.AGGRESSIVE) 10 else 15
-        val rawOrderUsd = (cashUsd * 0.12).coerceIn(15.0, min(120.0, max(20.0, account.maxBuyTrade * 0.5)))
+        val rawOrderUsd = (cashUsd * 0.12).coerceIn(15.0, min(120.0, max(20.0, account.maxBuyTrade * 0.5))) *
+            discipline.cryptoAllocationMultiplier
         val chosenCryptoOrderSizeUsd = ((rawOrderUsd / 5.0).roundToInt() * 5.0).coerceAtLeast(15.0)
         val chosenCryptoTpPct = when (chosenCryptoAggression) {
             BotAggressionLevel.CONSERVATIVE -> 1.4
@@ -277,10 +278,12 @@ object AiPreAssessmentAutopilotEngine {
             CryptoBotStrategy.MACRO_ACCUMULATION -> "patiently accumulate leading crypto assets like $topCryptoSym for multi-day gains"
         }
 
+        val activeVaultPct = if (account.vaultReservePct > 0.0) account.vaultReservePct.toInt() else 0
         val trainingAiActionSummary = buildString {
             append("Elite Tycoon AI manages $topCryptoSym & $topStockSym")
             if (readyToHarvestSyms.isNotEmpty()) {
-                append(", locks in profit on ${readyToHarvestSyms.take(2).joinToString(", ")} (60% goes to Vault)")
+                val skimNote = if (activeVaultPct > 0) " (35% Crypto / $activeVaultPct% Equity to Vault)" else " (compounding active)"
+                append(", locks in profit on ${readyToHarvestSyms.take(2).joinToString(", ")}$skimNote")
             }
             if (weakLaggardSyms.isNotEmpty()) {
                 append(", rotates out of lagging ${weakLaggardSyms.take(2).joinToString(", ")}")
@@ -291,10 +294,15 @@ object AiPreAssessmentAutopilotEngine {
         val bullets = listOf(
             "Tycoon Strategy Execution: $trainingAiActionSummary",
             "Crypto Tycoon Plan: Set to ${chosenCryptoStrategy.label} (${chosenCryptoAggression.label}) to $cryptoReasonPlain using $${chosenCryptoOrderSizeUsd.toInt()} orders, +${chosenCryptoTpPct}% profit target, and -${chosenCryptoTrailPct}% safety stop.",
-            "Stocks & Experts Plan: Selected $chosenInvestorName (${chosenExpertMode.label}) focusing on $topStockSym & top market leaders with ${chosenExpertAggression.label} sizing (60% of every crypto & stock gain locked into your Vault)."
+            "Stocks & Experts Plan: Selected $chosenInvestorName (${chosenExpertMode.label}) focusing on $topStockSym & top market leaders with ${chosenExpertAggression.label} sizing (Vault skim: 35% Crypto / $activeVaultPct% Equity).",
+            "Prometheus Disciplined Allocator: ${discipline.tycoonVerdictHeadline} (Scale ${(discipline.overallMultiplier * 100).roundToInt()}% • Fill Score ${discipline.fillQualityScore}/100 • Crypto ${discipline.cryptoStrategy.tier.label} / Stock ${discipline.stockStrategy.tier.label})."
         )
 
-        val suggestedSymbols = listOf(topCryptoSym, topStockSym, "BTC", "NVDA", "SOL", "AAPL").distinct().take(4)
+        val suggestedSymbols = listOf(topCryptoSym, topStockSym, "BTC", "NVDA", "SOL", "AAPL")
+            .filter { MarketCatalog.cleanSymbol(it) !in penalizedSet }
+            .ifEmpty { listOf(topCryptoSym, topStockSym, "BTC", "NVDA") }
+            .distinct()
+            .take(4)
         val stamp = TimeFmt.time()
 
         return AiPreAssessmentReport(
@@ -322,135 +330,8 @@ object AiPreAssessmentAutopilotEngine {
             topStockTargetSymbol = topStockSym,
             readyToHarvestSymbols = readyToHarvestSyms,
             weakLaggardSymbols = weakLaggardSyms,
-            suggestedActionSymbols = suggestedSymbols
-        )
-    }
-
-    /**
-     * Weekly AI Assessment of the 30% Gains Vault:
-     * Evaluates all 30% Vault reserves accumulated from Crypto and Stock trades and tells the user
-     * in simple everyday language how much to keep saved and how much to reinvest.
-     */
-    fun evaluateWeeklyVaultReinvestOrSave(
-        account: UserAccount,
-        positions: List<PortfolioPosition>,
-        quotesMap: Map<String, MarketQuoteSummary>,
-        trades: List<TradeRecord>,
-        lastAssessedEpochSec: Long = 0L,
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L
-    ): WeeklyVaultAiAssessment {
-        val totalVaultUsd = max(0.0, account.lockedGainsVaultUsd)
-        val preReport = evaluatePreAssessment(account, positions, quotesMap, fullControlActive = true)
-
-        // Calculate how much of the 30% Vault came from Crypto trades vs Stock trades
-        val winningSells = trades.filter {
-            it.action.equals("SELL", ignoreCase = true) && it.realizedPnlUsd > 0.0
-        }
-        val rawCryptoVaultSkim = winningSells
-            .filter { MarketCatalog.isCryptoSymbol(it.symbol) }
-            .sumOf { it.realizedPnlUsd * AiFullControlPreferences.VAULT_RESERVE_RATE }
-        val rawStockVaultSkim = winningSells
-            .filter { !MarketCatalog.isCryptoSymbol(it.symbol) }
-            .sumOf { it.realizedPnlUsd * AiFullControlPreferences.VAULT_RESERVE_RATE }
-        val rawTotalSkim = rawCryptoVaultSkim + rawStockVaultSkim
-
-        val (cryptoVaultContribUsd, stockVaultContribUsd) = if (rawTotalSkim > 0.0 && totalVaultUsd > 0.0) {
-            val cShare = (rawCryptoVaultSkim / rawTotalSkim).coerceIn(0.0, 1.0)
-            (totalVaultUsd * cShare) to (totalVaultUsd * (1.0 - cShare))
-        } else if (totalVaultUsd > 0.0) {
-            (totalVaultUsd * 0.50) to (totalVaultUsd * 0.50)
-        } else {
-            0.0 to 0.0
-        }
-
-        // Estimate Vault funds added over recent weekly trades (up to 35 most recent winning trades)
-        val recentWeeklySkim = winningSells.take(35).sumOf {
-            it.realizedPnlUsd * AiFullControlPreferences.VAULT_RESERVE_RATE
-        }
-        val weeklyVaultAddedUsd = if (recentWeeklySkim > 0.0) {
-            min(totalVaultUsd, recentWeeklySkim)
-        } else {
-            totalVaultUsd
-        }
-
-        val elapsedSec = if (lastAssessedEpochSec > 0L) max(0L, nowEpochSec - lastAssessedEpochSec) else AiFullControlPreferences.WEEKLY_INTERVAL_SEC
-        val isDue = lastAssessedEpochSec == 0L || elapsedSec >= AiFullControlPreferences.WEEKLY_INTERVAL_SEC
-        val nextWeeklyCheckLabel = if (isDue) {
-            "Weekly AI Review Due Now"
-        } else {
-            val remainingSec = AiFullControlPreferences.WEEKLY_INTERVAL_SEC - elapsedSec
-            val daysLeft = (remainingSec / 86400L).toInt()
-            val hoursLeft = ((remainingSec % 86400L) / 3600L).toInt()
-            "Next Weekly AI Check in ${daysLeft}d ${hoursLeft}h"
-        }
-
-        // Determine AI Save vs Reinvest split based on live market mood
-        val (savePct, reinvestPct, verdictBadge) = when {
-            preReport.marketMoodBadge.contains("STRONG UPTREND") ->
-                Triple(40, 60, "REINVEST 60% • KEEP 40% SAVED")
-            preReport.marketMoodBadge.contains("BARGAIN DIP") ->
-                Triple(35, 65, "BUY DIPS: REINVEST 65% • SAVE 35%")
-            preReport.marketMoodBadge.contains("STEADY") ->
-                Triple(50, 50, "BALANCED: SAVE 50% • REINVEST 50%")
-            else ->
-                Triple(75, 25, "PROTECT GAINS: SAVE 75% • REINVEST 25%")
-        }
-
-        val recommendedSaveUsd = totalVaultUsd * (savePct / 100.0)
-        val recommendedReinvestUsd = totalVaultUsd * (reinvestPct / 100.0)
-
-        // Split the reinvestment between top Crypto target and top Stock target
-        val cryptoWeight = if (preReport.chosenCryptoAggression == BotAggressionLevel.AGGRESSIVE) 0.55 else 0.45
-        val reinvestCryptoUsd = recommendedReinvestUsd * cryptoWeight
-        val reinvestStockUsd = max(0.0, recommendedReinvestUsd - reinvestCryptoUsd)
-
-        val topCrypto = preReport.topCryptoTargetSymbol
-        val topStock = preReport.topStockTargetSymbol
-
-        val plainEnglishHeadline = if (totalVaultUsd >= 1.0) {
-            "Weekly AI Tycoon Plan: Keep $${"%.2f".format(recommendedSaveUsd)} ($savePct%) safely saved and reinvest $${"%.2f".format(recommendedReinvestUsd)} ($reinvestPct%) into top stock & crypto leadership ($topCrypto & $topStock)."
-        } else {
-            "60% Gains Vault Active: 60% of every winning Crypto and Stock trade automatically locks into your private Vault for weekly wealth compounding."
-        }
-
-        val whySimpleExplanation = when {
-            preReport.marketMoodBadge.contains("STRONG UPTREND") ->
-                "As an elite multi-asset investor, I see strong leadership across both equities and digital assets. I recommend deploying $reinvestPct% of your Vault returns back into alpha while keeping $savePct% permanently secured."
-            preReport.marketMoodBadge.contains("BARGAIN DIP") ->
-                "Markets are offering a prime accumulation discount right now. As a seasoned stock and crypto tycoon, I advise deploying $reinvestPct% of your Vault reserve into discounted shares of $topCrypto and $topStock while preserving $savePct%."
-            preReport.marketMoodBadge.contains("STEADY") ->
-                "Markets exhibit disciplined, steady momentum — a 50/50 split allows us to lock away half as risk-free generational savings while compounding the rest."
-            else ->
-                "Conditions are choppy; as your wealth advisor, I advise sheltering $savePct% of your Vault gains in safe harbor reserves and deploying a modest $reinvestPct% slice."
-        }
-
-        val actionStepsBullets = listOf(
-            "60% Trade Skim Breakdown: Your Vault holds $${"%.2f".format(totalVaultUsd)} total ($${"%.2f".format(cryptoVaultContribUsd)} from 60% of Crypto trades + $${"%.2f".format(stockVaultContribUsd)} from 60% of Stock trades).",
-            "Save Portion ($savePct% = $${"%.2f".format(recommendedSaveUsd)}): Secured permanently in your non-tradable Vault as risk-free wealth.",
-            "Reinvest Portion ($reinvestPct% = $${"%.2f".format(recommendedReinvestUsd)}): Allocated expertly into top Crypto ($topCrypto) and top Stock ($topStock) with disciplined trailing stops."
-        )
-
-        val stamp = TimeFmt.monthDay(Date(nowEpochSec * 1000L))
-        return WeeklyVaultAiAssessment(
-            assessedAtLabel = stamp,
-            totalVaultUsd = totalVaultUsd,
-            cryptoVaultContribUsd = cryptoVaultContribUsd,
-            stockVaultContribUsd = stockVaultContribUsd,
-            weeklyVaultAddedUsd = weeklyVaultAddedUsd,
-            isWeeklyAssessmentDue = isDue,
-            nextWeeklyCheckLabel = nextWeeklyCheckLabel,
-            verdictBadge = verdictBadge,
-            recommendedSavePct = savePct,
-            recommendedReinvestPct = reinvestPct,
-            recommendedSaveUsd = recommendedSaveUsd,
-            recommendedReinvestUsd = recommendedReinvestUsd,
-            reinvestCryptoSymbol = topCrypto,
-            reinvestCryptoUsd = reinvestCryptoUsd,
-            reinvestStockSymbol = topStock,
-            reinvestStockUsd = reinvestStockUsd,
-            plainEnglishHeadline = plainEnglishHeadline,
-            whySimpleExplanation = whySimpleExplanation,
-            actionStepsBullets = actionStepsBullets
+            suggestedActionSymbols = suggestedSymbols,
+            disciplineSummary = discipline
         )
     }
 }

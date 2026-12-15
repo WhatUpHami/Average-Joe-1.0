@@ -21,8 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BotAggressionLevel
-import com.example.data.DividendCalculatorEngine
 import com.example.data.ExpertBotMode
 import com.example.data.ExpertBotPreset
 import com.example.data.EquityPoint
@@ -273,21 +272,6 @@ fun InvestorPortfoliosScreen(
                                     color = SnowTextPrimary
                                 )
                             }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // Ex-Dividend Cutoff Radar for Deep Learning Agent
-                            val dlExDivAlerts = remember(positions, quotesMap) {
-                                DividendCalculatorEngine.upcomingMarketExDividendAlerts(
-                                    positions = positions,
-                                    quotesMap = quotesMap,
-                                    limit = 6
-                                )
-                            }
-                            DeepLearningAgentExDivStrip(
-                                alerts = dlExDivAlerts,
-                                onOpenStockDetail = onOpenStockDetail
-                            )
 
                             Spacer(modifier = Modifier.height(8.dp))
 
@@ -767,7 +751,7 @@ fun InvestorPortfoliosScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Filled.TrendingUp,
+                                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                                 contentDescription = "Popular Investor Portfolios",
                                 tint = SeafoamCyan,
                                 modifier = Modifier.size(18.dp)

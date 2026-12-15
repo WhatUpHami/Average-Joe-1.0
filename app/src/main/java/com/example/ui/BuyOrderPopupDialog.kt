@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BotFundingSource
 import com.example.data.FormatUtils
+import com.example.data.KrakenExchangeClient
 import com.example.data.KrakenPairSpec
 import com.example.data.MarketCatalog
 import com.example.data.MarketQuoteSummary
@@ -101,11 +102,33 @@ fun BuyOrderPopupDialog(
         unitsAmount: Double
     ) -> Unit,
     krakenLiveMode: Boolean = false,
-    krakenPairSpec: KrakenPairSpec? = null
+    krakenPairSpec: KrakenPairSpec? = null,
+    feePercent: Double = 0.0
 ) {
     val cleanSym = MarketCatalog.cleanSymbol(ticket.symbol)
     val isCrypto = MarketCatalog.isCryptoSymbol(cleanSym)
     val livePrice = quote?.priceUsd?.takeIf { it > 0.0 } ?: MarketCatalog.getBaselinePrice(cleanSym)
+    val bidPx = quote?.bidPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCrypto) 0.9994 else 0.9996)
+    val askPx = quote?.askPriceUsd?.takeIf { it > 0.0 } ?: (livePrice * if (isCrypto) 1.0006 else 1.0004)
+    val midPx = ((bidPx + askPx) / 2.0).takeIf { it > 0.0 } ?: livePrice
+    val spreadBps = when {
+        quote != null && quote.bidPriceUsd > 0.0 && quote.askPriceUsd > quote.bidPriceUsd ->
+            ((quote.askPriceUsd - quote.bidPriceUsd) / ((quote.bidPriceUsd + quote.askPriceUsd) / 2.0)) * 10_000.0
+        quote != null && quote.spreadPct > 0.0 -> quote.spreadPct * 100.0
+        midPx > 0.0 -> ((askPx - bidPx) / midPx) * 10_000.0
+        else -> 0.0
+    }.coerceAtLeast(0.0)
+    val spreadColor = when {
+        spreadBps <= 15.0 -> EmeraldGreen
+        spreadBps <= 45.0 -> HoneyAmber
+        else -> CoralRed
+    }
+    val venueLabel = when {
+        isCrypto && krakenLiveMode -> "Kraken Live Spot"
+        isCrypto -> "Kraken Paper Spot"
+        KrakenExchangeClient.supportsTokenizedEquity(cleanSym) -> "Kraken xStocks / Alpaca"
+        else -> "Alpaca Equities"
+    }
 
     var orderType by remember(ticket) { mutableStateOf("MARKET") } // MARKET or LIMIT
     var sizingMode by remember(ticket) { mutableStateOf("USD") } // USD or UNITS
@@ -233,6 +256,26 @@ fun BuyOrderPopupDialog(
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Bid ${FormatUtils.formatPriceUsd(bidPx)} • Ask ${FormatUtils.formatPriceUsd(askPx)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary
+                            )
+                            Text(
+                                text = "Spread ${"%.1f".format(Locale.US, spreadBps)} bps • $venueLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = spreadColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("buy_popup_spread_badge")
+                            )
+                        }
                         if (isCrypto && krakenLiveMode) {
                             val minUsd = maxOf(1.0, krakenPairSpec?.costMin ?: 0.0, (krakenPairSpec?.orderMin ?: 0.0) * livePrice)
                             val minUnitText = if ((krakenPairSpec?.orderMin ?: 0.0) > 0.0) {
@@ -305,6 +348,42 @@ fun BuyOrderPopupDialog(
                             .fillMaxWidth()
                             .testTag("buy_popup_limit_price_input")
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Snap:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                        listOf(
+                            Triple("BID", bidPx, EmeraldGreen),
+                            Triple("MID", midPx, SeafoamCyan),
+                            Triple("ASK", askPx, HoneyAmber)
+                        ).forEach { (snapLabel, snapPrice, snapColor) ->
+                            val decimals = if (snapPrice < 1.0) 4 else 2
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(OceanBgCardAlt)
+                                    .border(1.dp, snapColor.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        limitPriceInput = "%.${decimals}f".format(Locale.US, snapPrice)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("buy_popup_snap_${snapLabel.lowercase()}")
+                            ) {
+                                Text(
+                                    text = "$snapLabel ${FormatUtils.formatPriceUsd(snapPrice)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = snapColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // 2. Trade Sizing Mode (Dollars vs Shares/Coins) & Quick Presets
@@ -434,12 +513,42 @@ fun BuyOrderPopupDialog(
                     }
                 }
 
-                Text(
-                    text = "Est. Order: $${"%.2f".format(Locale.US, effectiveUsd)} ≈ ${FormatUtils.formatUnits(effectiveUnits)} $cleanSym",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EmeraldGreen,
-                    fontWeight = FontWeight.Bold
-                )
+                val estFeeRate = feePercent.coerceAtLeast(0.0) / 100.0
+                val halfSpreadRate = spreadBps / 20_000.0
+                val estFeeUsd = effectiveUsd * estFeeRate
+                val estHalfSpreadUsd = if (orderType == "LIMIT") 0.0 else effectiveUsd * halfSpreadRate
+                val estFrictionUsd = estFeeUsd + estHalfSpreadUsd
+                val refFillPx = if (orderType == "LIMIT") {
+                    limitPriceInput.toDoubleOrNull()?.takeIf { it > 0.0 } ?: midPx
+                } else {
+                    askPx
+                }
+                val breakEvenPx = refFillPx * (1.0 + estFeeRate + if (orderType == "LIMIT") 0.0 else halfSpreadRate)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = OceanBgCardAlt,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, EmeraldGreen.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                        .testTag("buy_popup_net_fill_preview")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Est. Net Fill: $${"%.2f".format(Locale.US, effectiveUsd)} ≈ ${FormatUtils.formatUnits(effectiveUnits)} $cleanSym",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Est. Friction (Fee + Slippage): -$${"%.2f".format(Locale.US, estFrictionUsd)} • Break-Even: ${FormatUtils.formatPriceUsd(breakEvenPx)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextSecondary
+                        )
+                    }
+                }
 
                 // 3. Trade Strategy Horizon (Quick Sell vs Swing vs Long Hold)
                 Text(

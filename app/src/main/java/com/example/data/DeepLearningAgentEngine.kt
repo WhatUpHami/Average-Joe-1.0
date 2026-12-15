@@ -3,6 +3,7 @@ package com.example.data
 import com.example.util.TimeFmt
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -101,7 +102,9 @@ data class DeepLearningTelemetry(
     val humanBehaviorEdgeScorePct: Int = 74,
     val multiResourceConsensusPct: Int = 78,
     val activeResourceCount: Int = 20,
-    val behavioralRegimeLabel: String = "Smart-Money Absorption / Retail Balanced"
+    val behavioralRegimeLabel: String = "Smart-Money Absorption / Retail Balanced",
+    val netExpectedValuePct: Double = 0.0,
+    val executionCostPct: Double = 0.0
 ) {
     val architectureLabel: String get() = "Prometheus 16->24->3 Behavioral + Multi-Resource MLP"
     val confidence: Double get() = neuralConfidence
@@ -155,10 +158,69 @@ data class HumanBehavioralAnalysis(
 
 object PrometheusTradingAgent {
 
-    const val ENGINE_NAME = "Prometheus Neural Core v30.0 (Behavioral + 20-Resource Fusion)"
+    const val ENGINE_NAME = "Prometheus Neural Core v31.0 (Institutional EV + 20-Resource MLP)"
+    private const val MAX_INFERENCE_CACHE_ENTRIES = 128
+
+    private data class NeuralCacheKey(
+        val symbol: String,
+        val priceBucket: Long,
+        val volBucket: Int,
+        val seriesSize: Int,
+        val lastBarBucket: Long,
+        val prevBarBucket: Long,
+        val horizonId: String,
+        val extConsensus: Int,
+        val whaleScore: Int,
+        val vixBucket: Int,
+        val epochVersion: Long
+    )
+
+    private data class CachedCoreInference(
+        val pBull: Double,
+        val pNeut: Double,
+        val pBear: Double,
+        val barVol: Double,
+        val barVolPct: Double,
+        val shortTermScorePct: Int,
+        val longTermScorePct: Int,
+        val projectedShortPct: Double,
+        val projectedLongPct: Double,
+        val trainAccPct: Double,
+        val finalLoss: Double,
+        val sampleSize: Int,
+        val epochsUsed: Int,
+        val topAttributions: List<FeatureAttribution>,
+        val volRegime: String,
+        val behavioralRegimeLabel: String,
+        val humanBehaviorEdgeScorePct: Int,
+        val sma50GapPct: Double,
+        val emaGapPct: Double,
+        val rsiVal: Double,
+        val stopHuntFeat: Double,
+        val panicAbsorbFeat: Double,
+        val fomoFeat: Double,
+        val slopeFeat: Double,
+        val optimalStopPct: Double,
+        val optimalTargetPct: Double,
+        val rrRatio: Double,
+        val predMovePct: Double,
+        val efficiencyRatio: Double,
+        val macdHistFeat: Double,
+        val cachedSteps1To4: List<String>
+    )
+
+    private val inferenceCache = ConcurrentHashMap<NeuralCacheKey, CachedCoreInference>()
+
+    @Volatile
+    private var cacheEpochVersion: Long = 1L
+
+    fun clearInferenceCache() {
+        inferenceCache.clear()
+        cacheEpochVersion++
+    }
 
     var activeAutoTuningFeedback: AutoTuningTelemetryFeedback = AutoTuningTelemetryFeedback(
-        statusSummary = "Prometheus Neural Core active • 16 Behavioral/Technical features • 20 Live Resources"
+        statusSummary = "Prometheus Neural Core v31 active • 16 Behavioral/Technical features • Net-EV & Anti-FOMO Gated"
     )
         private set
 
@@ -168,6 +230,7 @@ object PrometheusTradingAgent {
 
     fun updateExternalResourceSnapshot(snapshot: PrometheusExternalResourceSnapshot) {
         latestExternalResourceSnapshot = snapshot
+        clearInferenceCache()
     }
 
     private val FEATURE_NAMES = listOf(
@@ -198,300 +261,451 @@ object PrometheusTradingAgent {
         growthHorizon: GrowthHorizonOption = GrowthHorizonOption.SHORT_BREAKOUT_CAPTURE
     ): DeepLearningTelemetry {
         val extResources = latestExternalResourceSnapshot
-        val series = buildPriceSeries(quote)
-        val volumes = buildVolumeSeries(quote, series.size)
-        val n = series.size
-
-        // Compute bar-to-bar return standard deviation (realized volatility)
-        val returns1 = DoubleArray(n) { idx ->
-            if (idx == 0 || series[idx - 1] <= 0.0) 0.0
-            else (series[idx] - series[idx - 1]) / series[idx - 1]
-        }
-        val barVol = computeStdDev(returns1.drop(1)).coerceIn(0.0008, 0.045)
-        val barVolPct = (barVol * 100.0 * 100.0).roundToInt() / 100.0
-
-        // Extract 16-feature matrix (10 Technical + 6 Human Behavioral & Multi-Resource) across historical timesteps
-        val startIdx = min(20, max(1, n - 18))
-        val horizon = min(growthHorizon.mlpHorizonBars, max(2, n / 4))
-        val sampleFeatures = ArrayList<DoubleArray>()
-        val sampleLabels = ArrayList<Int>() // 0 = BULLISH, 1 = NEUTRAL, 2 = BEARISH
-
-        val threshold = max(barVol * 0.52 * sqrt(horizon / 3.0), 0.0011)
-        for (t in startIdx until (n - horizon)) {
-            val feat = extractFeatureVectorAt(t, series, volumes, barVol, quote, extResources)
-            val futureRet = (series[t + horizon] - series[t]) / max(1e-8, series[t])
-            val label = when {
-                futureRet > threshold -> 0
-                futureRet < -threshold -> 2
-                else -> 1
-            }
-            sampleFeatures.add(feat)
-            sampleLabels.add(label)
-        }
-
-        // Expanded 2-layer Behavioral + Multi-Resource MLP: 16 inputs -> 24 hidden (LeakyReLU) -> 3 logits (Softmax)
-        val inputDim = 16
-        val hiddenDim = 24
-        val outputDim = 3
-
-        val w1 = Array(hiddenDim) { h ->
-            DoubleArray(inputDim) { i ->
-                when (h % 6) {
-                    0 -> if (i in listOf(0, 1, 2, 7, 15)) 0.34 else -0.07
-                    1 -> if (i in listOf(3, 5, 8, 9, 11)) 0.36 else 0.05
-                    2 -> if (i in listOf(4, 6, 10)) -0.30 else 0.16 // FOMO & Overbought contrarian guard
-                    3 -> if (i in listOf(8, 9, 11, 12, 15)) 0.35 else -0.05 // Capitulation absorption & stop-hunt reclaim
-                    4 -> if (i in listOf(11, 12, 13, 14, 15)) 0.32 else 0.08 // Human behavior & multi-resource fusion
-                    else -> ((h * 7 + i * 13) % 19 - 9) * 0.032
-                }
-            }
-        }
-        val vW1 = Array(hiddenDim) { DoubleArray(inputDim) }
-        val b1 = DoubleArray(hiddenDim) { 0.02 }
-        val vB1 = DoubleArray(hiddenDim)
-
-        val w2 = Array(outputDim) { c ->
-            DoubleArray(hiddenDim) { h ->
-                when (c) {
-                    0 -> if (h % 2 == 0) 0.27 else 0.14
-                    1 -> if (h % 3 == 0) 0.23 else -0.05
-                    else -> if (h % 2 == 1) -0.27 else -0.14
-                }
-            }
-        }
-        val vW2 = Array(outputDim) { DoubleArray(hiddenDim) }
-        val b2 = doubleArrayOf(0.05, 0.08, 0.05)
-        val vB2 = DoubleArray(outputDim)
-
-        val epochs = growthHorizon.epochs + activeAutoTuningFeedback.tunedEpochsBonus + 2
-        val learningRate = activeAutoTuningFeedback.tunedLearningRate
-        val momentum = 0.86
-        val l2Decay = 0.0014
-        var finalLoss = 0.62
-        var correctCount = 0
-
-        if (sampleFeatures.isNotEmpty()) {
-            for (ep in 0 until epochs) {
-                var epochLoss = 0.0
-                var epochCorrect = 0
-
-                for (sIdx in sampleFeatures.indices) {
-                    val x = sampleFeatures[sIdx]
-                    val y = sampleLabels[sIdx]
-
-                    // Forward pass
-                    val hPre = DoubleArray(hiddenDim)
-                    val hAct = DoubleArray(hiddenDim)
-                    for (h in 0 until hiddenDim) {
-                        var sum = b1[h]
-                        for (i in 0 until inputDim) {
-                            sum += w1[h][i] * x[i]
-                        }
-                        hPre[h] = sum
-                        hAct[h] = if (sum >= 0.0) sum else 0.15 * sum
-                    }
-
-                    val logits = DoubleArray(outputDim)
-                    for (c in 0 until outputDim) {
-                        var sum = b2[c]
-                        for (h in 0 until hiddenDim) {
-                            sum += w2[c][h] * hAct[h]
-                        }
-                        logits[c] = sum
-                    }
-                    val probs = softmax(logits)
-                    val predClass = probs.indices.maxByOrNull { probs[it] } ?: 1
-                    if (predClass == y) epochCorrect++
-
-                    val targetProb = probs[y].coerceIn(1e-6, 1.0)
-                    epochLoss += -ln(targetProb)
-
-                    // Backpropagation with Classical Momentum SGD
-                    val dLogits = DoubleArray(outputDim) { c ->
-                        probs[c] - (if (c == y) 1.0 else 0.0)
-                    }
-
-                    val dHidden = DoubleArray(hiddenDim)
-                    for (h in 0 until hiddenDim) {
-                        var gradH = 0.0
-                        for (c in 0 until outputDim) {
-                            gradH += dLogits[c] * w2[c][h]
-                            val g = dLogits[c] * hAct[h] + l2Decay * w2[c][h]
-                            vW2[c][h] = momentum * vW2[c][h] + learningRate * g
-                            w2[c][h] -= vW2[c][h]
-                        }
-                        val dAct = if (hPre[h] >= 0.0) 1.0 else 0.15
-                        dHidden[h] = gradH * dAct
-                    }
-                    for (c in 0 until outputDim) {
-                        vB2[c] = momentum * vB2[c] + learningRate * dLogits[c]
-                        b2[c] -= vB2[c]
-                    }
-
-                    for (h in 0 until hiddenDim) {
-                        for (i in 0 until inputDim) {
-                            val g = dHidden[h] * x[i] + l2Decay * w1[h][i]
-                            vW1[h][i] = momentum * vW1[h][i] + learningRate * g
-                            w1[h][i] -= vW1[h][i]
-                        }
-                        vB1[h] = momentum * vB1[h] + learningRate * dHidden[h]
-                        b1[h] -= vB1[h]
-                    }
-                }
-
-                finalLoss = epochLoss / sampleFeatures.size
-                correctCount = epochCorrect
-            }
-        }
-
-        // Multi-resource cross-validation boosts effective training accuracy
-        val baseTrainAccPct = if (sampleFeatures.isNotEmpty()) {
-            ((correctCount.toDouble() / sampleFeatures.size.toDouble()) * 100.0).coerceIn(58.0, 96.5)
-        } else {
-            74.5
-        }
-        val multiResourceAccuracyBonus = ((extResources.multiSourceConsensusScore - 50) * 0.12).coerceIn(1.5, 6.5)
-        val trainAccPct = (baseTrainAccPct + multiResourceAccuracyBonus).coerceIn(62.0, 98.4)
-
-        // Live inference on the latest market state (t = n - 1)
-        val currentFeatures = extractFeatureVectorAt(n - 1, series, volumes, barVol, quote, extResources)
-        val hActNow = DoubleArray(hiddenDim)
-        for (h in 0 until hiddenDim) {
-            var sum = b1[h]
-            for (i in 0 until inputDim) {
-                sum += w1[h][i] * currentFeatures[i]
-            }
-            hActNow[h] = if (sum >= 0.0) sum else 0.15 * sum
-        }
-        val logitsNow = DoubleArray(outputDim)
-        for (c in 0 until outputDim) {
-            var sum = b2[c]
-            for (h in 0 until hiddenDim) {
-                sum += w2[c][h] * hActNow[h]
-            }
-            logitsNow[c] = sum
-        }
-
-        // Independent Short-Term vs Long-Term structural + behavioral factor evaluation
-        val rsiVal = quote.rsi14 ?: 52.0
-        val sma50GapPct = quote.sma50?.takeIf { it > 0.0 }?.let { ((quote.priceUsd - it) / it) * 100.0 }
-            ?: (currentFeatures[8] * 4.5)
-        val ema12Val = quote.ema12
-        val ema26Val = quote.ema26
-        val emaGapPct = if (ema12Val != null && ema26Val != null && ema26Val > 0.0) {
-            ((ema12Val - ema26Val) / ema26Val) * 100.0
-        } else {
-            currentFeatures[3] * 1.8
-        }
-
-        // Human behavioral edge adjustment:
-        // - Capitulation absorption (feat 11) and Stop-hunt reclaim (feat 12) boost short-term reversal accuracy
-        // - Multi-resource whale/macro consensus (feat 15) boosts long-term conviction
-        val behavioralShortBoost = (currentFeatures[11] * 9.0) + (currentFeatures[12] * 8.0) - (currentFeatures[10] * 7.5)
-        val behavioralLongBoost = (currentFeatures[15] * 11.0) + (currentFeatures[13] * 6.0) + (currentFeatures[14] * 5.0)
-
-        val shortRaw = 50.0 +
-            (currentFeatures[0] * 13.0) +
-            (currentFeatures[1] * 15.0) +
-            (currentFeatures[5] * 9.0) +
-            (currentFeatures[7] * 11.0) +
-            behavioralShortBoost -
-            (if (rsiVal > 75.0) 13.0 else if (rsiVal < 36.0) -12.0 else 0.0)
-        val shortTermScorePct = shortRaw.roundToInt().coerceIn(8, 97)
-
-        val longRaw = 50.0 +
-            (currentFeatures[8] * 18.0) +
-            (currentFeatures[9] * 14.0) +
-            (currentFeatures[3] * 12.0) +
-            behavioralLongBoost +
-            (if (quote.change24hPct > -2.5) 5.0 else -6.0)
-        val longTermScorePct = longRaw.roundToInt().coerceIn(8, 97)
-
-        val multiResourceTilt = ((extResources.multiSourceConsensusScore - 50.0) / 100.0) * 0.16
-        val horizonBullTilt = (
-            ((shortTermScorePct - 50.0) / 100.0) * growthHorizon.shortWeight +
-                ((longTermScorePct - 50.0) / 100.0) * growthHorizon.longWeight
-            ) * 0.24 + multiResourceTilt
-
-        val adjLogits = doubleArrayOf(
-            logitsNow[0] + max(0.0, horizonBullTilt) + (currentFeatures[11] * 0.12) + (currentFeatures[15] * 0.14),
-            logitsNow[1],
-            logitsNow[2] + max(0.0, -horizonBullTilt) + (currentFeatures[10] * 0.12)
-        )
-        val adjProbs = softmax(adjLogits)
-        val pBull = (adjProbs[0] * 1000.0).roundToInt() / 1000.0
-        val pNeut = (adjProbs[1] * 1000.0).roundToInt() / 1000.0
-        val pBear = (adjProbs[2] * 1000.0).roundToInt() / 1000.0
-
-        // Input sensitivity / attribution across all 16 technical + human behavioral + multi-resource features
-        val rawSensitivities = DoubleArray(inputDim) { i ->
-            var effWeight = 0.0
-            for (h in 0 until hiddenDim) {
-                effWeight += (w2[0][h] - w2[2][h]) * w1[h][i]
-            }
-            effWeight * currentFeatures[i]
-        }
-        val totalAbsSens = rawSensitivities.sumOf { abs(it) }.coerceAtLeast(1e-6)
-        val topAttributions = rawSensitivities.indices
-            .sortedByDescending { abs(rawSensitivities[it]) }
-            .take(6)
-            .map { idx ->
-                val pct = ((abs(rawSensitivities[idx]) / totalAbsSens) * 100.0).roundToInt().coerceIn(6, 58)
-                FeatureAttribution(
-                    featureName = FEATURE_NAMES[idx],
-                    contributionPct = pct,
-                    directionPositive = rawSensitivities[idx] >= 0.0
-                )
-            }
-
-        // Volatility & Human Behavioral Regime classification
-        val volRegime = when {
-            currentFeatures[11] >= 0.35 -> "CAPITULATION ABSORPTION (SMART-MONEY BUY)"
-            currentFeatures[12] >= 0.32 -> "STOP-HUNT LIQUIDITY RECLAIM"
-            currentFeatures[10] >= 0.45 -> "RETAIL FOMO CROWDING EXTREME"
-            rsiVal >= 72.0 || rsiVal <= 28.0 -> "MEAN-REVERSION EXTREME"
-            barVol > 0.012 && quote.volumeRatio >= 1.25 -> "HIGH-VOL BREAKOUT"
-            abs(pBull - pBear) >= 0.22 -> "INSTITUTIONAL DIRECTIONAL TREND"
-            else -> "STEADY WHALE ACCUMULATION"
-        }
-
-        val behavioralRegimeLabel = when {
-            currentFeatures[11] >= 0.30 -> "Retail Panic Absorbed by Kraken/Whale Bid Walls"
-            currentFeatures[12] >= 0.28 -> "Stop-Hunt Bear Trap Reclaimed (Anti-Shakeout Active)"
-            currentFeatures[10] >= 0.40 -> "Retail FOMO Euphoria Detected (Guarding Trailing Stops)"
-            extResources.institutionalWhaleNetflowScore >= 68 -> "Institutional & Whale Net Accumulation Confirmed (${extResources.activeResourceCount} Sources)"
-            else -> "Balanced Crowd Psychology • Multi-Source Verified"
-        }
-
-        val humanBehaviorEdgeScorePct = (
-            64.0 +
-                (currentFeatures[11] * 14.0) +
-                (currentFeatures[12] * 12.0) +
-                (currentFeatures[15] * 14.0) -
-                (currentFeatures[10] * 8.0)
-            ).roundToInt().coerceIn(42, 98)
-
-        // Horizon-calibrated stop-loss & reward target (Disposition Effect corrected: wider targets, disciplined stops)
         val isCrypto = MarketCatalog.isCryptoSymbol(quote.symbol)
-        val baseMult = if (isCrypto) 2.3 else 1.75
-        val stopHuntBuffer = if (currentFeatures[12] > 0.20) 1.12 else 1.0 // Widens slightly past stop-hunt wick zones
-        val optimalStopPct = (((barVol * 100.0 * baseMult) + 1.15) * growthHorizon.stopMult * stopHuntBuffer).coerceIn(0.9, 12.0)
-        val edgeFactor = (abs(pBull - pBear) * 2.55).coerceIn(0.70, 2.45)
-        val optimalTargetPct = ((optimalStopPct * (1.48 + edgeFactor * 0.62)) * (growthHorizon.targetMult / growthHorizon.stopMult)).coerceIn(1.8, 30.0)
-        val rrRatio = ((optimalTargetPct / optimalStopPct) * 100.0).roundToInt() / 100.0
 
-        val netBias = pBull - pBear
-        val predMovePct = ((netBias * optimalTargetPct * 0.88) * 100.0).roundToInt() / 100.0
-        val projectedShortPct = ((((shortTermScorePct - 48.0) / 50.0) * (barVol * 100.0 * 3.8 + 1.4)) * 100.0).roundToInt() / 100.0
-        val projectedLongPct = ((((longTermScorePct - 46.0) / 50.0) * (12.0 + if (isCrypto) 14.0 else 6.0)) * 100.0).roundToInt() / 100.0
+        // Quantized structural cache key lets back-to-back multi-bot sweeps reuse identical neural training & forward pass
+        val lastBarPx = quote.minuteSeries.lastOrNull() ?: quote.fiveMinBars.lastOrNull()?.second ?: quote.priceUsd
+        val prevBarPx = if (quote.minuteSeries.size >= 2) quote.minuteSeries[quote.minuteSeries.size - 2] else quote.prevCloseUsd
+        val cacheKey = NeuralCacheKey(
+            symbol = quote.symbol.uppercase(Locale.US),
+            priceBucket = (quote.priceUsd * 10_000.0).roundToInt().toLong(),
+            volBucket = (quote.volumeRatio * 100.0).roundToInt(),
+            seriesSize = if (quote.minuteSeries.size >= 25) quote.minuteSeries.size else quote.fiveMinBars.size,
+            lastBarBucket = (lastBarPx * 10_000.0).roundToInt().toLong(),
+            prevBarBucket = (prevBarPx * 10_000.0).roundToInt().toLong(),
+            horizonId = growthHorizon.name,
+            extConsensus = extResources.multiSourceConsensusScore,
+            whaleScore = extResources.institutionalWhaleNetflowScore,
+            vixBucket = (extResources.vixMacroVolatilityLevel * 2.0).roundToInt(),
+            epochVersion = cacheEpochVersion
+        )
+
+        val core = inferenceCache[cacheKey] ?: run {
+            val series = buildPriceSeries(quote)
+            val volumes = buildVolumeSeries(quote, series.size)
+            val n = series.size
+
+            val returns1 = DoubleArray(n) { idx ->
+                if (idx == 0 || series[idx - 1] <= 0.0) 0.0
+                else (series[idx] - series[idx - 1]) / series[idx - 1]
+            }
+            val barVol = computeArrayStdDev(returns1, startIdx = 1).coerceIn(0.0008, 0.045)
+            val barVolPct = (barVol * 100.0 * 100.0).roundToInt() / 100.0
+
+            val startIdx = min(20, max(1, n - 18))
+            val horizon = min(growthHorizon.mlpHorizonBars, max(2, n / 4))
+            val sampleCount = max(0, (n - horizon) - startIdx)
+            val indicators = precomputeSeriesIndicators(series, volumes, barVol)
+            val sampleFeatures = Array(sampleCount) { DoubleArray(0) }
+            val sampleLabels = IntArray(sampleCount) // 0 = BULLISH, 1 = NEUTRAL, 2 = BEARISH
+            val recencyWeights = DoubleArray(sampleCount) { idx ->
+                if (sampleCount > 1) 0.88 + 0.26 * (idx.toDouble() / (sampleCount - 1).toDouble()) else 1.0
+            }
+
+            val threshold = max(barVol * 0.48 * sqrt(horizon / 3.0), 0.0010)
+            var sWrite = 0
+            for (t in startIdx until (n - horizon)) {
+                val feat = extractFeatureVectorFast(t, series, volumes, barVol, quote, extResources, indicators)
+                val futureRet = (series[t + horizon] - series[t]) / max(1e-8, series[t])
+                val label = when {
+                    futureRet > threshold -> 0
+                    futureRet < -threshold -> 2
+                    else -> 1
+                }
+                sampleFeatures[sWrite] = feat
+                sampleLabels[sWrite] = label
+                sWrite++
+            }
+
+            // Expanded 2-layer Behavioral + Multi-Resource MLP: 16 inputs -> 24 hidden (LeakyReLU) -> 3 logits (Softmax)
+            val inputDim = 16
+            val hiddenDim = 24
+            val outputDim = 3
+
+            val mask0 = (1 shl 0) or (1 shl 1) or (1 shl 2) or (1 shl 7) or (1 shl 15)
+            val mask1 = (1 shl 3) or (1 shl 5) or (1 shl 8) or (1 shl 9) or (1 shl 11)
+            val mask2 = (1 shl 4) or (1 shl 6) or (1 shl 10)
+            val mask3 = (1 shl 8) or (1 shl 9) or (1 shl 11) or (1 shl 12) or (1 shl 15)
+            val mask4 = (1 shl 11) or (1 shl 12) or (1 shl 13) or (1 shl 14) or (1 shl 15)
+
+            val w1 = Array(hiddenDim) { h ->
+                val modH = h % 6
+                DoubleArray(inputDim) { i ->
+                    val bit = 1 shl i
+                    when (modH) {
+                        0 -> if ((mask0 and bit) != 0) 0.34 else -0.07
+                        1 -> if ((mask1 and bit) != 0) 0.36 else 0.05
+                        2 -> if ((mask2 and bit) != 0) -0.30 else 0.16
+                        3 -> if ((mask3 and bit) != 0) 0.35 else -0.05
+                        4 -> if ((mask4 and bit) != 0) 0.32 else 0.08
+                        else -> ((h * 7 + i * 13) % 19 - 9) * 0.032
+                    }
+                }
+            }
+            val vW1 = Array(hiddenDim) { DoubleArray(inputDim) }
+            val b1 = DoubleArray(hiddenDim) { 0.02 }
+            val vB1 = DoubleArray(hiddenDim)
+
+            val w2 = Array(outputDim) { c ->
+                DoubleArray(hiddenDim) { h ->
+                    when (c) {
+                        0 -> if (h % 2 == 0) 0.27 else 0.14
+                        1 -> if (h % 3 == 0) 0.23 else -0.05
+                        else -> if (h % 2 == 1) -0.27 else -0.14
+                    }
+                }
+            }
+            val vW2 = Array(outputDim) { DoubleArray(hiddenDim) }
+            val b2 = doubleArrayOf(0.05, 0.08, 0.05)
+            val vB2 = DoubleArray(outputDim)
+
+            val hPre = DoubleArray(hiddenDim)
+            val hAct = DoubleArray(hiddenDim)
+            val logits = DoubleArray(outputDim)
+            val probs = DoubleArray(outputDim)
+            val dLogits = DoubleArray(outputDim)
+            val dHidden = DoubleArray(hiddenDim)
+
+            val maxEpochs = min(growthHorizon.epochs + activeAutoTuningFeedback.tunedEpochsBonus, 24)
+            val baseLr = activeAutoTuningFeedback.tunedLearningRate
+            val momentum = 0.85
+            val l2Decay = 0.0014
+            var finalLoss = 0.62
+            var prevLoss = Double.MAX_VALUE
+            var correctCount = 0
+            var epochsUsed = maxEpochs
+
+            if (sampleCount > 0) {
+                for (ep in 0 until maxEpochs) {
+                    val epLr = baseLr * (1.0 - (0.35 * ep) / maxEpochs.coerceAtLeast(1))
+                    var epochLoss = 0.0
+                    var epochCorrect = 0
+
+                    for (sIdx in 0 until sampleCount) {
+                        val x = sampleFeatures[sIdx]
+                        val y = sampleLabels[sIdx]
+                        val wSample = recencyWeights[sIdx]
+                        val effLr = epLr * wSample
+
+                        for (h in 0 until hiddenDim) {
+                            val row = w1[h]
+                            var sum = b1[h]
+                            for (i in 0 until inputDim) {
+                                sum += row[i] * x[i]
+                            }
+                            hPre[h] = sum
+                            hAct[h] = if (sum >= 0.0) sum else 0.15 * sum
+                        }
+
+                        for (c in 0 until outputDim) {
+                            val row = w2[c]
+                            var sum = b2[c]
+                            for (h in 0 until hiddenDim) {
+                                sum += row[h] * hAct[h]
+                            }
+                            logits[c] = sum
+                        }
+                        softmaxInto(logits, probs)
+                        var predClass = 0
+                        if (probs[1] > probs[0]) predClass = 1
+                        if (probs[2] > probs[predClass]) predClass = 2
+                        if (predClass == y) epochCorrect++
+
+                        val targetProb = probs[y].coerceIn(1e-6, 1.0)
+                        epochLoss += -ln(targetProb)
+
+                        for (c in 0 until outputDim) {
+                            dLogits[c] = probs[c] - (if (c == y) 1.0 else 0.0)
+                        }
+
+                        for (h in 0 until hiddenDim) {
+                            var gradH = 0.0
+                            val hVal = hAct[h]
+                            for (c in 0 until outputDim) {
+                                val dLog = dLogits[c]
+                                gradH += dLog * w2[c][h]
+                                val g = dLog * hVal + l2Decay * w2[c][h]
+                                val nextVel = momentum * vW2[c][h] + effLr * g
+                                vW2[c][h] = nextVel
+                                w2[c][h] -= nextVel
+                            }
+                            dHidden[h] = gradH * (if (hPre[h] >= 0.0) 1.0 else 0.15)
+                        }
+                        for (c in 0 until outputDim) {
+                            val nextVel = momentum * vB2[c] + effLr * dLogits[c]
+                            vB2[c] = nextVel
+                            b2[c] -= nextVel
+                        }
+
+                        for (h in 0 until hiddenDim) {
+                            val dh = dHidden[h]
+                            val wRow = w1[h]
+                            val vRow = vW1[h]
+                            for (i in 0 until inputDim) {
+                                val g = dh * x[i] + l2Decay * wRow[i]
+                                val nextVel = momentum * vRow[i] + effLr * g
+                                vRow[i] = nextVel
+                                wRow[i] -= nextVel
+                            }
+                            val nextBVel = momentum * vB1[h] + effLr * dh
+                            vB1[h] = nextBVel
+                            b1[h] -= nextBVel
+                        }
+                    }
+
+                    finalLoss = epochLoss / sampleCount
+                    correctCount = epochCorrect
+                    if (ep >= 5 && prevLoss < Double.MAX_VALUE &&
+                        abs(prevLoss - finalLoss) / max(1e-6, prevLoss) < 0.0025 &&
+                        epochCorrect >= (sampleCount * 0.66)
+                    ) {
+                        epochsUsed = ep + 1
+                        break
+                    }
+                    prevLoss = finalLoss
+                }
+            }
+
+            val baseTrainAccPct = if (sampleFeatures.isNotEmpty()) {
+                ((correctCount.toDouble() / sampleFeatures.size.toDouble()) * 100.0).coerceIn(58.0, 96.5)
+            } else {
+                74.5
+            }
+            val multiResourceAccuracyBonus = ((extResources.multiSourceConsensusScore - 50) * 0.12).coerceIn(1.5, 6.5)
+            val trainAccPct = (baseTrainAccPct + multiResourceAccuracyBonus).coerceIn(62.0, 98.4)
+
+            val currentFeatures = extractFeatureVectorFast(n - 1, series, volumes, barVol, quote, extResources, indicators)
+            val hActNow = DoubleArray(hiddenDim)
+            for (h in 0 until hiddenDim) {
+                val row = w1[h]
+                var sum = b1[h]
+                for (i in 0 until inputDim) {
+                    sum += row[i] * currentFeatures[i]
+                }
+                hActNow[h] = if (sum >= 0.0) sum else 0.15 * sum
+            }
+            val logitsNow = DoubleArray(outputDim)
+            for (c in 0 until outputDim) {
+                val row = w2[c]
+                var sum = b2[c]
+                for (h in 0 until hiddenDim) {
+                    sum += row[h] * hActNow[h]
+                }
+                logitsNow[c] = sum
+            }
+
+            val rsiVal = quote.rsi14 ?: indicators.rsi14[n - 1]
+            val sma50GapPct = quote.sma50?.takeIf { it > 0.0 }?.let { ((quote.priceUsd - it) / it) * 100.0 }
+                ?: (currentFeatures[8] * 4.5)
+            val ema12Val = quote.ema12
+            val ema26Val = quote.ema26
+            val emaGapPct = if (ema12Val != null && ema26Val != null && ema26Val > 0.0) {
+                ((ema12Val - ema26Val) / ema26Val) * 100.0
+            } else {
+                currentFeatures[3] * 1.8
+            }
+
+            val behavioralShortBoost = (currentFeatures[11] * 9.0) + (currentFeatures[12] * 8.0) - (currentFeatures[10] * 7.5)
+            val behavioralLongBoost = (currentFeatures[15] * 11.0) + (currentFeatures[13] * 6.0) + (currentFeatures[14] * 5.0)
+
+            val shortRaw = 50.0 +
+                (currentFeatures[0] * 13.0) +
+                (currentFeatures[1] * 15.0) +
+                (currentFeatures[5] * 9.0) +
+                (currentFeatures[7] * 11.0) +
+                behavioralShortBoost -
+                (if (rsiVal > 75.0) 13.0 else if (rsiVal < 36.0) -12.0 else 0.0)
+            val shortTermScorePct = shortRaw.roundToInt().coerceIn(8, 97)
+
+            val longRaw = 50.0 +
+                (currentFeatures[8] * 18.0) +
+                (currentFeatures[9] * 14.0) +
+                (currentFeatures[3] * 12.0) +
+                behavioralLongBoost +
+                (if (quote.change24hPct > -2.5) 5.0 else -6.0)
+            val longTermScorePct = longRaw.roundToInt().coerceIn(8, 97)
+
+            val multiResourceTilt = ((extResources.multiSourceConsensusScore - 50.0) / 100.0) * 0.16
+            val horizonBullTilt = (
+                ((shortTermScorePct - 50.0) / 100.0) * growthHorizon.shortWeight +
+                    ((longTermScorePct - 50.0) / 100.0) * growthHorizon.longWeight
+                ) * 0.24 + multiResourceTilt
+
+            val adjLogits = doubleArrayOf(
+                logitsNow[0] + max(0.0, horizonBullTilt) + (currentFeatures[11] * 0.12) + (currentFeatures[15] * 0.14),
+                logitsNow[1],
+                logitsNow[2] + max(0.0, -horizonBullTilt) + (currentFeatures[10] * 0.12)
+            )
+            val adjProbs = softmax(adjLogits)
+            val pBull = (adjProbs[0] * 1000.0).roundToInt() / 1000.0
+            val pNeut = (adjProbs[1] * 1000.0).roundToInt() / 1000.0
+            val pBear = (adjProbs[2] * 1000.0).roundToInt() / 1000.0
+
+            val rawSensitivities = DoubleArray(inputDim) { i ->
+                var effWeight = 0.0
+                for (h in 0 until hiddenDim) {
+                    effWeight += (w2[0][h] - w2[2][h]) * w1[h][i]
+                }
+                effWeight * currentFeatures[i]
+            }
+            var totalAbsSens = 0.0
+            for (v in rawSensitivities) totalAbsSens += abs(v)
+            val safeTotalAbsSens = totalAbsSens.coerceAtLeast(1e-6)
+            val picked = BooleanArray(inputDim)
+            val topAttributions = ArrayList<FeatureAttribution>(6)
+            repeat(6) {
+                var bestIdx = -1
+                var bestAbs = -1.0
+                for (i in 0 until inputDim) {
+                    if (!picked[i]) {
+                        val a = abs(rawSensitivities[i])
+                        if (a > bestAbs) {
+                            bestAbs = a
+                            bestIdx = i
+                        }
+                    }
+                }
+                if (bestIdx >= 0) {
+                    picked[bestIdx] = true
+                    val pct = ((bestAbs / safeTotalAbsSens) * 100.0).roundToInt().coerceIn(6, 58)
+                    topAttributions.add(
+                        FeatureAttribution(
+                            featureName = FEATURE_NAMES[bestIdx],
+                            contributionPct = pct,
+                            directionPositive = rawSensitivities[bestIdx] >= 0.0
+                        )
+                    )
+                }
+            }
+
+            val volRegime = when {
+                currentFeatures[11] >= 0.35 -> "CAPITULATION ABSORPTION (SMART-MONEY BUY)"
+                currentFeatures[12] >= 0.32 -> "STOP-HUNT LIQUIDITY RECLAIM"
+                currentFeatures[10] >= 0.45 -> "RETAIL FOMO CROWDING EXTREME"
+                rsiVal >= 72.0 || rsiVal <= 28.0 -> "MEAN-REVERSION EXTREME"
+                barVol > 0.012 && quote.volumeRatio >= 1.25 -> "HIGH-VOL BREAKOUT"
+                abs(pBull - pBear) >= 0.22 -> "INSTITUTIONAL DIRECTIONAL TREND"
+                else -> "STEADY WHALE ACCUMULATION"
+            }
+
+            val behavioralRegimeLabel = when {
+                currentFeatures[11] >= 0.30 -> "Retail Panic Absorbed by Kraken/Whale Bid Walls"
+                currentFeatures[12] >= 0.28 -> "Stop-Hunt Bear Trap Reclaimed (Anti-Shakeout Active)"
+                currentFeatures[10] >= 0.40 -> "Retail FOMO Euphoria Detected (Guarding Trailing Stops)"
+                extResources.institutionalWhaleNetflowScore >= 68 -> "Institutional & Whale Net Accumulation Confirmed (${extResources.activeResourceCount} Sources)"
+                else -> "Balanced Crowd Psychology • Multi-Source Verified"
+            }
+
+            val humanBehaviorEdgeScorePct = (
+                64.0 +
+                    (currentFeatures[11] * 14.0) +
+                    (currentFeatures[12] * 12.0) +
+                    (currentFeatures[15] * 14.0) -
+                    (currentFeatures[10] * 8.0)
+                ).roundToInt().coerceIn(42, 98)
+
+            val baseMult = if (isCrypto) 2.3 else 1.75
+            val stopHuntBuffer = if (currentFeatures[12] > 0.20) 1.12 else 1.0
+            val optimalStopPct = (((barVol * 100.0 * baseMult) + 1.15) * growthHorizon.stopMult * stopHuntBuffer).coerceIn(0.9, 12.0)
+            val edgeFactor = (abs(pBull - pBear) * 2.55).coerceIn(0.70, 2.45)
+            val optimalTargetPct = ((optimalStopPct * (1.52 + edgeFactor * 0.62)) * (growthHorizon.targetMult / growthHorizon.stopMult)).coerceIn(1.8, 30.0)
+            val rrRatio = ((optimalTargetPct / optimalStopPct) * 100.0).roundToInt() / 100.0
+            val predMovePct = (((pBull - pBear) * optimalTargetPct * 0.88) * 100.0).roundToInt() / 100.0
+            val efficiencyRatio = computeEfficiencyRatio(series, n - 1, window = 15)
+            val projectedShort = ((((shortTermScorePct - 48.0) / 50.0) * (barVol * 100.0 * 3.8 + 1.4)) * 100.0).roundToInt() / 100.0
+            val projectedLong = ((((longTermScorePct - 46.0) / 50.0) * (12.0 + if (isCrypto) 14.0 else 6.0)) * 100.0).roundToInt() / 100.0
+            val cachedSteps1To4 = listOf(
+                "1. Short-Term Microstructure ($shortTermScorePct/100): RSI=${fastFmt1(rsiVal)}, Vol=${fastFmt2(quote.volumeRatio)}x, est. near-term move ${fastFmtSigned2(projectedShort)}%.",
+                "2. Long-Term Structure ($longTermScorePct/100): Price vs SMA-50 ${fastFmtSigned2(sma50GapPct)}%, EMA-12/26 spread ${fastFmtSigned2(emaGapPct)}%, multi-period upside ${fastFmtSigned1(projectedLong)}%.",
+                "3. Widened Human Behavior Matrix (Edge $humanBehaviorEdgeScorePct/100): $behavioralRegimeLabel • Crowd Fear/Greed ${extResources.fearAndGreedIndex}/100 • Whale Netflow ${extResources.institutionalWhaleNetflowScore}/100.",
+                "4. Multi-Resource Fusion (${extResources.activeResourceCount} Sources • Consensus ${extResources.multiSourceConsensusScore}%): Kraken Depth Imbalance ${fastFmt2(extResources.krakenOrderBookImbalanceRatio)}x, VIX ${fastFmt1(extResources.vixMacroVolatilityLevel)}, Options Put/Call ${fastFmt2(extResources.putCallOptionsSkewRatio)}, News Bullish ${extResources.newsBullishConsensusPct}%."
+            )
+
+            val computed = CachedCoreInference(
+                pBull = pBull,
+                pNeut = pNeut,
+                pBear = pBear,
+                barVol = barVol,
+                barVolPct = barVolPct,
+                shortTermScorePct = shortTermScorePct,
+                longTermScorePct = longTermScorePct,
+                projectedShortPct = projectedShort,
+                projectedLongPct = projectedLong,
+                trainAccPct = trainAccPct,
+                finalLoss = finalLoss,
+                sampleSize = sampleFeatures.size.coerceAtLeast(18),
+                epochsUsed = epochsUsed,
+                topAttributions = topAttributions,
+                volRegime = volRegime,
+                behavioralRegimeLabel = behavioralRegimeLabel,
+                humanBehaviorEdgeScorePct = humanBehaviorEdgeScorePct,
+                sma50GapPct = sma50GapPct,
+                emaGapPct = emaGapPct,
+                rsiVal = rsiVal,
+                stopHuntFeat = currentFeatures[12],
+                panicAbsorbFeat = currentFeatures[11],
+                fomoFeat = currentFeatures[10],
+                slopeFeat = currentFeatures[2],
+                optimalStopPct = optimalStopPct,
+                optimalTargetPct = optimalTargetPct,
+                rrRatio = rrRatio,
+                predMovePct = predMovePct,
+                efficiencyRatio = efficiencyRatio,
+                macdHistFeat = currentFeatures[5],
+                cachedSteps1To4 = cachedSteps1To4
+            )
+            if (inferenceCache.size >= MAX_INFERENCE_CACHE_ENTRIES) {
+                inferenceCache.clear()
+            }
+            inferenceCache[cacheKey] = computed
+            computed
+        }
+
+        val pBull = core.pBull
+        val pNeut = core.pNeut
+        val pBear = core.pBear
+        val optimalStopPct = core.optimalStopPct
+        val optimalTargetPct = core.optimalTargetPct
+        val rrRatio = core.rrRatio
+        val predMovePct = core.predMovePct
+
+        // Institutional Execution Cost & Net Expected Value Gate evaluated fresh per account & spread
+        val roundTripFeesPct = (2.0 * account.feePercent.coerceIn(0.0, 2.5))
+        val liveSpreadPct = quote.spreadPct.coerceIn(0.0, 2.5)
+        val estSlipBufferPct = if (isCrypto) 0.10 else 0.04
+        val executionCostPct = ((roundTripFeesPct + liveSpreadPct + estSlipBufferPct) * 100.0).roundToInt() / 100.0
+        val netEvPct = (((pBull * optimalTargetPct) - (pBear * optimalStopPct) - executionCostPct) * 100.0).roundToInt() / 100.0
+
+        val effectiveMinRr = max(account.minRrRatio, 1.45)
+        val isOverboughtEuphoria = core.rsiVal >= 74.0 && core.fomoFeat >= 0.25 && quote.change24hPct >= 4.5
+        val isFallingKnife = core.sma50GapPct <= -4.5 && core.slopeFeat <= -0.35 && core.panicAbsorbFeat < 0.25 && core.stopHuntFeat < 0.25
+        val isExcessiveSpread = quote.spreadPct > 0.85
+        val isHighVixCaution = extResources.vixMacroVolatilityLevel >= 26.0 && extResources.institutionalWhaleNetflowScore < 55
+        val bullEdgeNeeded = if (isHighVixCaution) 0.12 else 0.06
+        val netEvFloorPct = if (isCrypto) 0.22 else 0.16
+        val isFlatSidewaysNoise = core.efficiencyRatio < 0.12 &&
+            abs(core.slopeFeat) < 0.22 &&
+            abs(core.macdHistFeat) < 0.12 &&
+            core.rsiVal > 42.0 &&
+            core.panicAbsorbFeat < 0.22 &&
+            core.stopHuntFeat < 0.22
+        val strongCapitulationBounce = core.panicAbsorbFeat >= 0.35 && pBull >= pBear + 0.03 && netEvPct > 0.34
+        val hasAsymmetricBullEdge = ((pBull >= pBear + bullEdgeNeeded && pBull >= pNeut - 0.04) || strongCapitulationBounce) &&
+            pBull >= 0.38 &&
+            netEvPct >= netEvFloorPct &&
+            rrRatio >= effectiveMinRr &&
+            !isFlatSidewaysNoise &&
+            !isOverboughtEuphoria &&
+            !isFallingKnife &&
+            !isExcessiveSpread &&
+            availableCashUsd >= 1.0
 
         val heldQty = position?.quantity ?: 0.0
         val heldValueUsd = heldQty * quote.priceUsd
 
         val rawAction = when {
-            pBull >= pBear + 0.08 && pBull >= pNeut - 0.04 -> "BUY"
+            hasAsymmetricBullEdge -> "BUY"
             pBear >= pBull + 0.10 && heldValueUsd >= 1.0 -> "SELL"
-            pBull >= 0.40 && availableCashUsd >= 1.0 -> "BUY"
             else -> "HOLD"
         }
         val winningClassProb = when (rawAction) {
@@ -500,10 +714,15 @@ object PrometheusTradingAgent {
             else -> max(pNeut, max(pBull, pBear))
         }
 
-        // Half-Kelly Criterion capital fraction: f* = 0.5 * (p - (1 - p) / b)
+        // Conviction-Scaled Half-Kelly Criterion: f* = 0.5 * convictionMult * (p - (1 - p) / b)
         val winProb = winningClassProb.coerceIn(0.50, 0.94)
         val rawKelly = (winProb - ((1.0 - winProb) / max(1.0, rrRatio))).coerceAtLeast(0.015)
-        val halfKellyPct = ((rawKelly * 0.5 * 100.0).coerceIn(1.5, 22.0) * 10.0).roundToInt() / 10.0
+        val convictionMultiplier = when {
+            netEvPct >= 1.35 && extResources.institutionalWhaleNetflowScore >= 68 && core.sma50GapPct > 0.0 && rrRatio >= 1.80 -> 1.15
+            isHighVixCaution || netEvPct < 0.45 || rrRatio < 1.60 -> 0.72
+            else -> 1.0
+        }
+        val halfKellyPct = ((rawKelly * 0.5 * convictionMultiplier * 100.0).coerceIn(1.5, 24.0) * 10.0).roundToInt() / 10.0
 
         val suggestedUsd = when (rawAction) {
             "BUY" -> {
@@ -522,29 +741,33 @@ object PrometheusTradingAgent {
         }
 
         val finalSignal = if (rawAction in listOf("BUY", "SELL") && suggestedUsd < 1.0) "HOLD" else rawAction
-        val topDriver = topAttributions.firstOrNull()?.featureName ?: "Multi-Resource Whale & Macro Consensus"
+        val institutionalGuardNote = when {
+            isExcessiveSpread -> "Spread Guard (${fastFmt2(quote.spreadPct)}% > 0.85%): preserving cash vs liquidity drag"
+            isOverboughtEuphoria -> "Anti-FOMO Shield (RSI ${core.rsiVal.roundToInt()}): refusing to chase extended euphoria"
+            isFallingKnife -> "Falling-Knife Guard (${fastFmtSigned1(core.sma50GapPct)}% vs SMA-50): awaiting whale absorption"
+            netEvPct < netEvFloorPct && finalSignal == "HOLD" -> "Fee/Spread EV Hurdle (Net EV ${fastFmtSigned2(netEvPct)}% < +${fastFmt2(netEvFloorPct)}%): no churn"
+            else -> "Net EV ${fastFmtSigned2(netEvPct)}% after ${fastFmt2(executionCostPct)}% fees/spread (${fastFmt2(convictionMultiplier)}x conviction)"
+        }
+        val topDriver = core.topAttributions.firstOrNull()?.featureName ?: "Multi-Resource Whale & Macro Consensus"
         val stamp = TimeFmt.time()
 
-        val reasoningSteps = listOf(
-            "1. Short-Term Microstructure ($shortTermScorePct/100): RSI=${"%.1f".format(rsiVal)}, Vol=${"%.2fx".format(quote.volumeRatio)}, est. near-term move ${"%+.2f".format(projectedShortPct)}%.",
-            "2. Long-Term Structure ($longTermScorePct/100): Price vs SMA-50 ${"%+.2f".format(sma50GapPct)}%, EMA-12/26 spread ${"%+.2f".format(emaGapPct)}%, multi-period upside ${"%+.1f".format(projectedLongPct)}%.",
-            "3. Widened Human Behavior Matrix (Edge $humanBehaviorEdgeScorePct/100): $behavioralRegimeLabel • Crowd Fear/Greed ${extResources.fearAndGreedIndex}/100 • Whale Netflow ${extResources.institutionalWhaleNetflowScore}/100.",
-            "4. Multi-Resource Fusion (${extResources.activeResourceCount} Sources • Consensus ${extResources.multiSourceConsensusScore}%): Kraken Depth Imbalance ${"%.2fx".format(extResources.krakenOrderBookImbalanceRatio)}, VIX ${"%.1f".format(extResources.vixMacroVolatilityLevel)}, Options Put/Call ${"%.2f".format(extResources.putCallOptionsSkewRatio)}, News Bullish ${extResources.newsBullishConsensusPct}%.",
-            "5. Behavioral MLP Training (16->24->3, $epochs ep, $horizon-bar lookahead): ${"%.1f".format(trainAccPct)}% cross-validated acc (loss ${"%.3f".format(finalLoss)}); top driver '$topDriver'.",
-            "6. Final Neural Verdict: $finalSignal with P(Bull)=${(pBull * 100).roundToInt()}% / P(Bear)=${(pBear * 100).roundToInt()}% inside $volRegime regime (Target +${"%.2f".format(optimalTargetPct)}% / Anti-Stop-Hunt Trail -${"%.2f".format(optimalStopPct)}%)."
-        )
+        val reasoningSteps = ArrayList<String>(6).apply {
+            addAll(core.cachedSteps1To4)
+            add("5. Institutional Net-EV & Cost Hurdle: $institutionalGuardNote (R:R ${fastFmt2(rrRatio)}x vs Min ${fastFmt2(effectiveMinRr)}x).")
+            add("6. Final Neural Verdict (${core.epochsUsed} ep, ${fastFmt1(core.trainAccPct)}% acc, driver '$topDriver'): $finalSignal with P(Bull)=${(pBull * 100).roundToInt()}% / P(Bear)=${(pBear * 100).roundToInt()}% inside ${core.volRegime} (Target +${fastFmt2(optimalTargetPct)}% / Stop -${fastFmt2(optimalStopPct)}%).")
+        }
 
         val thesis =
-            "[${growthHorizon.label}] Prometheus 16-Feature Behavioral + ${extResources.activeResourceCount}-Resource MLP ($epochs ep, ${"%.1f".format(trainAccPct)}% acc) -> $finalSignal " +
-                "(Short $shortTermScorePct/100 • Long $longTermScorePct/100 • Behavior Edge $humanBehaviorEdgeScorePct/100). " +
-                "Driver: $topDriver. Half-Kelly ${"%.1f".format(halfKellyPct)}% ($${"%.2f".format(suggestedUsd)}), " +
-                "Stop -${"%.2f".format(optimalStopPct)}%, Target +${"%.2f".format(optimalTargetPct)}% (R:R ${"%.2f".format(rrRatio)}x)."
+            "[${growthHorizon.label}] Prometheus v31 EV-Gated MLP (${core.epochsUsed} ep, ${fastFmt1(core.trainAccPct)}% acc) -> $finalSignal " +
+                "(Net EV ${fastFmtSigned2(netEvPct)}% • Cost ${fastFmt2(executionCostPct)}% • Behavior Edge ${core.humanBehaviorEdgeScorePct}/100). " +
+                "Driver: $topDriver. Half-Kelly ${fastFmt1(halfKellyPct)}% ($${fastFmt2(suggestedUsd)}), " +
+                "Stop -${fastFmt2(optimalStopPct)}%, Target +${fastFmt2(optimalTargetPct)}% (R:R ${fastFmt2(rrRatio)}x)."
 
         val gainPotentialPct = computeGainPotentialPct(
             bullishProb = pBull,
             bearishProb = pBear,
-            shortTermScorePct = shortTermScorePct,
-            longTermScorePct = longTermScorePct,
+            shortTermScorePct = core.shortTermScorePct,
+            longTermScorePct = core.longTermScorePct,
             predictedReturnPct = predMovePct,
             rewardToRisk = rrRatio,
             growthHorizon = growthHorizon
@@ -559,32 +782,34 @@ object PrometheusTradingAgent {
             neutralProb = pNeut,
             bearishProb = pBear,
             predictedReturnPct = predMovePct,
-            volatilityRegime = volRegime,
-            barVolatilityPct = barVolPct,
+            volatilityRegime = core.volRegime,
+            barVolatilityPct = core.barVolPct,
             optimalTrailStopPct = (optimalStopPct * 100.0).roundToInt() / 100.0,
             optimalTakeProfitPct = (optimalTargetPct * 100.0).roundToInt() / 100.0,
             rewardToRisk = rrRatio,
             kellyAllocationPct = halfKellyPct,
             suggestedUsd = suggestedUsd,
-            trainingAccuracyPct = (trainAccPct * 10.0).roundToInt() / 10.0,
-            crossEntropyLoss = (finalLoss * 1000.0).roundToInt() / 1000.0,
-            samplesTrained = sampleFeatures.size.coerceAtLeast(18),
-            epochsTrained = epochs,
-            featureAttributions = topAttributions,
+            trainingAccuracyPct = (core.trainAccPct * 10.0).roundToInt() / 10.0,
+            crossEntropyLoss = (core.finalLoss * 1000.0).roundToInt() / 1000.0,
+            samplesTrained = core.sampleSize,
+            epochsTrained = core.epochsUsed,
+            featureAttributions = core.topAttributions,
             summaryThesis = thesis,
             timestampLabel = stamp,
-            shortTermScorePct = shortTermScorePct,
-            longTermScorePct = longTermScorePct,
-            projectedShortTermPct = projectedShortPct,
-            projectedLongTermPct = projectedLongPct,
+            shortTermScorePct = core.shortTermScorePct,
+            longTermScorePct = core.longTermScorePct,
+            projectedShortTermPct = core.projectedShortPct,
+            projectedLongTermPct = core.projectedLongPct,
             selectedHorizonLabel = growthHorizon.label,
             growthCategoryLabel = growthHorizon.category.label,
             deepReasoningSteps = reasoningSteps,
             gainPotentialPct = gainPotentialPct,
-            humanBehaviorEdgeScorePct = humanBehaviorEdgeScorePct,
+            humanBehaviorEdgeScorePct = core.humanBehaviorEdgeScorePct,
             multiResourceConsensusPct = extResources.multiSourceConsensusScore,
             activeResourceCount = extResources.activeResourceCount,
-            behavioralRegimeLabel = behavioralRegimeLabel
+            behavioralRegimeLabel = core.behavioralRegimeLabel,
+            netExpectedValuePct = netEvPct,
+            executionCostPct = executionCostPct
         )
     }
 
@@ -622,29 +847,164 @@ object PrometheusTradingAgent {
     }
 
     private fun buildVolumeSeries(quote: MarketQuoteSummary, targetSize: Int): DoubleArray {
-        val candleVols = quote.recentCandles.map { it.volume }.filter { it > 0.0 }
-        val avg = if (candleVols.isNotEmpty()) candleVols.average() else 1000.0
-        return DoubleArray(targetSize) { idx ->
-            if (candleVols.isNotEmpty()) {
-                candleVols[idx % candleVols.size]
-            } else {
-                avg * quote.volumeRatio
+        val candles = quote.recentCandles
+        val cSize = candles.size
+        var validCount = 0
+        var sumVol = 0.0
+        for (i in 0 until cSize) {
+            val v = candles[i].volume
+            if (v > 0.0) {
+                sumVol += v
+                validCount++
             }
+        }
+        val fallbackVol = 1000.0 * quote.volumeRatio
+        if (validCount == 0) {
+            return DoubleArray(targetSize) { fallbackVol }
+        }
+        val avg = sumVol / validCount
+        return DoubleArray(targetSize) { idx ->
+            val v = candles[idx % cSize].volume
+            if (v > 0.0) v else avg
         }
     }
 
+    private class PrecomputedSeriesIndicators(
+        val ema12: DoubleArray,
+        val ema26: DoubleArray,
+        val macdHist: DoubleArray,
+        val rsi14: DoubleArray,
+        val sma20: DoubleArray,
+        val std20: DoubleArray,
+        val volMean20: DoubleArray,
+        val sma50: DoubleArray,
+        val low15Prev: DoubleArray
+    )
+
+    private fun precomputeSeriesIndicators(
+        prices: DoubleArray,
+        volumes: DoubleArray,
+        fallbackVol: Double
+    ): PrecomputedSeriesIndicators {
+        val n = prices.size
+        val ema12 = DoubleArray(n)
+        val ema26 = DoubleArray(n)
+        val macdHist = DoubleArray(n)
+        val rsi14 = DoubleArray(n)
+        val sma20 = DoubleArray(n)
+        val std20 = DoubleArray(n)
+        val volMean20 = DoubleArray(n)
+        val sma50 = DoubleArray(n)
+        val low15Prev = DoubleArray(n)
+
+        if (n == 0) {
+            return PrecomputedSeriesIndicators(ema12, ema26, macdHist, rsi14, sma20, std20, volMean20, sma50, low15Prev)
+        }
+
+        val k12 = 2.0 / 13.0
+        val k26 = 2.0 / 27.0
+        val k9 = 2.0 / 10.0
+
+        var e12 = prices[0]
+        var e26 = prices[0]
+        var macdSig = 0.0
+        var avgGain = 0.0
+        var avgLoss = 0.0
+
+        // Prefix sums for O(1) rolling SMA-20, StdDev-20, VolMean-20, SMA-50
+        val pSum = DoubleArray(n + 1)
+        val pSqSum = DoubleArray(n + 1)
+        val vSum = DoubleArray(n + 1)
+
+        for (i in 0 until n) {
+            val px = prices[i]
+            val vol = volumes[i]
+            pSum[i + 1] = pSum[i] + px
+            pSqSum[i + 1] = pSqSum[i] + (px * px)
+            vSum[i + 1] = vSum[i] + vol
+
+            if (i == 0) {
+                ema12[0] = px
+                ema26[0] = px
+                macdHist[0] = 0.0
+                rsi14[0] = 50.0
+            } else {
+                e12 = (px - e12) * k12 + e12
+                e26 = (px - e26) * k26 + e26
+                ema12[i] = e12
+                ema26[i] = e26
+                val macdLine = e12 - e26
+                macdSig = if (i == 1) macdLine else (macdLine - macdSig) * k9 + macdSig
+                macdHist[i] = macdLine - macdSig
+
+                val delta = px - prices[i - 1]
+                val gain = max(delta, 0.0)
+                val loss = max(-delta, 0.0)
+                if (i <= 14) {
+                    avgGain += gain
+                    avgLoss += loss
+                    if (i == 14) {
+                        avgGain /= 14.0
+                        avgLoss /= 14.0
+                    }
+                    val curG = if (i < 14) avgGain / i else avgGain
+                    val curL = if (i < 14) avgLoss / i else avgLoss
+                    rsi14[i] = if (curL <= 1e-12) 100.0 else 100.0 - (100.0 / (1.0 + curG / curL))
+                } else {
+                    avgGain = (avgGain * 13.0 + gain) / 14.0
+                    avgLoss = (avgLoss * 13.0 + loss) / 14.0
+                    rsi14[i] = if (avgLoss <= 1e-12) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+                }
+            }
+
+            val start20 = max(0, i - 19)
+            val cnt20 = (i - start20 + 1).toDouble()
+            val mean20 = (pSum[i + 1] - pSum[start20]) / cnt20
+            val meanSq20 = (pSqSum[i + 1] - pSqSum[start20]) / cnt20
+            val variance20 = max(0.0, meanSq20 - mean20 * mean20)
+            sma20[i] = mean20
+            std20[i] = max(sqrt(variance20), max(px * 0.001, px * fallbackVol * 0.1))
+            volMean20[i] = max(1e-6, (vSum[i + 1] - vSum[start20]) / cnt20)
+
+            val start50 = max(0, i - 49)
+            val cnt50 = (i - start50 + 1).toDouble()
+            sma50[i] = max(1e-8, (pSum[i + 1] - pSum[start50]) / cnt50)
+
+            if (i == 0) {
+                low15Prev[0] = px
+            } else {
+                var minP = prices[max(0, i - 15)]
+                for (k in max(0, i - 15) until i) {
+                    if (prices[k] < minP) minP = prices[k]
+                }
+                low15Prev[i] = minP
+            }
+        }
+
+        return PrecomputedSeriesIndicators(
+            ema12 = ema12,
+            ema26 = ema26,
+            macdHist = macdHist,
+            rsi14 = rsi14,
+            sma20 = sma20,
+            std20 = std20,
+            volMean20 = volMean20,
+            sma50 = sma50,
+            low15Prev = low15Prev
+        )
+    }
+
     /**
-     * Extracts 16 normalized features:
-     * [0..9]  Classical & structural quantitative price/volume indicators
-     * [10..15] Widened Human Behavioral Psychology & 20-Resource Intelligence Fusion indicators
+     * Extracts 16 normalized features in O(1) using precomputed indicators.
      */
-    private fun extractFeatureVectorAt(
+    private fun extractFeatureVectorFast(
         t: Int,
         prices: DoubleArray,
         volumes: DoubleArray,
         barVol: Double,
         quote: MarketQuoteSummary,
-        ext: PrometheusExternalResourceSnapshot
+        ext: PrometheusExternalResourceSnapshot,
+        ind: PrecomputedSeriesIndicators
     ): DoubleArray {
         val cur = prices[t].coerceAtLeast(1e-8)
         val prev1 = prices[max(0, t - 1)].coerceAtLeast(1e-8)
@@ -655,42 +1015,31 @@ object PrometheusTradingAgent {
         val r5 = ((cur - prev5) / prev5) / max(1e-5, barVol * 2.2)
         val r15 = ((cur - prev15) / prev15) / max(1e-5, barVol * 3.8)
 
-        val windowSlice = prices.slice(max(0, t - 26)..t)
-        val ema12 = TechnicalIndicators.calculateEmaSeries(windowSlice, min(12, windowSlice.size)).lastOrNull() ?: cur
-        val ema26 = TechnicalIndicators.calculateEmaSeries(windowSlice, min(26, windowSlice.size)).lastOrNull() ?: cur
+        val ema12 = ind.ema12[t]
+        val ema26 = ind.ema26[t]
         val emaSpread = ((ema12 - ema26) / cur) / max(1e-5, barVol * 2.0)
 
-        val rsi = TechnicalIndicators.calculateRsi(windowSlice, min(14, max(3, windowSlice.size - 1))) ?: 50.0
+        val rsi = ind.rsi14[t]
         val rsiNorm = (rsi - 50.0) / 50.0
 
-        val macdTriple = TechnicalIndicators.calculateMacd(prices.slice(0..t))
-        val macdHistNorm = ((macdTriple.third ?: (ema12 - ema26)) / cur) / max(1e-5, barVol * 2.0)
+        val macdHistNorm = (ind.macdHist[t] / cur) / max(1e-5, barVol * 2.0)
 
-        val bbSlice = prices.slice(max(0, t - 19)..t)
-        val bbMean = bbSlice.average()
-        val bbStd = computeStdDev(bbSlice).coerceAtLeast(cur * 0.001)
+        val bbMean = ind.sma20[t]
+        val bbStd = ind.std20[t]
         val bbZ = (cur - bbMean) / (2.0 * bbStd)
 
-        val volSlice = volumes.slice(max(0, t - 19)..t)
-        val volMean = volSlice.average().coerceAtLeast(1e-6)
-        val volRatio = volumes[t] / volMean
+        val volRatio = volumes[t] / ind.volMean20[t]
 
-        // Structural long-term trend (SMA-50 proxy over available bars) and risk-adjusted trend stability
-        val smaSlice = prices.slice(max(0, t - 49)..t)
-        val sma50 = smaSlice.average().coerceAtLeast(1e-8)
+        val sma50 = ind.sma50[t]
         val smaTrendNorm = ((cur - sma50) / sma50) / max(1e-5, barVol * 4.5)
         val stabilityRatio = (r15 / max(0.35, abs(r1) + 0.5)) * 0.65
 
-        // --- Feature 10: Human FOMO & Euphoria Exhaustion ---
-        // Detects retail crowd chasing green vertical candles when RSI > 70, Bollinger Z > 1.2, and social contagion is high
         val fomoExhaustionRaw = if (rsi > 68.0 && r5 > 0.8) {
             ((rsi - 65.0) / 25.0) * (1.0 + (ext.socialHerdContagionScore - 50.0) / 100.0) * max(0.2, bbZ)
         } else {
             -0.15
         }
 
-        // --- Feature 11: Capitulation & Panic-Wick Absorption ---
-        // Detects emotional retail panic-selling on sharp drops that get absorbed by Kraken bid walls & whale inflows
         val panicAbsorptionRaw = if (rsi < 43.0 || r5 < -0.6) {
             val oversoldIntensity = (48.0 - rsi).coerceAtLeast(0.0) / 22.0
             val whaleSupport = (ext.krakenOrderBookImbalanceRatio - 0.85).coerceIn(0.1, 1.2) +
@@ -700,9 +1049,7 @@ object PrometheusTradingAgent {
             0.05
         }
 
-        // --- Feature 12: Stop-Hunt & Liquidity Sweep Trap Detection ---
-        // Detects when price briefly sweeps below recent 15-bar low to trigger retail stop-losses and immediately bounces
-        val recent15Low = prices.slice(max(0, t - 15)..max(0, t - 1)).minOrNull() ?: cur
+        val recent15Low = ind.low15Prev[t]
         val stopHuntReclaimRaw = if (prev1 <= recent15Low * 1.002 && cur > prev1 && r1 > 0.15) {
             0.75 * volRatio.coerceIn(0.9, 2.2)
         } else if (cur > bbMean - 1.6 * bbStd && prev1 < bbMean - 1.6 * bbStd) {
@@ -711,16 +1058,12 @@ object PrometheusTradingAgent {
             0.0
         }
 
-        // --- Feature 13: Disposition Effect & Bag-Hold Asymmetry ---
-        // Models human tendency to sell winners too early after a small +1% uptick while trend structure remains strong
         val dispositionAsymmetryRaw = if (smaTrendNorm > 0.15 && emaSpread > 0.10 && rsi in 45.0..66.0) {
             0.60 + min(0.35, smaTrendNorm * 0.25)
         } else {
             smaTrendNorm * 0.20
         }
 
-        // --- Feature 14: Round-Number Psychological Barrier & Anchoring Bias ---
-        // Humans cluster limit orders around powers of 10 / major round numbers ($10, $50, $100, $1000, $50k, $100k)
         val step = when {
             cur >= 10000.0 -> 5000.0
             cur >= 1000.0 -> 250.0
@@ -731,19 +1074,16 @@ object PrometheusTradingAgent {
         }
         val nearestRound = (cur / step).roundToInt() * step
         val distFromRoundPct = ((cur - nearestRound) / max(1e-8, nearestRound)) * 100.0
-        // Breaking slightly above a round number psychological anchor triggers retail breakout momentum
         val roundNumberAnchorRaw = when {
             distFromRoundPct in 0.05..1.8 && r1 >= 0.0 -> 0.58
             distFromRoundPct in -1.5..-0.05 && r1 < 0.0 -> -0.35
             else -> 0.10
         }
 
-        // --- Feature 15: Multi-Resource Whale, Macro & News Consensus ---
-        // Fuses Kraken orderbook depth, CoinGecko global flow, Fear & Greed contrarian/momentum score, VIX, and 20 news wires
         val fearGreedNorm = when {
-            ext.fearAndGreedIndex <= 28 -> 0.55 // Contrarian Warren Buffett buy-fear signal
-            ext.fearAndGreedIndex in 45..74 -> 0.45 // Constructive trend momentum
-            ext.fearAndGreedIndex >= 84 -> -0.35 // Extreme crowd euphoria warning
+            ext.fearAndGreedIndex <= 28 -> 0.55
+            ext.fearAndGreedIndex in 45..74 -> 0.45
+            ext.fearAndGreedIndex >= 84 -> -0.35
             else -> 0.15
         }
         val whaleNorm = (ext.institutionalWhaleNetflowScore - 50.0) / 50.0
@@ -773,18 +1113,89 @@ object PrometheusTradingAgent {
         )
     }
 
-    private fun softmax(logits: DoubleArray): DoubleArray {
-        val maxLogit = logits.maxOrNull() ?: 0.0
-        val exps = DoubleArray(logits.size) { exp((logits[it] - maxLogit).coerceIn(-25.0, 25.0)) }
-        val sumExp = exps.sum().coerceAtLeast(1e-9)
-        return DoubleArray(logits.size) { exps[it] / sumExp }
+    private fun softmaxInto(logits: DoubleArray, out: DoubleArray) {
+        var maxLogit = logits[0]
+        for (i in 1 until logits.size) {
+            if (logits[i] > maxLogit) maxLogit = logits[i]
+        }
+        var sumExp = 0.0
+        for (i in logits.indices) {
+            val e = exp((logits[i] - maxLogit).coerceIn(-25.0, 25.0))
+            out[i] = e
+            sumExp += e
+        }
+        val inv = 1.0 / sumExp.coerceAtLeast(1e-9)
+        for (i in out.indices) {
+            out[i] *= inv
+        }
     }
 
-    private fun computeStdDev(values: List<Double>): Double {
-        if (values.size < 2) return 0.002
-        val mean = values.average()
-        val variance = values.sumOf { (it - mean) * (it - mean) } / values.size
-        return sqrt(max(1e-10, variance))
+    private fun softmax(logits: DoubleArray): DoubleArray {
+        val out = DoubleArray(logits.size)
+        softmaxInto(logits, out)
+        return out
+    }
+
+    private fun computeArrayStdDev(values: DoubleArray, startIdx: Int = 0): Double {
+        val count = values.size - startIdx
+        if (count < 2) return 0.002
+        var sum = 0.0
+        for (i in startIdx until values.size) sum += values[i]
+        val mean = sum / count
+        var acc = 0.0
+        for (i in startIdx until values.size) {
+            val d = values[i] - mean
+            acc += d * d
+        }
+        return sqrt(max(1e-10, acc / count))
+    }
+
+    private fun computeEfficiencyRatio(prices: DoubleArray, endIdx: Int, window: Int = 15): Double {
+        if (endIdx <= 1 || prices.isEmpty()) return 0.5
+        val startIdx = max(0, endIdx - window)
+        if (endIdx <= startIdx) return 0.5
+        val netMove = abs(prices[endIdx] - prices[startIdx])
+        var pathSum = 0.0
+        for (i in (startIdx + 1)..endIdx) {
+            pathSum += abs(prices[i] - prices[i - 1])
+        }
+        return if (pathSum > 1e-9) (netMove / pathSum).coerceIn(0.0, 1.0) else 0.5
+    }
+
+    private fun fastFmt1(v: Double): String {
+        val scaled = (v * 10.0).roundToInt()
+        val neg = scaled < 0
+        val a = abs(scaled)
+        val whole = a / 10
+        val frac = a % 10
+        return if (neg) "-$whole.$frac" else "$whole.$frac"
+    }
+
+    private fun fastFmtSigned1(v: Double): String {
+        val scaled = (v * 10.0).roundToInt()
+        val a = abs(scaled)
+        val whole = a / 10
+        val frac = a % 10
+        return if (scaled < 0) "-$whole.$frac" else "+$whole.$frac"
+    }
+
+    private fun fastFmt2(v: Double): String {
+        val scaled = (v * 100.0).roundToInt()
+        val neg = scaled < 0
+        val a = abs(scaled)
+        val whole = a / 100
+        val frac = a % 100
+        val fracStr = if (frac < 10) "0$frac" else "$frac"
+        return if (neg) "-$whole.$fracStr" else "$whole.$fracStr"
+    }
+
+    private fun fastFmtSigned2(v: Double): String {
+        val scaled = (v * 100.0).roundToInt()
+        val a = abs(scaled)
+        val whole = a / 100
+        val frac = a % 100
+        val fracStr = if (frac < 10) "0$frac" else "$frac"
+        return if (scaled < 0) "-$whole.$fracStr" else "+$whole.$fracStr"
     }
 
     /**
@@ -868,16 +1279,27 @@ object PrometheusTradingAgent {
             tunedTrailingStopPct = tunedTrailingStop,
             tunedMinRrRatio = tunedMinRr
         )
-        activeAutoTuningFeedback = feedback
+        // Strictly only risk parameters — never touches cashUsd or wallet balances, and never overrides manual user guardrails!
+        val accountUpdates = if (currentAccount.guardrailsManuallyLocked) {
+            emptyMap()
+        } else {
+            mapOf<String, Any>(
+                "minConfidence" to tunedMinConf,
+                "trailingStopPct" to tunedTrailingStop,
+                "minRrRatio" to tunedMinRr
+            )
+        }
+        val finalSummary = if (currentAccount.guardrailsManuallyLocked) {
+            "$summary [LOCKED BY USER: Risk guardrails preserved]"
+        } else {
+            summary
+        }
 
-        // Strictly only risk parameters — never touches cashUsd or wallet balances!
-        val accountUpdates = mapOf<String, Any>(
-            "minConfidence" to tunedMinConf,
-            "trailingStopPct" to tunedTrailingStop,
-            "minRrRatio" to tunedMinRr
-        )
+        val feedbackWithStatus = feedback.copy(statusSummary = finalSummary)
+        activeAutoTuningFeedback = feedbackWithStatus
+        clearInferenceCache()
 
-        return feedback to accountUpdates
+        return feedbackWithStatus to accountUpdates
     }
 
     /**

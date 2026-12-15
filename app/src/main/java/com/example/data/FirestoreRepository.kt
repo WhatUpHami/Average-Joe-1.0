@@ -437,6 +437,8 @@ class FirestoreRepository(
                     "lastDailySnapshotSource" to "",
                     "lastRealizedGainsYtdUsd" to 0.0,
                     "lastUnrealizedLossesUsd" to 0.0,
+                    "guardrailsManuallyLocked" to false,
+                    "guardrailsUserEditedEpochMs" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )

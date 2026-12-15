@@ -72,13 +72,14 @@ object GoogleAccountBackupManager {
             .putBoolean("full_ai_control_enabled", fullAiControlEnabled)
             .apply()
 
-        // Also keep active device preferences in sync
-        CryptoFastBotPreferences.save(context, cryptoConfig)
-        ProfitFirstBotPreferences.setBotEnabled(context, profitBotEnabled)
-        ProfitFirstBotPreferences.setActiveInvestorId(context, activeInvestorId)
-        ProfitFirstBotPreferences.setUnconstrainedMode(context, profitBotUnconstrained)
-        ProfitFirstBotPreferences.setAggression(context, profitBotAggression)
-        ProfitFirstBotPreferences.setBotMode(context, profitBotMode)
+        // Also keep active device preferences in sync (scoped per Google UID)
+        CryptoFastBotPreferences.save(context, cryptoConfig, uid)
+        ProfitFirstBotPreferences.setBotEnabled(context, profitBotEnabled, uid)
+        ProfitFirstBotPreferences.setActiveInvestorId(context, activeInvestorId, uid)
+        ProfitFirstBotPreferences.setUnconstrainedMode(context, profitBotUnconstrained, uid)
+        ProfitFirstBotPreferences.setAggression(context, profitBotAggression, uid)
+        ProfitFirstBotPreferences.setBotMode(context, profitBotMode, uid)
+        AiFullControlPreferences.setFullControlEnabled(context, fullAiControlEnabled, uid)
 
         return GoogleAccountBackupStatus(
             userId = uid,
@@ -91,7 +92,8 @@ object GoogleAccountBackupManager {
 
     fun restoreSettingsForCurrentGoogleAccount(context: Context): Boolean {
         val currentUser = Firebase.auth.currentUser ?: return false
-        val prefs = prefsForUid(context, currentUser.uid)
+        val uid = currentUser.uid
+        val prefs = prefsForUid(context, uid)
         if (!prefs.getBoolean("has_saved_backup", false)) return false
 
         val rawCsv = prefs.getString("crypto_pairs_csv", null)
@@ -115,21 +117,24 @@ object GoogleAccountBackupManager {
             trailingStopPct = prefs.getFloat("crypto_trail_pct", 1.2f).toDouble().coerceIn(0.3, 15.0),
             selectedPairs = pairs
         )
-        CryptoFastBotPreferences.save(context, restoredCryptoConfig)
+        CryptoFastBotPreferences.save(context, restoredCryptoConfig, uid)
 
-        ProfitFirstBotPreferences.setBotEnabled(context, prefs.getBoolean("profit_bot_enabled", true))
+        ProfitFirstBotPreferences.setBotEnabled(context, prefs.getBoolean("profit_bot_enabled", true), uid)
         prefs.getString("active_investor_id", null)?.let {
-            ProfitFirstBotPreferences.setActiveInvestorId(context, it)
+            ProfitFirstBotPreferences.setActiveInvestorId(context, it, uid)
         }
-        ProfitFirstBotPreferences.setUnconstrainedMode(context, prefs.getBoolean("profit_bot_unconstrained", true))
+        ProfitFirstBotPreferences.setUnconstrainedMode(context, prefs.getBoolean("profit_bot_unconstrained", true), uid)
         ProfitFirstBotPreferences.setAggression(
             context,
-            BotAggressionLevel.fromId(prefs.getString("profit_bot_aggression", BotAggressionLevel.BALANCED.id))
+            BotAggressionLevel.fromId(prefs.getString("profit_bot_aggression", BotAggressionLevel.BALANCED.id)),
+            uid
         )
         ProfitFirstBotPreferences.setBotMode(
             context,
-            ExpertBotMode.fromId(prefs.getString("profit_bot_mode", ExpertBotMode.ALPHA_ROTATOR.id))
+            ExpertBotMode.fromId(prefs.getString("profit_bot_mode", ExpertBotMode.ALPHA_ROTATOR.id)),
+            uid
         )
+        AiFullControlPreferences.setFullControlEnabled(context, prefs.getBoolean("full_ai_control_enabled", true), uid)
         return true
     }
 

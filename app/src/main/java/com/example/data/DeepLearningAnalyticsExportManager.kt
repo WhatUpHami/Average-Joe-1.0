@@ -230,16 +230,19 @@ object DeepLearningAnalyticsExportManager {
             val fileStamp = TimeFmt.shortFileStamp(Date(nowMs))
 
             val liveQuotes = quotesMap.filterValues { SyncDiagnostics.isProviderQuote(it) }
+            val isKrakenLive = account.masterLiveRealMoney || account.cryptoBotLiveRealMoney || account.expertBotLiveRealMoney
             val totalCashUsd = BotAccountLedger.totalTradableUsdIncludingBots(account)
             val totalHoldingsUsd = positions.sumOf { pos ->
                 val livePx = liveQuotes[pos.symbol]?.priceUsd ?: pos.entryPriceUsd
                 pos.quantity * livePx
             }
-            val totalEquityUsd = totalCashUsd + account.lockedGainsVaultUsd + totalHoldingsUsd
-            val netReturnUsd = totalEquityUsd - account.startingBalanceUsd
-            val netReturnPct = if (account.startingBalanceUsd > 0.0) {
-                (netReturnUsd / account.startingBalanceUsd) * 100.0
-            } else 0.0
+            val stakedEarnUsd = if (isKrakenLive) account.krakenStakedEarnUsd.coerceAtLeast(0.0) else 0.0
+            val vaultUsd = if (isKrakenLive) 0.0 else account.lockedGainsVaultUsd
+            val totalEquityUsd = totalCashUsd + vaultUsd + stakedEarnUsd + totalHoldingsUsd
+            val (netReturnUsd, netReturnPct) = BotAccountLedger.computeAccurateNetReturn(
+                account = account,
+                totalEquityUsd = totalEquityUsd
+            )
 
             val activeSymbols = (positions.map { it.symbol } + listOf("BTC", "ETH", "SOL", "NVDA", "AAPL", "TSLA", "SPY")).distinct()
             val computedTelemetry = LinkedHashMap<String, DeepLearningTelemetry>()

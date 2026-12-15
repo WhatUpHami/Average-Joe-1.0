@@ -147,6 +147,9 @@ object NetworkEndpointTester {
         workerBearerToken: String = "",
         krakenClient: KrakenExchangeClient? = null,
         isKrakenKeysConfigured: Boolean = false,
+        alpacaClient: AlpacaBrokerClient? = null,
+        isAlpacaKeysConfigured: Boolean = false,
+        isAlpacaLiveEndpoint: Boolean = false,
         firestoreConnectedCheck: (suspend () -> Pair<Boolean, String>)? = null,
         client: OkHttpClient = HttpClients.shared
     ): NetworkSweepSummary = withContext(Dispatchers.IO) {
@@ -157,6 +160,9 @@ object NetworkEndpointTester {
             val krakenWsJob = async { probeKrakenPublicWebSocket(client) }
             val krakenPrivJob = async {
                 probeKrakenPrivate(krakenClient, isKrakenKeysConfigured)
+            }
+            val alpacaJob = async {
+                probeAlpacaBroker(alpacaClient, isAlpacaKeysConfigured, isAlpacaLiveEndpoint)
             }
             val firestoreJob = async {
                 probeFirestore(firestoreConnectedCheck)
@@ -171,12 +177,58 @@ object NetworkEndpointTester {
             publicJobs.awaitAll() + listOf(
                 krakenWsJob.await(),
                 krakenPrivJob.await(),
+                alpacaJob.await(),
                 firestoreJob.await(),
                 workerHealthJob.await(),
                 workerConfigJob.await()
             )
         }
         summarizeResults(allResults)
+    }
+
+    private suspend fun probeAlpacaBroker(
+        alpacaClient: AlpacaBrokerClient?,
+        isAlpacaKeysConfigured: Boolean,
+        isLiveEndpoint: Boolean
+    ): NetworkEndpointResult {
+        val hostLabel = if (isLiveEndpoint) "api.alpaca.markets/v2/account" else "paper-api.alpaca.markets/v2/account"
+        if (!isAlpacaKeysConfigured || alpacaClient == null) {
+            return NetworkEndpointResult(
+                id = "alpaca_broker",
+                name = "Alpaca US Equities Broker",
+                category = "EXCHANGE",
+                endpointLabel = hostLabel,
+                status = EndpointProbeStatus.SKIPPED,
+                detail = "Configure ALPACA_API_KEY & ALPACA_API_SECRET in AI Studio Secrets"
+            )
+        }
+        val t0 = System.nanoTime()
+        return try {
+            val clock = alpacaClient.fetchClock(isLiveEndpoint)
+            val snap = alpacaClient.fetchAccountSnapshot(isLiveEndpoint)
+            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            NetworkEndpointResult(
+                id = "alpaca_broker",
+                name = "Alpaca US Equities Broker",
+                category = "EXCHANGE",
+                endpointLabel = hostLabel,
+                status = EndpointProbeStatus.PASS,
+                httpCode = 200,
+                latencyMs = ms,
+                detail = "${if (snap.isLiveEndpoint) "Live" else "Paper"} (${snap.status}) • \$${"%,.2f".format(Locale.US, snap.buyingPowerUsd)} BP • Market ${if (clock.isOpen) "OPEN" else "CLOSED"}"
+            )
+        } catch (e: Exception) {
+            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            NetworkEndpointResult(
+                id = "alpaca_broker",
+                name = "Alpaca US Equities Broker",
+                category = "EXCHANGE",
+                endpointLabel = hostLabel,
+                status = EndpointProbeStatus.FAIL,
+                latencyMs = ms,
+                detail = sanitizeMessage(e.localizedMessage ?: "Alpaca auth failed")
+            )
+        }
     }
 
     private fun probeHttpGet(spec: PublicHttpSpec, client: OkHttpClient): NetworkEndpointResult {

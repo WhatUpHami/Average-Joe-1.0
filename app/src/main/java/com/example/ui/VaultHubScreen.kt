@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.BotAccountLedger
+import com.example.data.CapitalModeSplits
 import com.example.data.FormatUtils
 import com.example.data.SupportedCurrency
 import com.example.data.UserAccount
-import com.example.data.WeeklyVaultAiAssessment
 import com.example.ui.theme.*
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -34,14 +36,12 @@ fun VaultHubScreen(
     account: UserAccount,
     displayCurrency: SupportedCurrency,
     fxRates: Map<String, Double>,
-    weeklyVaultAssessment: WeeklyVaultAiAssessment?,
     onTransferFromVault: (amountUsd: Double, targetCurrency: SupportedCurrency, ownerConfirmed: Boolean, enteredPin: String) -> Unit,
     onTransferWalletToVault: (amountUsd: Double, sourceCurrency: SupportedCurrency) -> Unit,
     onTransferVaultToOutside: (amountUsd: Double, destinationName: String, destinationMethod: String) -> Boolean,
-    onRunWeeklyVaultAssessmentNow: () -> Unit,
-    onApplyWeeklyVaultReinvestPlan: () -> Unit,
     onSetVaultReservePct: (Double) -> Unit,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    capitalSplits: CapitalModeSplits = BotAccountLedger.computeCapitalModeSplits(account = account)
 ) {
     BackHandler { onNavigateBack() }
     var transferAmtUsdInput by remember(account.lockedGainsVaultUsd) {
@@ -65,6 +65,11 @@ fun VaultHubScreen(
 
     val vaultUsd = account.lockedGainsVaultUsd.coerceAtLeast(0.0)
     val vaultPct = if (account.vaultReservePct > 0.0) account.vaultReservePct else 60.0
+    val depositRealmCashUsd = if (capitalSplits.krakenLiveActive) {
+        capitalSplits.krakenLiveUsdCash
+    } else {
+        capitalSplits.paperTotalTradableUsd
+    }
 
     // Projected Annual Yield Calculation
     val weightedApy = (tier1ConservativePct * 0.048 + tier2BalancedPct * 0.092 + tier3AggressivePct * 0.165) / 100.0
@@ -97,7 +102,7 @@ fun VaultHubScreen(
                             .border(1.dp, OceanBorderSubtle, RoundedCornerShape(10.dp))
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Hub",
                             tint = SnowTextPrimary
                         )
@@ -195,11 +200,11 @@ fun VaultHubScreen(
         // Risk Tier Allocation & Auto-Compound Yields Dashboard
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = OceanBgCard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, EmeraldGreen.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .border(1.dp, EmeraldGreen.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                     .testTag("vault_risk_tiers_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -344,17 +349,17 @@ fun VaultHubScreen(
         // Prometheus Master Insight Card
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = OceanBgCard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, SeafoamCyan.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .border(1.dp, SeafoamCyan.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                     .testTag("prometheus_vault_insight_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
-                            imageVector = Icons.Filled.TrendingUp,
+                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                             contentDescription = "Prometheus Master Insight",
                             tint = SeafoamCyan,
                             modifier = Modifier.size(18.dp)
@@ -381,11 +386,11 @@ fun VaultHubScreen(
         // Vault Percentage Selector (60%, etc.)
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = OceanBgCard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(16.dp))
+                    .border(1.dp, OceanBorderSubtle, RoundedCornerShape(12.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
@@ -441,12 +446,13 @@ fun VaultHubScreen(
         item {
             var depositAmtInput by remember { mutableStateOf("50.00") }
             var depositCurrency by remember { mutableStateOf(displayCurrency) }
+            val parsedDepositUsd = depositAmtInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = OceanBgCard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, HoneyAmber.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .border(1.dp, HoneyAmber.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                     .testTag("vault_deposit_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -464,10 +470,24 @@ fun VaultHubScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    ModeIsolatedBalancesStrip(
+                        splits = capitalSplits,
+                        displayCurrency = displayCurrency,
+                        fxRates = fxRates,
+                        includeVaultInPaper = true
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     OutlinedTextField(
                         value = depositAmtInput,
                         onValueChange = { depositAmtInput = it },
-                        label = { Text("Deposit Amount (${depositCurrency.symbol})", color = SlateTextSecondary) },
+                        label = {
+                            Text(
+                                "Deposit Amount (${depositCurrency.symbol} • Avail ${FormatUtils.formatCurrency(depositRealmCashUsd, displayCurrency, fxRates)})",
+                                color = SlateTextSecondary
+                            )
+                        },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = HoneyAmber,
@@ -475,7 +495,28 @@ fun VaultHubScreen(
                             focusedTextColor = SnowTextPrimary,
                             unfocusedTextColor = SnowTextPrimary
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_deposit_amount_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    QuickPercentageFillRow(
+                        availableUsd = depositRealmCashUsd,
+                        accentColor = HoneyAmber,
+                        testTagPrefix = "vault_deposit_pct",
+                        onSelectAmount = { amt ->
+                            depositAmtInput = "%.2f".format(Locale.US, amt)
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Locking ${FormatUtils.formatCurrency(parsedDepositUsd, depositCurrency, fxRates)} into Vault",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HoneyAmber,
+                        fontWeight = FontWeight.SemiBold
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -498,12 +539,13 @@ fun VaultHubScreen(
 
         // Vault Control & Transfer Card
         item {
+            val parsedTransferUsd = transferAmtUsdInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = OceanBgCard,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, SeafoamCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .border(1.dp, SeafoamCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
                     .testTag("vault_hub_control_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -517,6 +559,15 @@ fun VaultHubScreen(
                         text = "Transfer secured Vault gains back to your active Trading Wallet or export out to external savings.",
                         style = MaterialTheme.typography.labelSmall,
                         color = SlateTextSecondary
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    ModeIsolatedBalancesStrip(
+                        splits = capitalSplits,
+                        displayCurrency = displayCurrency,
+                        fxRates = fxRates,
+                        includeVaultInPaper = true
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -533,11 +584,13 @@ fun VaultHubScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) SeafoamCyan.copy(alpha = 0.25f) else OceanBgInput)
                                     .border(1.dp, if (sel) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(10.dp))
                                     .clickable { transferDestMode = idx }
-                                    .padding(vertical = 9.dp)
+                                    .padding(horizontal = 8.dp)
+                                    .testTag(if (idx == 0) "vault_hub_dest_wallet" else "vault_hub_dest_external")
                             ) {
                                 Text(
                                     text = label,
@@ -554,7 +607,12 @@ fun VaultHubScreen(
                     OutlinedTextField(
                         value = transferAmtUsdInput,
                         onValueChange = { transferAmtUsdInput = it },
-                        label = { Text("Transfer Amount USD", color = SlateTextSecondary) },
+                        label = {
+                            Text(
+                                "Transfer Amount USD (Vault Avail ${FormatUtils.formatCurrency(vaultUsd, displayCurrency, fxRates)})",
+                                color = SlateTextSecondary
+                            )
+                        },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = SeafoamCyan,
@@ -562,41 +620,31 @@ fun VaultHubScreen(
                             focusedTextColor = SnowTextPrimary,
                             unfocusedTextColor = SnowTextPrimary
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_hub_transfer_amount_input")
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    if (transferDestMode == 0) {
-                        // Transfer to Trading Wallet
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val fractions = listOf(0.25, 0.50, 0.75, 1.0)
-                            fractions.forEach { frac ->
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(OceanBgInput)
-                                        .border(1.dp, OceanBorderSubtle, RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            transferAmtUsdInput = "%.2f".format(vaultUsd * frac)
-                                        }
-                                        .padding(vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "${(frac * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SeafoamCyan,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                    QuickPercentageFillRow(
+                        availableUsd = vaultUsd,
+                        accentColor = SeafoamCyan,
+                        testTagPrefix = "vault_hub_pct",
+                        onSelectAmount = { amt ->
+                            transferAmtUsdInput = "%.2f".format(Locale.US, amt)
                         }
+                    )
 
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Scheduled Transfer: ${FormatUtils.formatCurrency(parsedTransferUsd, displayCurrency, fxRates)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SeafoamCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    if (transferDestMode == 0) {
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
@@ -721,95 +769,6 @@ fun VaultHubScreen(
                                 .fillMaxWidth()
                                 .testTag("vault_hub_export_outside_btn")
                         )
-                    }
-                }
-            }
-        }
-
-        // Weekly AI Tycoon Reinvest-or-Save Plan Card
-        if (weeklyVaultAssessment != null) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = OceanBgCard,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, EmeraldGreen.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                        .testTag("vault_hub_ai_plan_card")
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(
-                                    imageVector = Icons.Filled.TrendingUp,
-                                    contentDescription = "Weekly AI Tycoon Plan",
-                                    tint = EmeraldGreen,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "WEEKLY AI TYCOON VAULT PLAN",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = EmeraldGreen,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(EmeraldGreen.copy(alpha = 0.2f))
-                                    .border(1.dp, EmeraldGreen, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = weeklyVaultAssessment.verdictBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldGreen,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = weeklyVaultAssessment.plainEnglishHeadline,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SnowTextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = weeklyVaultAssessment.whySimpleExplanation,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SlateTextSecondary
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DeskActionButton(
-                                label = "RUN WEEKLY CHECK",
-                                bgColor = IndigoPrimary,
-                                onClick = onRunWeeklyVaultAssessmentNow,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DeskActionButton(
-                                label = "APPLY REINVEST PLAN",
-                                bgColor = EmeraldGreen,
-                                textColor = Color(0xFF04141C),
-                                onClick = onApplyWeeklyVaultReinvestPlan,
-                                modifier = Modifier.weight(1.2f)
-                            )
-                        }
                     }
                 }
             }

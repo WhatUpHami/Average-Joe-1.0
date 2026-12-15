@@ -33,6 +33,8 @@ import com.example.data.EquityPoint
 import com.example.data.FormatUtils
 import com.example.data.LiveBotPnlSummary
 import com.example.data.LivePnlSummary
+import com.example.data.MarketQuoteSummary
+import com.example.data.PortfolioPosition
 import com.example.data.SupportedCurrency
 import com.example.data.TradeRecord
 import com.example.data.UserAccount
@@ -121,9 +123,18 @@ fun filterSummaryForInterval(
     }
 
     val matchingEq = equityHistory.minByOrNull { abs((it.createdAt?.toDate()?.time ?: 0L) - cutoff) }
-    val startEq = matchingEq?.equityUsd ?: (totalEquityUsd - realizedSum)
-    val netPnl = totalEquityUsd - startEq
-    val netPct = if (startEq > 0.0) (netPnl / startEq) * 100.0 else 0.0
+    val hasValidMatchingEq = equityHistory.size >= 2 && matchingEq != null && matchingEq.equityUsd > 0.0
+    val netPnl = if (hasValidMatchingEq) {
+        totalEquityUsd - matchingEq!!.equityUsd
+    } else {
+        realizedSum + baseSummary.unrealizedPnlUsd
+    }
+    val startEq = if (hasValidMatchingEq) {
+        matchingEq!!.equityUsd
+    } else {
+        (totalEquityUsd - netPnl).takeIf { it > 0.0 } ?: 0.0
+    }
+    val netPct = if (startEq > 0.001) (netPnl / startEq) * 100.0 else 0.0
 
     return baseSummary.copy(
         netTotalPnlUsd = netPnl,
@@ -148,6 +159,9 @@ fun filterSummaryForInterval(
 fun LazyListScope.livePnlSummaryItems(
     summary: LivePnlSummary,
     trades: List<TradeRecord>,
+    positions: List<PortfolioPosition> = emptyList(),
+    quotesMap: Map<String, MarketQuoteSummary> = emptyMap(),
+    account: UserAccount = UserAccount(),
     equityHistory: List<EquityPoint> = emptyList(),
     totalEquityUsd: Double = 0.0,
     selectedInterval: PnlViewInterval = PnlViewInterval.LIVE,
@@ -320,9 +334,9 @@ fun LazyListScope.livePnlSummaryItems(
     item {
         CryptoVsStockLossesChart(
             trades = trades,
-            positions = emptyList(),
-            quotesMap = emptyMap(),
-            account = UserAccount(),
+            positions = positions,
+            quotesMap = quotesMap,
+            account = account,
             displayCurrency = displayCurrency,
             fxRates = fxRates,
             equityHistory = equityHistory,

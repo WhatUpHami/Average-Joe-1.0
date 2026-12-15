@@ -52,7 +52,10 @@ import com.example.data.SupportedCurrency
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.HoneyAmber
+import com.example.ui.theme.IndigoDark
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.IndigoSoft
+import com.example.ui.theme.OceanBgApp
 import com.example.ui.theme.OceanBgCardAlt
 import com.example.ui.theme.OceanBgInput
 import com.example.ui.theme.OceanBorderSubtle
@@ -132,7 +135,7 @@ internal fun DrawScope.drawHorizontalPriceBadgeLine(
     val layout = textMeasurer.measure(
         text = labelText,
         style = TextStyle(
-            color = Color(0xFF06111A),
+            color = OceanBgApp,
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold
         )
@@ -235,17 +238,21 @@ fun PortfolioEquityChart(
     fxRates: Map<String, Double>,
     modifier: Modifier = Modifier
 ) {
-    val values = remember(equityPoints, currentEquityUsd) {
+    val values = remember(equityPoints, currentEquityUsd, startingBalanceUsd) {
         val base = equityPoints.map { it.equityUsd }
-        if (base.size >= 2) base else listOf(startingBalanceUsd, currentEquityUsd)
+        when {
+            base.size >= 2 -> base
+            startingBalanceUsd > 0.0 -> listOf(startingBalanceUsd, currentEquityUsd)
+            else -> listOf(currentEquityUsd, currentEquityUsd)
+        }
     }
 
-    val firstVal = values.firstOrNull() ?: startingBalanceUsd
+    val firstVal = values.firstOrNull() ?: currentEquityUsd
     val lastVal = values.lastOrNull() ?: currentEquityUsd
     val isGain = lastVal >= firstVal
     val lineColor = if (isGain) EmeraldGreen else CoralRed
-    val minVal = min(values.minOrNull() ?: 0.0, startingBalanceUsd)
-    val maxVal = max(values.maxOrNull() ?: 1.0, startingBalanceUsd)
+    val minVal = if (startingBalanceUsd > 0.0) min(values.minOrNull() ?: currentEquityUsd, startingBalanceUsd) else (values.minOrNull() ?: currentEquityUsd)
+    val maxVal = if (startingBalanceUsd > 0.0) max(values.maxOrNull() ?: 1.0, startingBalanceUsd) else max(values.maxOrNull() ?: 1.0, currentEquityUsd)
     val span = max(maxVal - minVal, max(lastVal * 0.005, 1.0))
     val textMeasurer = rememberTextMeasurer()
 
@@ -295,7 +302,7 @@ fun PortfolioEquityChart(
             for (frac in listOf(0.2f, 0.5f, 0.8f)) {
                 val y = padY + plotH * frac
                 drawLine(
-                    color = Color(0x33496A8E),
+                    color = Color(0x336E689A),
                     start = Offset(padX, y),
                     end = Offset(w - padX, y),
                     strokeWidth = 1.dp.toPx()
@@ -574,7 +581,7 @@ fun MinuteSparklineChart(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                    .background(if (showVolumePanel) IndigoSoft else OceanBgCardAlt)
                     .border(
                         1.dp,
                         if (showVolumePanel) SeafoamCyan else OceanBorderSubtle,
@@ -595,10 +602,10 @@ fun MinuteSparklineChart(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(5.dp))
-                    .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
+                    .background(if (showRsiOverlay) IndigoDark.copy(alpha = 0.55f) else OceanBgCardAlt)
                     .border(
                         1.dp,
-                        if (showRsiOverlay) Color(0xFFB388FF) else OceanBorderSubtle,
+                        if (showRsiOverlay) SeafoamCyan else OceanBorderSubtle,
                         RoundedCornerShape(5.dp)
                     )
                     .clickable { showRsiOverlay = !showRsiOverlay }
@@ -608,7 +615,7 @@ fun MinuteSparklineChart(
                 Text(
                     text = "RSI",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (showRsiOverlay) Color(0xFFE1C4FF) else SlateTextSecondary,
+                    color = if (showRsiOverlay) SnowTextPrimary else SlateTextSecondary,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -658,7 +665,7 @@ fun MinuteSparklineChart(
 
             val midY = padY + plotH * 0.5f
             drawLine(
-                color = Color(0x2E496A8E),
+                color = OceanBorderSubtle.copy(alpha = 0.45f),
                 start = Offset(padX, midY),
                 end = Offset(w - padX, midY),
                 strokeWidth = 1.dp.toPx()
@@ -936,7 +943,7 @@ fun InteractiveOneMinChart(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (showVolumePanel) Color(0xFF0E4A52) else OceanBgCardAlt)
+                        .background(if (showVolumePanel) IndigoSoft else OceanBgCardAlt)
                         .border(1.dp, if (showVolumePanel) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(6.dp))
                         .clickable { showVolumePanel = !showVolumePanel }
                         .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -953,8 +960,8 @@ fun InteractiveOneMinChart(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (showRsiOverlay) Color(0xFF3E2468) else OceanBgCardAlt)
-                        .border(1.dp, if (showRsiOverlay) Color(0xFFB388FF) else OceanBorderSubtle, RoundedCornerShape(6.dp))
+                        .background(if (showRsiOverlay) IndigoDark.copy(alpha = 0.55f) else OceanBgCardAlt)
+                        .border(1.dp, if (showRsiOverlay) SeafoamCyan else OceanBorderSubtle, RoundedCornerShape(6.dp))
                         .clickable { showRsiOverlay = !showRsiOverlay }
                         .padding(horizontal = 7.dp, vertical = 4.dp)
                         .testTag("chart_rsi_toggle_$symbol")
@@ -962,7 +969,7 @@ fun InteractiveOneMinChart(
                     Text(
                         text = "RSI",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (showRsiOverlay) Color(0xFFE1C4FF) else SlateTextSecondary,
+                        color = if (showRsiOverlay) SnowTextPrimary else SlateTextSecondary,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -1077,7 +1084,7 @@ fun InteractiveOneMinChart(
             for (frac in listOf(0.25f, 0.5f, 0.75f)) {
                 val y = padY + plotH * frac
                 drawLine(
-                    color = Color(0x2E496A8E),
+                    color = OceanBorderSubtle.copy(alpha = 0.45f),
                     start = Offset(padX, y),
                     end = Offset(w - padX, y),
                     strokeWidth = 1.dp.toPx()

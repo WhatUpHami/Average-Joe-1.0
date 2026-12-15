@@ -451,15 +451,16 @@ fun InvestAndPerformanceScreen(
             val totalBuys = trades.count { it.action.equals("BUY", ignoreCase = true) }
             val totalSells = trades.count { it.action.equals("SELL", ignoreCase = true) }
             val totalTrails = trades.count { it.orderType.contains("TRAIL", ignoreCase = true) }
-            val totalFeesUsd = trades.sumOf { it.feeUsd }
-            val realizedPnlUsd = trades.filter { it.action.equals("SELL", ignoreCase = true) }
-                .sumOf { it.realizedPnlUsd }
+            val totalFeesUsd = max(trades.sumOf { it.feeUsd }, livePnlSummary?.totalFeesUsd ?: account.krakenTotalFeesUsd)
+            val realizedPnlUsd = livePnlSummary?.realizedPnlUsd
+                ?: trades.filter { it.action.equals("SELL", ignoreCase = true) }.sumOf { it.realizedPnlUsd }
             val winningSells = trades.count { it.action.equals("SELL", ignoreCase = true) && it.realizedPnlUsd > 0.0 }
             val winRatePct = if (totalSells > 0) (winningSells.toDouble() / totalSells.toDouble()) * 100.0 else 0.0
-            val netTotalPnlUsd = totalEquityUsd - account.startingBalanceUsd
-            val netTotalPnlPct = if (account.startingBalanceUsd > 0.0) {
-                (netTotalPnlUsd / account.startingBalanceUsd) * 100.0
-            } else 0.0
+            val (netTotalPnlUsd, netTotalPnlPct) = com.example.data.BotAccountLedger.computeAccurateNetReturn(
+                account = account,
+                totalEquityUsd = totalEquityUsd,
+                livePnlSummary = livePnlSummary
+            )
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -469,6 +470,9 @@ fun InvestAndPerformanceScreen(
                     livePnlSummaryItems(
                         summary = livePnlSummary,
                         trades = trades,
+                        positions = positions,
+                        quotesMap = quotesMap,
+                        account = account,
                         equityHistory = equityHistory,
                         totalEquityUsd = totalEquityUsd,
                         selectedInterval = selectedPnlInterval,
@@ -484,6 +488,9 @@ fun InvestAndPerformanceScreen(
                 item {
                     val slippageStats = remember(trades) {
                         SlippageAndAuditTracker.computePortfolioSlippageStats(trades)
+                    }
+                    val brokerAudit = remember(trades) {
+                        SlippageAndAuditTracker.computeBrokerExecutionAudit(trades)
                     }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -505,7 +512,7 @@ fun InvestAndPerformanceScreen(
                                     color = SeafoamCyan
                                 )
                                 Text(
-                                    text = "${slippageStats.measuredFillCount} measured fills",
+                                    text = "${slippageStats.measuredFillCount} measured • ${brokerAudit.totalAuditedFills} audited",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SlateTextSecondary
                                 )
@@ -522,9 +529,9 @@ fun InvestAndPerformanceScreen(
                                     valueColor = if (slippageStats.avgSlippagePct <= 0.05) EmeraldGreen else HoneyAmber
                                 )
                                 MetricColumnItem(
-                                    label = "Net Slippage Cost",
-                                    value = FormatUtils.formatSignedCurrency(-slippageStats.netSlippageUsd, displayCurrency, fxRates),
-                                    valueColor = if (slippageStats.netSlippageUsd <= 0.0) EmeraldGreen else CoralRed
+                                    label = "Fees + Slip Drag",
+                                    value = "${FormatUtils.formatCurrency(brokerAudit.totalDragUsd, displayCurrency, fxRates)} (${"%.1f".format(brokerAudit.avgTotalDragBps)} bps)",
+                                    valueColor = if (brokerAudit.avgTotalDragBps <= 28.0) EmeraldGreen else HoneyAmber
                                 )
                                 MetricColumnItem(
                                     label = "Best / Worst",
@@ -532,12 +539,46 @@ fun InvestAndPerformanceScreen(
                                     valueColor = SnowTextPrimary
                                 )
                             }
+                            if (brokerAudit.venueRows.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(OceanBgCardAlt)
+                                        .padding(10.dp)
+                                        .testTag("broker_fee_slippage_attribution_section"),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "BROKER FEE & SLIPPAGE ATTRIBUTION (BEST: ${brokerAudit.bestExecutionBrokerLabel})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SeafoamCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    brokerAudit.venueRows.forEach { venue ->
+                                        PerformanceStatRow(
+                                            label = "${venue.broker.displayLabel} (${venue.fillCount} fills • ${venue.liveFillCount} live)",
+                                            value = "${"%.1f".format(venue.totalExecutionDragBps)} bps (${FormatUtils.formatCurrency(venue.totalDragUsd, displayCurrency, fxRates)})",
+                                            valueColor = if (venue.totalExecutionDragBps <= 28.0) EmeraldGreen else HoneyAmber
+                                        )
+                                    }
+                                    if (brokerAudit.penalizedPairs.isNotEmpty()) {
+                                        Text(
+                                            text = "Prometheus Auto-Penalty: ${brokerAudit.penalizedPairs.joinToString(", ") { "${it.symbol} (${"%.0f".format(it.sizingMultiplier * 100)}%)" }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = HoneyAmber,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 item {
-                    val taxSummary = remember(positions, quotesMap, trades, equityHistory) {
+                    val eodSummary = remember(positions, quotesMap, trades, equityHistory) {
                         SlippageAndAuditTracker.computeTaxAndEodSummary(
                             positions = positions,
                             quotesMap = quotesMap,
@@ -551,7 +592,7 @@ fun InvestAndPerformanceScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, IndigoPrimary.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                            .testTag("daily_equity_tax_snapshot_card")
+                            .testTag("daily_equity_eod_snapshot_card")
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
@@ -561,7 +602,7 @@ fun InvestAndPerformanceScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "SCHEDULED DAILY EQUITY & TAX SNAPSHOT",
+                                        text = "SCHEDULED DAILY EQUITY & P&L SNAPSHOT",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = SeafoamCyan
                                     )
@@ -590,21 +631,21 @@ fun InvestAndPerformanceScreen(
                             ) {
                                 MetricColumnItem(
                                     label = "Net Realized P/L",
-                                    value = FormatUtils.formatSignedCurrency(taxSummary.netRealizedPnlUsd, displayCurrency, fxRates),
-                                    valueColor = if (taxSummary.netRealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
+                                    value = FormatUtils.formatSignedCurrency(eodSummary.netRealizedPnlUsd, displayCurrency, fxRates),
+                                    valueColor = if (eodSummary.netRealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                                 )
                                 MetricColumnItem(
-                                    label = "Harvestable Losses",
-                                    value = FormatUtils.formatSignedCurrency(taxSummary.unrealizedLossesUsd, displayCurrency, fxRates),
-                                    valueColor = if (taxSummary.unrealizedLossesUsd < 0.0) CoralRed else SlateTextSecondary
+                                    label = "Open Unrealized P/L",
+                                    value = FormatUtils.formatSignedCurrency(eodSummary.unrealizedPnlUsd, displayCurrency, fxRates),
+                                    valueColor = if (eodSummary.unrealizedPnlUsd >= 0.0) EmeraldGreen else CoralRed
                                 )
                                 MetricColumnItem(
-                                    label = "Est. 24% Tax Offset",
-                                    value = FormatUtils.formatCurrency(taxSummary.estimatedTaxOffsetSavingsUsd, displayCurrency, fxRates),
-                                    valueColor = EmeraldGreen
+                                    label = "Open Positions",
+                                    value = "${eodSummary.openPositionCount}",
+                                    valueColor = SeafoamCyan
                                 )
                             }
-                            if (taxSummary.eodCheckpoints.isNotEmpty()) {
+                            if (eodSummary.eodCheckpoints.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = "Recent EOD Checkpoints",
@@ -612,7 +653,7 @@ fun InvestAndPerformanceScreen(
                                     color = SlateTextSecondary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                taxSummary.eodCheckpoints.takeLast(5).reversed().forEach { pt ->
+                                eodSummary.eodCheckpoints.takeLast(5).reversed().forEach { pt ->
                                     PerformanceStatRow(
                                         label = pt.timeLabel,
                                         value = FormatUtils.formatCurrency(pt.equityUsd, displayCurrency, fxRates),
@@ -665,9 +706,17 @@ fun InvestAndPerformanceScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
 
+                            val isKrakenLiveAccount = account.masterLiveRealMoney || account.cryptoBotLiveRealMoney || account.expertBotLiveRealMoney
                             PerformanceStatRow(
-                                label = "Starting Balance",
-                                value = FormatUtils.formatCurrency(account.startingBalanceUsd, displayCurrency, fxRates)
+                                label = if (isKrakenLiveAccount) "Funded Capital (Net Deposits)" else "Starting Balance",
+                                value = if (account.startingBalanceUsd > 0.0) {
+                                    FormatUtils.formatCurrency(account.startingBalanceUsd, displayCurrency, fxRates)
+                                } else if (isKrakenLiveAccount) {
+                                    "Unverified (Sync Trades & Ledgers)"
+                                } else {
+                                    FormatUtils.formatCurrency(0.0, displayCurrency, fxRates)
+                                },
+                                valueColor = if (isKrakenLiveAccount && account.startingBalanceUsd <= 0.0) HoneyAmber else SnowTextPrimary
                             )
                             PerformanceStatRow(
                                 label = "Total Multi-Currency Cash",

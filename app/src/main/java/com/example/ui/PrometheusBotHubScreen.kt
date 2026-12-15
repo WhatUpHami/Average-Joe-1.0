@@ -63,9 +63,15 @@ fun PrometheusBotHubScreen(
     researchFindingsList: List<String> = emptyList(),
     researchErrorMessage: String? = null,
     onRunDeepResearch: () -> Unit = {},
-    onExecuteProposal: (String, String, Double) -> Unit = { _, _, _ -> }
+    onExecuteProposal: (String, String, Double) -> Unit = { _, _, _ -> },
+    onTriggerAutonomousLearning: () -> Unit = {}
 ) {
     BackHandler { onNavigateBack() }
+    LaunchedEffect(Unit) {
+        if (chatMessages.size <= 1) {
+            onTriggerAutonomousLearning()
+        }
+    }
     var userQuestionInput by remember { mutableStateOf("") }
     val chatListState = rememberLazyListState()
     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.second?.length) {

@@ -290,7 +290,8 @@ internal fun AlphaNodeAuthenticatedTerminal(
                 researchFindingsList = prometheusResearchFindings,
                 researchErrorMessage = prometheusResearchError,
                 onRunDeepResearch = { viewModel.runPrometheusDeepResearchNow() },
-                onExecuteProposal = { sym, action, amt -> viewModel.executePrometheusTradeProposal(sym, action, amt) }
+                onExecuteProposal = { sym, action, amt -> viewModel.executePrometheusTradeProposal(sym, action, amt) },
+                onTriggerAutonomousLearning = { viewModel.runPrometheusAutonomousLearning() }
             )
         },
         vaultHubContent = {

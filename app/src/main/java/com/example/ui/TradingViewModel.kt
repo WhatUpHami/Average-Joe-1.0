@@ -2771,6 +2771,9 @@ class TradingViewModel(
     fun runPrometheusDeepResearchNow() =
         runPrometheusDeepResearchNowImpl()
 
+    fun runPrometheusAutonomousLearning(topic: String = "Analyze current market sentiment, structural compounding strategies, trading psychology, and adjacent wealth-building insights for our desk.") =
+        runPrometheusAutonomousLearningImpl(topic)
+
     fun executePrometheusTradeProposal(symbol: String, action: String, usdAmount: Double) =
         executePrometheusTradeProposalImpl(symbol, action, usdAmount)
 

@@ -2204,7 +2204,7 @@ class AutoTradeForegroundService : Service() {
     companion object {
         private const val SERVICE_CHANNEL_ID = "averagejoetrading_247_bots"
         private const val SERVICE_NOTIFICATION_ID = 24701
-        private const val CYCLE_INTERVAL_MS = 10_000L
-        private const val MIN_CYCLE_COOLDOWN_MS = 8_000L
+        private const val CYCLE_INTERVAL_MS = 60_000L
+        private const val MIN_CYCLE_COOLDOWN_MS = 15_000L
     }
 }
